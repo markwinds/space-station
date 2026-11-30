@@ -51,6 +51,89 @@
 
     <header class="tm-floating-top">
       <div class="tm-toolbar">
+        <n-popover
+          v-model:show="boardMenuOpen"
+          trigger="click"
+          placement="bottom-start"
+          :show-arrow="false"
+        >
+          <template #trigger>
+            <n-button class="tm-board-trigger" tertiary title="切换计划表">
+              <template #icon><n-icon><LayersOutline /></n-icon></template>
+              <span class="tm-board-trigger-name">{{ activeBoard?.name || "未命名计划表" }}</span>
+              <n-icon class="tm-board-trigger-caret"><ChevronDownOutline /></n-icon>
+            </n-button>
+          </template>
+          <div class="tm-board-menu">
+            <div class="tm-board-menu-header">
+              <strong>计划表</strong>
+              <small>{{ state.boards.length }} 个</small>
+            </div>
+            <div class="tm-board-list">
+              <div
+                v-for="board in state.boards"
+                :key="board.id"
+                class="tm-board-item"
+                :class="{ active: board.id === state.activeBoardId }"
+              >
+                <template v-if="editingBoardId === board.id">
+                  <n-input
+                    ref="boardRenameInput"
+                    v-model:value="editingBoardName"
+                    size="small"
+                    placeholder="计划表名称"
+                    @keydown.enter.prevent="commitBoardRename"
+                    @keydown.esc.prevent="cancelBoardRename"
+                  />
+                  <n-button size="tiny" type="primary" :disabled="!editingBoardName.trim()" @click="commitBoardRename">
+                    保存
+                  </n-button>
+                  <n-button size="tiny" quaternary @click="cancelBoardRename">取消</n-button>
+                </template>
+                <template v-else>
+                  <button class="tm-board-item-main" type="button" @click="switchBoard(board.id)">
+                    <span class="tm-board-item-name">{{ board.name || "未命名计划表" }}</span>
+                    <small>{{ boardTaskCount(board.id) }} 项</small>
+                  </button>
+                  <n-button quaternary size="tiny" title="重命名" @click.stop="startBoardRename(board.id)">
+                    <template #icon><n-icon><CreateOutline /></n-icon></template>
+                  </n-button>
+                  <n-popconfirm
+                    :disabled="state.boards.length <= 1"
+                    positive-text="删除"
+                    negative-text="取消"
+                    @positive-click="deleteBoard(board.id)"
+                  >
+                    <template #trigger>
+                      <n-button
+                        quaternary
+                        size="tiny"
+                        type="error"
+                        :disabled="state.boards.length <= 1"
+                        :title="state.boards.length <= 1 ? '至少保留一个计划表' : '删除计划表'"
+                        @click.stop
+                      >
+                        <template #icon><n-icon><TrashOutline /></n-icon></template>
+                      </n-button>
+                    </template>
+                    确定删除“{{ board.name || "未命名计划表" }}”及其全部任务吗？
+                  </n-popconfirm>
+                </template>
+              </div>
+            </div>
+            <n-input-group>
+              <n-input
+                v-model:value="newBoardName"
+                size="small"
+                placeholder="新计划表名称"
+                @keydown.enter.prevent="createBoard"
+              />
+              <n-button size="small" type="primary" :disabled="!newBoardName.trim()" @click="createBoard">
+                新建
+              </n-button>
+            </n-input-group>
+          </div>
+        </n-popover>
         <n-input v-model:value="keyword" clearable placeholder="查找" class="tm-search">
           <template #prefix><n-icon><SearchOutline /></n-icon></template>
         </n-input>
@@ -345,6 +428,7 @@ import {
   CreateOutline,
   EllipseOutline,
   FunnelOutline,
+  LayersOutline,
   LocateOutline,
   SearchOutline,
   SettingsOutline,
@@ -360,6 +444,7 @@ import {
   NIcon,
   NInput,
   NInputGroup,
+  NPopconfirm,
   NPopover,
   NRadioButton,
   NRadioGroup,
@@ -370,6 +455,7 @@ import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref,
 import {
   fetchTimeManagerState,
   saveTimeManagerState,
+  type TimeManagerBoard,
   type TimeManagerFilterCondition,
   type TimeManagerSavedFilter,
   type TimeManagerState,
@@ -388,10 +474,12 @@ type TaskNodeMeta = {
   notes?: string;
 };
 
-const rootId = "space-station";
+const defaultBoardName = "我的计划";
 const mindContainerRef = ref<HTMLElement | null>(null);
 const mind = shallowRef<MindElixirInstance | null>(null);
 const state = reactive<TimeManagerState>({
+  boards: [],
+  activeBoardId: "",
   tasks: [],
   tags: [],
   filters: [],
@@ -407,6 +495,11 @@ const selectedTaskId = ref<string | null>(null);
 const taskTitleInput = ref<InputInst | null>(null);
 const detailsExpanded = ref(false);
 const iconPickerOpen = ref(false);
+const boardMenuOpen = ref(false);
+const newBoardName = ref("");
+const editingBoardId = ref<string | null>(null);
+const editingBoardName = ref("");
+const boardRenameInput = ref<InputInst | InputInst[] | null>(null);
 const completionEffect = ref<{ id: number; x: number; y: number } | null>(null);
 const activeFilterId = ref<string | null>(null);
 const keyword = ref("");
@@ -427,10 +520,15 @@ let completionEffectId = 0;
 let completionEffectTimer = 0;
 let originalViewportContent = "";
 
+const activeBoard = computed<TimeManagerBoard | undefined>(
+  () => state.boards.find((board) => board.id === state.activeBoardId) ?? state.boards[0],
+);
+const rootId = computed(() => activeBoard.value?.id ?? "");
+const boardTasks = computed(() => state.tasks.filter((task) => task.boardId === rootId.value));
 const selectedTask = computed(() => state.tasks.find((task) => task.id === selectedTaskId.value));
 const tagOptions = computed(() => state.tags.map((tag) => ({ label: tag.name, value: tag.id })));
 const nodeOptions = computed(() =>
-  flattenTasks(state.tasks).map(({ task, depth }) => ({ label: `${"　".repeat(depth)}${task.title}`, value: task.id })),
+  flattenTasks(boardTasks.value).map(({ task, depth }) => ({ label: `${"　".repeat(depth)}${task.title}`, value: task.id })),
 );
 const savedFilterOptions = computed(() => state.filters.map((filter) => ({ label: filter.name, value: filter.id })));
 const completedOptions = [
@@ -452,7 +550,7 @@ const taskIconGroups = [
 
 const filteredTasks = computed(() => {
   const descendants = draftFilter.nodeId ? new Set([draftFilter.nodeId, ...descendantIds(draftFilter.nodeId)]) : null;
-  return state.tasks.filter((task) => {
+  return boardTasks.value.filter((task) => {
     if (descendants && !descendants.has(task.id)) {
       return false;
     }
@@ -548,6 +646,18 @@ watch(
   { deep: true },
 );
 
+watch(rootId, async (boardId, previousBoardId) => {
+  if (!previousBoardId || boardId === previousBoardId) {
+    return;
+  }
+  await nextTick();
+  window.cancelAnimationFrame(initialScaleFrame);
+  initialScaleFrame = window.requestAnimationFrame(() => {
+    initialScaleFrame = 0;
+    mind.value?.scaleFit();
+  });
+});
+
 watch(activeFilterId, (filterId) => {
   if (filterId) {
     loadFilter(filterId);
@@ -612,7 +722,7 @@ function initMind() {
   mind.value.bus.addListener("expandNode", syncCollapsedNodeIdsFromMind);
   mind.value.bus.addListener("selectNodes", (nodes) => {
     const selected = nodes.at(-1);
-    selectedTaskId.value = selected?.id === rootId ? null : selected?.id ?? null;
+    selectedTaskId.value = selected?.id === rootId.value ? null : selected?.id ?? null;
   });
   mind.value.init(mindData.value);
   mind.value.clearHistory?.();
@@ -651,14 +761,17 @@ function handleMindOperation(operation: unknown) {
   const op = operation as { name?: string; objs?: Array<{ id: string; children?: unknown[] }>; obj?: { id?: string; children?: unknown[] } };
   if (op.name === "removeNodes") {
     const ids = (op.objs ?? []).flatMap((node) => [node.id, ...collectNodeIds(node as NodeObj<TaskNodeMeta>)]);
-    removeTaskIds(ids.filter((id) => id !== rootId));
+    removeTaskIds(ids.filter((id) => id !== rootId.value));
   }
   skipNextMindRefresh.value = true;
   syncTasksFromMind(mind.value.getData());
 }
 
 function syncTasksFromMind(data: MindElixirData) {
-  const exported = extractTasksFromNode(data.nodeData as NodeObj<TaskNodeMeta>);
+  const rootNode = data.nodeData as NodeObj<TaskNodeMeta>;
+  syncBoardNameFromRoot(rootNode);
+  const boardId = rootId.value;
+  const exported = extractTasksFromNode(rootNode);
   const exportedIds = new Set(exported.map((task) => task.id));
   const visibleIds = new Set(filteredTasks.value.map((task) => task.id));
   const now = new Date().toISOString();
@@ -678,7 +791,7 @@ function syncTasksFromMind(data: MindElixirData) {
   });
 
   if (!isFiltered.value) {
-    state.tasks = state.tasks.filter((task) => exportedIds.has(task.id));
+    state.tasks = state.tasks.filter((task) => task.boardId !== boardId || exportedIds.has(task.id));
   } else {
     const removedVisibleIds = [...visibleIds].filter((id) => !exportedIds.has(id));
     if (removedVisibleIds.length) {
@@ -691,9 +804,9 @@ function buildMindData(tasks: TimeManagerTask[]): MindElixirData {
   const children = buildNodeChildren(tasks, null);
   return {
     nodeData: {
-      id: rootId,
-      topic: "space-station",
-      expanded: !state.collapsedNodeIds.includes(rootId),
+      id: rootId.value,
+      topic: activeBoard.value?.name || "未命名计划表",
+      expanded: !state.collapsedNodeIds.includes(rootId.value),
       children,
     },
     direction: RIGHT,
@@ -769,10 +882,11 @@ function extractTasksFromNode(root: NodeObj<TaskNodeMeta>) {
   const tasks: TimeManagerTask[] = [];
   const now = new Date().toISOString();
   const visit = (node: NodeObj<TaskNodeMeta>, parentId: string | null) => {
-    if (node.id !== rootId) {
+    if (node.id !== rootId.value) {
       const existing = state.tasks.find((task) => task.id === node.id);
       tasks.push({
         id: node.id,
+        boardId: rootId.value,
         title: node.topic?.trim() ?? "",
         icon: existing?.icon ?? node.metadata?.icon ?? "",
         parentId,
@@ -785,17 +899,18 @@ function extractTasksFromNode(root: NodeObj<TaskNodeMeta>) {
         updatedAt: now,
       });
     }
-    node.children?.forEach((child) => visit(child as NodeObj<TaskNodeMeta>, node.id === rootId ? null : node.id));
+    node.children?.forEach((child) => visit(child as NodeObj<TaskNodeMeta>, node.id === rootId.value ? null : node.id));
   };
   root.children?.forEach((child) => visit(child as NodeObj<TaskNodeMeta>, null));
   return tasks;
 }
 
 async function addTask(parentId: string | null) {
-  const resolvedParentId = parentId && state.tasks.some((task) => task.id === parentId) ? parentId : null;
+  const resolvedParentId = parentId && boardTasks.value.some((task) => task.id === parentId) ? parentId : null;
   const now = new Date().toISOString();
   const task: TimeManagerTask = {
     id: createId(),
+    boardId: rootId.value,
     title: "",
     icon: "",
     parentId: resolvedParentId,
@@ -803,12 +918,12 @@ async function addTask(parentId: string | null) {
     scheduledAt: "",
     completed: false,
     notes: "",
-    sortOrder: state.tasks.length + 1,
+    sortOrder: boardTasks.value.length + 1,
     createdAt: now,
     updatedAt: now,
   };
   const node = taskToNode(task);
-  const parentEl = findTopic(resolvedParentId ?? rootId);
+  const parentEl = findTopic(resolvedParentId ?? rootId.value);
   if (mind.value && parentEl) {
     await mind.value.addChild(parentEl, node);
     selectedTaskId.value = task.id;
@@ -929,6 +1044,109 @@ function removeTaskIds(ids: string[]) {
   }
 }
 
+function syncBoardNameFromRoot(rootNode: NodeObj<TaskNodeMeta>) {
+  const board = activeBoard.value;
+  if (!board || rootNode.id !== board.id) {
+    return;
+  }
+  const name = rootNode.topic?.trim() ?? "";
+  if (!name) {
+    nextTick(() => refreshMind());
+    return;
+  }
+  if (name !== board.name) {
+    board.name = name;
+    board.updatedAt = new Date().toISOString();
+  }
+}
+
+function boardTaskCount(boardId: string) {
+  return state.tasks.filter((task) => task.boardId === boardId).length;
+}
+
+function resetBoardView() {
+  clearFilters();
+  mind.value?.clearSelection();
+  selectedTaskId.value = null;
+  activePanel.value = null;
+}
+
+function switchBoard(boardId: string) {
+  boardMenuOpen.value = false;
+  cancelBoardRename();
+  if (boardId === state.activeBoardId || !state.boards.some((board) => board.id === boardId)) {
+    return;
+  }
+  resetBoardView();
+  state.activeBoardId = boardId;
+}
+
+function createBoard() {
+  const name = newBoardName.value.trim();
+  if (!name) {
+    return;
+  }
+  const now = new Date().toISOString();
+  const board: TimeManagerBoard = { id: createId(), name, createdAt: now, updatedAt: now };
+  state.boards.push(board);
+  newBoardName.value = "";
+  switchBoard(board.id);
+}
+
+function startBoardRename(boardId: string) {
+  const board = state.boards.find((item) => item.id === boardId);
+  if (!board) {
+    return;
+  }
+  editingBoardId.value = board.id;
+  editingBoardName.value = board.name;
+  nextTick(() => {
+    const input = Array.isArray(boardRenameInput.value) ? boardRenameInput.value[0] : boardRenameInput.value;
+    input?.focus();
+    input?.select();
+  });
+}
+
+function commitBoardRename() {
+  const board = state.boards.find((item) => item.id === editingBoardId.value);
+  const name = editingBoardName.value.trim();
+  if (board && name && name !== board.name) {
+    board.name = name;
+    board.updatedAt = new Date().toISOString();
+  }
+  cancelBoardRename();
+}
+
+function cancelBoardRename() {
+  editingBoardId.value = null;
+  editingBoardName.value = "";
+}
+
+function deleteBoard(boardId: string) {
+  if (state.boards.length <= 1) {
+    return;
+  }
+  const removedTaskIds = new Set(state.tasks.filter((task) => task.boardId === boardId).map((task) => task.id));
+  const wasActive = boardId === rootId.value;
+  if (wasActive) {
+    resetBoardView();
+  }
+  state.boards = state.boards.filter((board) => board.id !== boardId);
+  state.tasks = state.tasks.filter((task) => task.boardId !== boardId);
+  state.collapsedNodeIds = state.collapsedNodeIds.filter((id) => id !== boardId && !removedTaskIds.has(id));
+  state.filters.forEach((filter) => {
+    if (filter.nodeId && removedTaskIds.has(filter.nodeId)) {
+      filter.nodeId = null;
+    }
+  });
+  if (editingBoardId.value === boardId) {
+    cancelBoardRename();
+  }
+  if (wasActive || !state.boards.some((board) => board.id === state.activeBoardId)) {
+    state.activeBoardId = state.boards[0].id;
+  }
+}
+
 function addTag() {
   const name = newTagName.value.trim();
   if (!name) {
@@ -1013,7 +1231,7 @@ function loadFilter(id: string) {
   }
   draftFilterName.value = filter.name;
   draftFilter.logic = filter.logic;
-  draftFilter.nodeId = filter.nodeId;
+  draftFilter.nodeId = filter.nodeId && boardTasks.value.some((task) => task.id === filter.nodeId) ? filter.nodeId : null;
   draftFilter.conditions = JSON.parse(JSON.stringify(filter.conditions));
 }
 
@@ -1183,7 +1401,7 @@ function clearSelectionOnBlankTap(event: PointerEvent) {
   if (topic) {
     const nodeId = topic.nodeObj?.id;
     const desktop = window.matchMedia("(min-width: 761px)").matches;
-    if (desktop && state.settings.openDetailsOnNodeClick && nodeId && nodeId !== rootId) {
+    if (desktop && state.settings.openDetailsOnNodeClick && nodeId && nodeId !== rootId.value) {
       selectedTaskId.value = nodeId;
       openTaskEditor();
     }
@@ -1299,16 +1517,35 @@ function dateValue(value: string | boolean) {
 }
 
 function normalizeState(input: TimeManagerState): TimeManagerState {
+  const now = new Date().toISOString();
+  const boards: TimeManagerBoard[] = Array.isArray(input.boards)
+    ? input.boards
+        .filter((board) => board && typeof board.id === "string" && board.id)
+        .map((board) => ({
+          id: board.id,
+          name: typeof board.name === "string" && board.name.trim() ? board.name.trim() : "未命名计划表",
+          createdAt: board.createdAt || now,
+          updatedAt: board.updatedAt || now,
+        }))
+    : [];
+  if (!boards.length) {
+    boards.push({ id: createId(), name: defaultBoardName, createdAt: now, updatedAt: now });
+  }
+  const boardIds = new Set(boards.map((board) => board.id));
+  const activeBoardId = boardIds.has(input.activeBoardId) ? input.activeBoardId : boards[0].id;
   const validNodeIds = new Set([
-    rootId,
+    ...boardIds,
     ...(Array.isArray(input.tasks)
       ? input.tasks.map((task) => task.id).filter((id): id is string => typeof id === "string")
       : []),
   ]);
   return {
+    boards,
+    activeBoardId,
     tasks: Array.isArray(input.tasks)
       ? input.tasks.map((task, index) => ({
           id: task.id || createId(),
+          boardId: boardIds.has(task.boardId) ? task.boardId : boards[0].id,
           title: typeof task.title === "string" ? task.title : "",
           icon: typeof task.icon === "string" ? task.icon : "",
           parentId: task.parentId ?? null,
@@ -1494,6 +1731,108 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
 
 .tm-search {
   width: 210px;
+}
+
+.tm-board-trigger {
+  max-width: 220px;
+  flex: 0 0 auto;
+}
+
+.tm-board-trigger :deep(.n-button__content) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tm-board-trigger-name {
+  overflow: hidden;
+  max-width: 150px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-board-trigger-caret {
+  color: #71808b;
+  font-size: 14px;
+}
+
+.tm-board-menu {
+  width: min(300px, calc(100vw - 40px));
+  display: grid;
+  gap: 10px;
+  padding: 2px;
+  color: #243746;
+}
+
+.tm-board-menu-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.tm-board-menu-header strong {
+  font-size: 14px;
+}
+
+.tm-board-menu-header small,
+.tm-board-item-main small {
+  color: #71808b;
+  font-size: 12px;
+}
+
+.tm-board-list {
+  display: grid;
+  gap: 4px;
+  max-height: min(320px, 50dvh);
+  overflow-y: auto;
+}
+
+.tm-board-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+
+.tm-board-item:hover {
+  background: #f1f5f9;
+}
+
+.tm-board-item.active {
+  border-color: rgba(37, 99, 235, 0.35);
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.tm-board-item-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tm-board-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-board-item.active .tm-board-item-name {
+  color: #1d4ed8;
+  font-weight: 600;
 }
 
 .tm-settings-popover {
@@ -1995,6 +2334,14 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
   .tm-search {
     width: 132px;
     flex: 0 0 132px;
+  }
+
+  .tm-board-trigger {
+    max-width: 150px;
+  }
+
+  .tm-board-trigger-name {
+    max-width: 88px;
   }
 
   .tm-desktop-settings {

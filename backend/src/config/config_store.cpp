@@ -11,6 +11,7 @@
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -781,35 +782,91 @@ nlohmann::json ConfigStore::ToJson(const AppConfig& config) const
 nlohmann::json ConfigStore::LoadTimeManagerState()
 {
     std::lock_guard lock(mutex_);
-    auto state = LoadBusinessJsonUnlocked("timeManagerState", BuildDefaultTimeManagerStateJson());
-    if (!state.is_object())
+    return NormalizeTimeManagerState(LoadBusinessJsonUnlocked("timeManagerState", BuildDefaultTimeManagerStateJson()));
+}
+
+void ConfigStore::SaveTimeManagerState(const nlohmann::json& json)
+{
+    std::lock_guard lock(mutex_);
+    SaveBusinessJsonUnlocked("timeManagerState", NormalizeTimeManagerState(json));
+}
+
+nlohmann::json ConfigStore::NormalizeTimeManagerState(const nlohmann::json& input) const
+{
+    const auto defaults = BuildDefaultTimeManagerStateJson();
+    auto state = input.is_object() ? input : defaults;
+
+    auto boards = nlohmann::json::array();
+    if (state.contains("boards") && state["boards"].is_array())
     {
-        state = BuildDefaultTimeManagerStateJson();
+        for (const auto& board : state["boards"])
+        {
+            if (!board.is_object() || !board.contains("id") || !board["id"].is_string() ||
+                board["id"].get<std::string>().empty())
+            {
+                continue;
+            }
+            auto normalized = board;
+            if (!normalized.contains("name") || !normalized["name"].is_string() ||
+                normalized["name"].get<std::string>().empty())
+            {
+                normalized["name"] = "未命名计划表";
+            }
+            boards.push_back(std::move(normalized));
+        }
     }
-    if (!state.contains("tasks") || !state["tasks"].is_array())
+    if (boards.empty())
     {
-        state["tasks"] = nlohmann::json::array();
+        boards = defaults["boards"];
     }
-    if (!state.contains("tags") || !state["tags"].is_array())
+    state["boards"] = boards;
+
+    std::unordered_set<std::string> board_ids;
+    for (const auto& board : boards)
     {
-        state["tags"] = nlohmann::json::array();
+        board_ids.insert(board["id"].get<std::string>());
     }
-    if (!state.contains("filters") || !state["filters"].is_array())
+    const auto first_board_id = boards.front()["id"].get<std::string>();
+    if (!state.contains("activeBoardId") || !state["activeBoardId"].is_string() ||
+        !board_ids.contains(state["activeBoardId"].get<std::string>()))
     {
-        state["filters"] = nlohmann::json::array();
+        state["activeBoardId"] = first_board_id;
     }
-    if (!state.contains("collapsedNodeIds") || !state["collapsedNodeIds"].is_array())
+
+    auto tasks = nlohmann::json::array();
+    if (state.contains("tasks") && state["tasks"].is_array())
     {
-        state["collapsedNodeIds"] = nlohmann::json::array();
+        for (const auto& task : state["tasks"])
+        {
+            if (!task.is_object())
+            {
+                continue;
+            }
+            auto normalized = task;
+            if (!normalized.contains("boardId") || !normalized["boardId"].is_string() ||
+                !board_ids.contains(normalized["boardId"].get<std::string>()))
+            {
+                normalized["boardId"] = first_board_id;
+            }
+            tasks.push_back(std::move(normalized));
+        }
+    }
+    state["tasks"] = std::move(tasks);
+
+    for (const auto* key : {"tags", "filters", "collapsedNodeIds"})
+    {
+        if (!state.contains(key) || !state[key].is_array())
+        {
+            state[key] = key == std::string_view("tags") ? defaults["tags"] : nlohmann::json::array();
+        }
     }
     if (!state.contains("settings") || !state["settings"].is_object())
     {
-        state["settings"] = BuildDefaultTimeManagerStateJson()["settings"];
+        state["settings"] = defaults["settings"];
     }
     else
     {
-        const auto defaults = BuildDefaultTimeManagerStateJson()["settings"];
-        for (const auto& [key, value] : defaults.items())
+        for (const auto& [key, value] : defaults["settings"].items())
         {
             if (!state["settings"].contains(key))
             {
@@ -818,48 +875,6 @@ nlohmann::json ConfigStore::LoadTimeManagerState()
         }
     }
     return state;
-}
-
-void ConfigStore::SaveTimeManagerState(const nlohmann::json& json)
-{
-    std::lock_guard lock(mutex_);
-    auto state = BuildDefaultTimeManagerStateJson();
-    if (json.is_object())
-    {
-        state.merge_patch(json);
-    }
-    if (!state["tasks"].is_array())
-    {
-        state["tasks"] = nlohmann::json::array();
-    }
-    if (!state["tags"].is_array())
-    {
-        state["tags"] = nlohmann::json::array();
-    }
-    if (!state["filters"].is_array())
-    {
-        state["filters"] = nlohmann::json::array();
-    }
-    if (!state["collapsedNodeIds"].is_array())
-    {
-        state["collapsedNodeIds"] = nlohmann::json::array();
-    }
-    if (!state["settings"].is_object())
-    {
-        state["settings"] = BuildDefaultTimeManagerStateJson()["settings"];
-    }
-    else
-    {
-        const auto defaults = BuildDefaultTimeManagerStateJson()["settings"];
-        for (const auto& [key, value] : defaults.items())
-        {
-            if (!state["settings"].contains(key))
-            {
-                state["settings"][key] = value;
-            }
-        }
-    }
-    SaveBusinessJsonUnlocked("timeManagerState", state);
 }
 
 nlohmann::json ConfigStore::LoadHabitState()
@@ -1207,6 +1222,11 @@ nlohmann::json ConfigStore::BuildDefaultJson() const
 nlohmann::json ConfigStore::BuildDefaultTimeManagerStateJson() const
 {
     return {
+        {"boards",
+         nlohmann::json::array({
+             {{"id", "default"}, {"name", "我的计划"}, {"createdAt", ""}, {"updatedAt", ""}},
+         })},
+        {"activeBoardId", "default"},
         {"tasks", nlohmann::json::array()},
         {"tags",
          nlohmann::json::array({

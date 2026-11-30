@@ -165,8 +165,16 @@ export interface ParsedP12Response {
   certificates: ParsedP12Certificate[];
 }
 
+export interface TimeManagerBoard {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TimeManagerTask {
   id: string;
+  boardId: string;
   title: string;
   icon: string;
   parentId: string | null;
@@ -212,6 +220,8 @@ export interface TimeManagerSettings {
 }
 
 export interface TimeManagerState {
+  boards: TimeManagerBoard[];
+  activeBoardId: string;
   tasks: TimeManagerTask[];
   tags: TimeManagerTag[];
   filters: TimeManagerSavedFilter[];

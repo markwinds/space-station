@@ -60,6 +60,7 @@ class ConfigStore
     void SaveJsonUnlocked(const nlohmann::json& json);
     nlohmann::json BuildDefaultJson() const;
     nlohmann::json BuildDefaultTimeManagerStateJson() const;
+    nlohmann::json NormalizeTimeManagerState(const nlohmann::json& input) const;
     nlohmann::json BuildDefaultHabitStateJson() const;
     std::filesystem::path DatabasePathForConfigJson(const nlohmann::json& json) const;
     nlohmann::json LoadBusinessJsonUnlocked(const std::string& key, const nlohmann::json& fallback);
