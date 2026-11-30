@@ -79,7 +79,7 @@ export const tools: ToolDefinition[] = [
   {
     id: "timeManager",
     title: "时间管理器",
-    description: "树状任务、过滤器和日历视图",
+    description: "多计划表、树状任务、过滤器和日历视图",
     category: "Planning",
     icon: CalendarOutline,
     path: "/tools/time-manager",
