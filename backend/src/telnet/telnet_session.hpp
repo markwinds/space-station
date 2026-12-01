@@ -37,6 +37,7 @@ class TelnetSession
     void Start(TelnetConnectOptions options);
     void Write(std::string data);
     void Resize(int columns, int rows);
+    void RequestStop();
     void Stop();
 
   private:

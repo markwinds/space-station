@@ -5,6 +5,7 @@
 #include <drogon/WebSocketConnection.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <condition_variable>
 #include <chrono>
 #include <cstdint>
@@ -70,6 +71,7 @@ class SshSession : public std::enable_shared_from_this<SshSession>
     bool Detach(const std::string& connection_id);
     bool IsAttachedTo(const std::string& connection_id) const;
     bool DetachedFor(std::chrono::steady_clock::duration duration) const;
+    bool IsFinished() const { return finished_.load(); }
     void RequestStop();
     void Stop();
 
@@ -96,6 +98,7 @@ class SshSession : public std::enable_shared_from_this<SshSession>
     };
 
     void Run(std::stop_token stop_token, SshConnectOptions options);
+    void UnregisterPluginSession();
     void SendEvent(const nlohmann::json& event);
     void SendOutput(const char* data, std::size_t size);
     void StoreBufferedMessage(BufferedMessage message);
@@ -103,6 +106,7 @@ class SshSession : public std::enable_shared_from_this<SshSession>
     ConfigStore& config_store_;
     plugins::TerminalPluginService* plugin_service_ = nullptr;
     std::string plugin_session_id_;
+    std::atomic<bool> finished_{false};
     std::weak_ptr<drogon::WebSocketConnection> connection_;
     std::string connection_id_;
     std::optional<std::chrono::steady_clock::time_point> detached_at_;

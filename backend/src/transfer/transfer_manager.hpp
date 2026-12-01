@@ -30,9 +30,11 @@ class TransferManager
         std::string status = "queued";
         std::vector<FileProgress> files;
         std::string error;
+        bool finished = false;
         std::thread thread;
     };
 
+    void ReapCompletedJobs();
     void SaveStateUnlocked();
     static nlohmann::json JobJson(const Job& job);
 

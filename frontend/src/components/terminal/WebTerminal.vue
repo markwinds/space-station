@@ -216,7 +216,7 @@ let userSelectionPointerActive = false;
 let userSelectionEventActive = false;
 let restoringUserSelection = false;
 let searchSelectionRestoreTimer = 0;
-let protectedSelection: { startX: number; startY: number; endX: number; endY: number } | undefined;
+let protectedSelection: { startX: number; startMarker: IMarker; endX: number; endMarker: IMarker } | undefined;
 let lineSelectionMode = false;
 let lineSelectionAnchor: number | undefined;
 let gutterSelectionAnchor: number | undefined;
@@ -352,16 +352,25 @@ function addLineTimestamp(instance = terminal) {
   while (entries[entries.length - 1]?.marker.isDisposed) entries.pop();
   const previous = entries[entries.length - 1];
   const targetLine = instance.buffer.active.baseY + instance.buffer.active.cursorY;
-  if (previous?.marker.line === targetLine) return;
+  const formatted = formatLineTimestamp();
+  if (previous && !previous.marker.isDisposed && previous.marker.line === targetLine) {
+    previous.value = formatted;
+    return;
+  }
+  const existingIndex = entries.findIndex(({ marker }) => !marker.isDisposed && marker.line === targetLine);
+  if (existingIndex >= 0) {
+    entries[existingIndex].value = formatted;
+    return;
+  }
   const marker = instance.registerMarker(0);
   if (previous && !previous.marker.isDisposed && marker.line < previous.marker.line) {
     timestampOrderDirty[type] = true;
   }
-  entries.push({ marker, value: formatLineTimestamp() });
+  entries.push({ marker, value: formatted });
 }
 
-function clearLineTimestamps() {
-  for (const type of ["normal", "alternate"] as const) {
+function clearLineTimestamps(types: readonly BufferType[] = ["normal", "alternate"]) {
+  for (const type of types) {
     lineTimestamps[type].forEach(({ marker }) => marker.dispose());
     lineTimestamps[type] = [];
     timestampOrderDirty[type] = false;
@@ -371,10 +380,23 @@ function clearLineTimestamps() {
 function activeLineTimestamps(type: BufferType) {
   const entries = lineTimestamps[type];
   while (entries[0]?.marker.isDisposed) entries.shift();
-  if (timestampOrderDirty[type]) {
-    lineTimestamps[type] = entries
+  const needsCompact = timestampOrderDirty[type]
+    || entries.some(({ marker }) => marker.isDisposed || marker.line < 0);
+  if (needsCompact) {
+    const valid = entries
       .filter(({ marker }) => !marker.isDisposed && marker.line >= 0)
       .sort((left, right) => left.marker.line - right.marker.line);
+    const deduped: LineTimestamp[] = [];
+    for (const item of valid) {
+      const last = deduped[deduped.length - 1];
+      if (last && last.marker.line === item.marker.line) {
+        last.marker.dispose();
+        deduped[deduped.length - 1] = item;
+      } else {
+        deduped.push(item);
+      }
+    }
+    lineTimestamps[type] = deduped;
     timestampOrderDirty[type] = false;
   }
   return lineTimestamps[type];
@@ -704,11 +726,23 @@ function matchBufferSize(row: number, column: number, textLength: number) {
   while (currentRow < instance.buffer.active.length) {
     const line = instance.buffer.active.getLine(currentRow);
     if (!line) break;
+    const nextLine = instance.buffer.active.getLine(currentRow + 1);
+    const nextWraps = nextLine?.isWrapped === true;
     while (currentColumn < line.length) {
       const cell = line.getCell(currentColumn);
       if (!cell) break;
       const width = cell.getWidth();
       if (width === 0) {
+        currentColumn += 1;
+        continue;
+      }
+      if (
+        nextWraps
+        && currentColumn === line.length - 1
+        && cell.getCode() === 0
+        && width === 1
+        && nextLine?.getCell(0)?.getWidth() === 2
+      ) {
         currentColumn += 1;
         continue;
       }
@@ -757,11 +791,25 @@ function decorateMatch(row: number, stringOffset: number, textLength: number, ac
   }
 }
 
+function clearProtectedSelection() {
+  protectedSelection?.startMarker.dispose();
+  protectedSelection?.endMarker.dispose();
+  protectedSelection = undefined;
+}
+
 function captureUserSelection(instance = terminal) {
+  clearProtectedSelection();
   const range = instance?.getSelectionPosition();
-  protectedSelection = range
-    ? { startX: range.start.x, startY: range.start.y, endX: range.end.x, endY: range.end.y }
-    : undefined;
+  if (!instance || !range) return;
+  const cursorLine = instance.buffer.active.baseY + instance.buffer.active.cursorY;
+  const startMarker = instance.registerMarker(range.start.y - cursorLine);
+  const endMarker = instance.registerMarker(range.end.y - cursorLine);
+  if (startMarker.isDisposed || endMarker.isDisposed || startMarker.line < 0 || endMarker.line < 0) {
+    startMarker.dispose();
+    endMarker.dispose();
+    return;
+  }
+  protectedSelection = { startX: range.start.x, startMarker, endX: range.end.x, endMarker };
 }
 
 function cancelAutomaticSearchRefresh() {
@@ -818,7 +866,7 @@ function beginUserSelection(instance: Terminal, resetLineAnchor = true) {
   searchAddon?.clearActiveDecoration();
   disposeDecorations(jumpDecorations);
   disposeDecorations(nearbyDecorations);
-  protectedSelection = undefined;
+  clearProtectedSelection();
   lineSelectionMode = false;
   if (resetLineAnchor) lineSelectionAnchor = undefined;
   selectedLineStart.value = undefined;
@@ -833,7 +881,10 @@ function finishUserSelection() {
   userSelectionEventActive = false;
   captureUserSelection();
   const hasSelection = protectedSelection
-    && (protectedSelection.startX !== protectedSelection.endX || protectedSelection.startY !== protectedSelection.endY);
+    && !protectedSelection.startMarker.isDisposed
+    && !protectedSelection.endMarker.isDisposed
+    && (protectedSelection.startX !== protectedSelection.endX
+      || protectedSelection.startMarker.line !== protectedSelection.endMarker.line);
   if (!hasSelection && currentSearchTerm) {
     const restoreIndex = currentSearchIndex;
     const restoreTerm = currentSearchTerm;
@@ -860,7 +911,7 @@ function allowSearchSelection() {
   protectUserSelection = false;
   userSelectionPointerActive = false;
   userSelectionEventActive = false;
-  protectedSelection = undefined;
+  clearProtectedSelection();
   lineSelectionMode = false;
   lineSelectionAnchor = undefined;
   selectedLineStart.value = undefined;
@@ -879,17 +930,23 @@ function preserveUserSelection(instance: Terminal) {
   }
   const current = instance.getSelectionPosition();
   const expected = protectedSelection;
+  if (expected && (expected.startMarker.isDisposed || expected.endMarker.isDisposed || expected.startMarker.line < 0 || expected.endMarker.line < 0)) {
+    allowSearchSelection();
+    return;
+  }
+  const expectedStartY = expected?.startMarker.line ?? -1;
+  const expectedEndY = expected?.endMarker.line ?? -1;
   const unchanged = current && expected
     ? current.start.x === expected.startX
-      && current.start.y === expected.startY
+      && current.start.y === expectedStartY
       && current.end.x === expected.endX
-      && current.end.y === expected.endY
+      && current.end.y === expectedEndY
     : !current && !expected;
   if (unchanged) return;
   restoringUserSelection = true;
   if (expected) {
-    const length = (expected.endY - expected.startY) * instance.cols + expected.endX - expected.startX;
-    instance.select(expected.startX, expected.startY, Math.max(1, length));
+    const length = (expectedEndY - expectedStartY) * instance.cols + expected.endX - expected.startX;
+    instance.select(expected.startX, expectedStartY, Math.max(1, length));
   } else instance.clearSelection();
   restoringUserSelection = false;
 }
@@ -1121,8 +1178,15 @@ function getBufferText() {
   for (let row = 0; row <= lastLine; row += 1) {
     const line = buffer.getLine(row);
     if (!line) continue;
-    result += line.translateToString(true);
-    if (row < lastLine && !buffer.getLine(row + 1)?.isWrapped) result += "\n";
+    const nextLine = row < lastLine ? buffer.getLine(row + 1) : undefined;
+    const nextWraps = nextLine?.isWrapped === true;
+    let value = line.translateToString(!nextWraps);
+    const lastCell = line.getCell(line.length - 1);
+    if (nextWraps && lastCell?.getCode() === 0 && lastCell.getWidth() === 1 && nextLine?.getCell(0)?.getWidth() === 2) {
+      value = value.slice(0, -1);
+    }
+    result += value;
+    if (row < lastLine && !nextWraps) result += "\n";
   }
   return result.replace(/\n+$/u, "");
 }
@@ -1131,6 +1195,7 @@ function clearMobileSelection() {
   window.clearTimeout(mobileCopyLabelTimer);
   mobileCopyLabel.value = "复制";
   mobileSelectionToolbar.value = undefined;
+  allowSearchSelection();
   terminal?.clearSelection();
 }
 
@@ -1502,7 +1567,12 @@ onMounted(() => {
       else currentSearchIndex %= exactSearchCount;
       emitSearchResult();
       if (pendingJumpIndex !== undefined) {
-        searchWorker?.postMessage({ type: "locate", id: response.id, index: pendingJumpIndex });
+        if (exactSearchCount <= 0 || pendingJumpIndex >= exactSearchCount) {
+          pendingJumpIndex = undefined;
+          requestNearbyHighlights();
+        } else {
+          searchWorker?.postMessage({ type: "locate", id: response.id, index: pendingJumpIndex });
+        }
       } else requestNearbyHighlights();
       return;
     }
@@ -1547,18 +1617,20 @@ onMounted(() => {
   terminal.onResize(() => {
     // Reflow can dispose markers in the middle of the list and move the
     // remaining markers. Re-sort only on resize, not on every output chunk.
+    clearProtectedSelection();
     timestampOrderDirty.normal = true;
     timestampOrderDirty.alternate = true;
     scheduleGutterUpdate();
   });
   terminal.buffer.onBufferChange(() => {
+    clearLineTimestamps(["alternate"]);
     addLineTimestamp(terminal);
     scheduleGutterUpdate();
   });
   searchAddon.onDidChangeResults(({ resultIndex, resultCount }) => {
     addonSearchIndex = resultIndex;
     addonSearchCount = resultCount;
-    if (resultCount < props.searchHighlightLimit) {
+    if (resultCount < props.searchHighlightLimit && pendingJumpIndex === undefined) {
       window.clearTimeout(searchCountTimer);
       searchCountRequestId += 1;
       exactSearchCount = resultCount;
@@ -1660,6 +1732,8 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   touchCleanup?.();
   focusBoundaryCleanup?.();
+  clearProtectedSelection();
+  clearLineTimestamps();
   webglAddon?.dispose();
   terminal?.dispose();
   terminal = undefined;

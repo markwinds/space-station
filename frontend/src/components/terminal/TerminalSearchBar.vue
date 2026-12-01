@@ -48,7 +48,7 @@
       title="输入匹配序号后按 Enter 跳转"
       @update:value="updateTargetIndex"
       @focus="focusIndex"
-      @blur="$emit('indexFocus', false)"
+      @blur="blurIndex"
       @keydown.enter.prevent="$emit('jump')"
     >
       <template #suffix><span class="terminal-search-total">/ {{ totalText }}</span></template>
@@ -93,6 +93,7 @@ const emit = defineEmits<{
 }>();
 
 const input = ref<InputInst>();
+const isIndexFocused = ref(false);
 const regexError = computed(() => {
   if (!props.regex || !props.query) return false;
   try {
@@ -105,6 +106,9 @@ const regexError = computed(() => {
 const displayIndexText = computed(() => {
   if (props.targetIndex !== null) {
     return String(props.targetIndex);
+  }
+  if (isIndexFocused.value) {
+    return "";
   }
   const separatorIndex = props.countText.indexOf("/");
   return separatorIndex >= 0 ? props.countText.slice(0, separatorIndex) : "0";
@@ -120,8 +124,14 @@ function updateTargetIndex(value: string) {
 }
 
 function focusIndex(event: FocusEvent) {
+  isIndexFocused.value = true;
   emit("indexFocus", true);
   (event.target as HTMLInputElement | null)?.select();
+}
+
+function blurIndex() {
+  isIndexFocused.value = false;
+  emit("indexFocus", false);
 }
 
 defineExpose({ focus: () => input.value?.focus() });

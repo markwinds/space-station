@@ -294,7 +294,7 @@ import {
   TrashOutline,
 } from "@vicons/ionicons5";
 import { NIcon, useMessage } from "naive-ui";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { writeClipboard } from "@/utils/clipboard";
 
 type EditorTool = "select" | "eyedropper" | "crop" | "mosaic" | "rect" | "arrow" | "brush" | "text";
@@ -466,6 +466,17 @@ const activeToolHelp = computed(() => {
   return "点击图片放置文字，然后在这里修改内容、字号和颜色。";
 });
 
+let activeStream: MediaStream | null = null;
+let unmounted = false;
+let restoreSequence = 0;
+const captureTimers = new Set<number>();
+
+watch(viewport, (element) => {
+  if (!resizeObserver) return;
+  resizeObserver.disconnect();
+  if (element) resizeObserver.observe(element);
+});
+
 onMounted(() => {
   loadCapturePreferences();
   window.addEventListener("keydown", onKeyDown);
@@ -476,6 +487,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  captureTimers.forEach((timer) => window.clearTimeout(timer));
+  captureTimers.clear();
+  activeStream?.getTracks().forEach((track) => track.stop());
+  activeStream = null;
   window.removeEventListener("keydown", onKeyDown);
   resizeObserver?.disconnect();
 });
@@ -493,14 +509,18 @@ async function captureScreen() {
       video: { frameRate: { ideal: 1, max: 5 } },
       audio: false,
     });
+    if (unmounted) return;
+    activeStream = stream;
     const video = document.createElement("video");
     video.srcObject = stream;
     video.muted = true;
     video.playsInline = true;
     await video.play();
-    await waitForVideoFrame(video);
+    await waitForVideoFrame(video, stream);
+    if (unmounted) return;
 
     if (captureDelaySeconds.value > 0 || hideUiDuringCapture.value) await prepareCapture();
+    if (unmounted) return;
 
     const output = document.createElement("canvas");
     output.width = video.videoWidth;
@@ -508,24 +528,27 @@ async function captureScreen() {
     output.getContext("2d")?.drawImage(video, 0, 0);
     captureUiHidden.value = false;
     await replaceImage(output.toDataURL("image/png"));
-    message.success("截图已载入，可以开始框选和标注。");
+    if (!unmounted) message.success("截图已载入，可以开始框选和标注。");
   } catch (error) {
-    if ((error as DOMException)?.name !== "NotAllowedError") {
+    if (!unmounted && (error as DOMException)?.name !== "NotAllowedError") {
       message.error(error instanceof Error ? error.message : "截屏失败。");
     }
   } finally {
     captureCountdown.value = null;
     captureUiHidden.value = false;
     stream?.getTracks().forEach((track) => track.stop());
+    if (activeStream === stream) activeStream = null;
     capturing.value = false;
   }
 }
 
 async function prepareCapture() {
   for (let remaining = captureDelaySeconds.value; remaining >= 1; remaining -= 1) {
+    if (unmounted) return;
     captureCountdown.value = remaining;
     await delay(1000);
   }
+  if (unmounted) return;
   captureCountdown.value = null;
   if (hideUiDuringCapture.value) {
     captureUiHidden.value = true;
@@ -562,12 +585,40 @@ function saveCapturePreferences() {
 }
 
 function delay(milliseconds: number) {
-  return new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(() => {
+      captureTimers.delete(timer);
+      resolve();
+    }, milliseconds);
+    captureTimers.add(timer);
+  });
 }
 
-function waitForVideoFrame(video: HTMLVideoElement) {
+function waitForVideoFrame(video: HTMLVideoElement, stream?: MediaStream | null) {
   return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const videoTrack = stream?.getVideoTracks()[0];
+    const cleanup = () => {
+      video.removeEventListener("loadeddata", finish);
+      video.removeEventListener("error", fail);
+      videoTrack?.removeEventListener("ended", onEnded);
+    };
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("无法读取所选页面的画面。"));
+    };
+    const onEnded = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("屏幕共享已停止。"));
+    };
     const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       if (!video.videoWidth || !video.videoHeight) {
         reject(new Error("没有从所选页面读取到画面。"));
         return;
@@ -577,7 +628,8 @@ function waitForVideoFrame(video: HTMLVideoElement) {
     if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) finish();
     else {
       video.addEventListener("loadeddata", finish, { once: true });
-      video.addEventListener("error", () => reject(new Error("无法读取所选页面的画面。")), { once: true });
+      video.addEventListener("error", fail, { once: true });
+      videoTrack?.addEventListener("ended", onEnded, { once: true });
     }
   });
 }
@@ -841,7 +893,8 @@ function onPointerMove(event: PointerEvent) {
       annotation.height = clamp(interaction.original.height + point.y - interaction.start.y, 8, imageHeight.value - annotation.y);
     }
     if (annotation.type === "text") {
-      annotation.fontSize = clamp(Math.round(annotation.height / 1.35), 12, 160);
+      const lineCount = Math.max(1, annotation.text.split("\n").length);
+      annotation.fontSize = clamp(Math.round(annotation.height / (lineCount * 1.3)), 12, 160);
       updateTextBounds(annotation);
     }
   }
@@ -1041,8 +1094,12 @@ function cloneAnnotation<T extends Annotation>(annotation: T): T {
 }
 
 function moveAnnotation(annotation: Annotation, original: Annotation, deltaX: number, deltaY: number) {
-  const nextX = clamp(original.x + deltaX, 0, imageWidth.value - original.width);
-  const nextY = clamp(original.y + deltaY, 0, imageHeight.value - original.height);
+  const minX = Math.min(0, original.x, imageWidth.value - original.width);
+  const maxX = Math.max(0, original.x, imageWidth.value - original.width);
+  const minY = Math.min(0, original.y, imageHeight.value - original.height);
+  const maxY = Math.max(0, original.y, imageHeight.value - original.height);
+  const nextX = clamp(original.x + deltaX, minX, maxX);
+  const nextY = clamp(original.y + deltaY, minY, maxY);
   const appliedX = nextX - original.x;
   const appliedY = nextY - original.y;
   annotation.x = nextX;
@@ -1134,8 +1191,10 @@ function drawRectangle(context: CanvasRenderingContext2D, annotation: RectangleA
 function drawMosaic(context: CanvasRenderingContext2D, annotation: MosaicAnnotation) {
   const x = Math.max(0, Math.floor(annotation.x));
   const y = Math.max(0, Math.floor(annotation.y));
-  const width = Math.min(imageWidth.value - x, Math.ceil(annotation.width));
-  const height = Math.min(imageHeight.value - y, Math.ceil(annotation.height));
+  const right = Math.min(imageWidth.value, Math.ceil(annotation.x + annotation.width));
+  const bottom = Math.min(imageHeight.value, Math.ceil(annotation.y + annotation.height));
+  const width = right - x;
+  const height = bottom - y;
   if (width < 1 || height < 1) return;
 
   const pixelWidth = Math.max(1, Math.ceil(width / annotation.blockSize));
@@ -1407,7 +1466,10 @@ async function redo() {
 }
 
 async function restoreSnapshot(snapshot: EditorSnapshot) {
-  sourceImage = await loadImage(snapshot.imageUrl);
+  const seq = ++restoreSequence;
+  const loaded = await loadImage(snapshot.imageUrl);
+  if (seq !== restoreSequence || unmounted) return;
+  sourceImage = loaded;
   imageUrl.value = snapshot.imageUrl;
   imageWidth.value = snapshot.imageWidth;
   imageHeight.value = snapshot.imageHeight;
@@ -1416,6 +1478,7 @@ async function restoreSnapshot(snapshot: EditorSnapshot) {
   cropDraft.value = null;
   activeTool.value = "select";
   await nextTick();
+  if (seq !== restoreSequence || unmounted) return;
   renderEditor();
 }
 
@@ -1482,6 +1545,7 @@ function changeZoom(delta: number) {
 function onKeyDown(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null;
   const editingText = target?.tagName === "TEXTAREA" || target?.tagName === "INPUT";
+  if (editingText) return;
   const command = event.metaKey || event.ctrlKey;
 
   if (command && event.key.toLowerCase() === "z") {
@@ -1489,7 +1553,6 @@ function onKeyDown(event: KeyboardEvent) {
     void (event.shiftKey ? redo() : undo());
     return;
   }
-  if (editingText) return;
   if ((event.key === "Delete" || event.key === "Backspace") && selectedAnnotation.value) {
     event.preventDefault();
     deleteSelected();

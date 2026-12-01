@@ -137,13 +137,13 @@
         <n-input v-model:value="keyword" clearable placeholder="查找" class="tm-search">
           <template #prefix><n-icon><SearchOutline /></n-icon></template>
         </n-input>
-        <n-button tertiary circle title="撤销" @click="undo">
+        <n-button tertiary circle title="撤销" :disabled="viewMode !== 'map'" @click="undo">
           <template #icon><n-icon><ArrowUndoOutline /></n-icon></template>
         </n-button>
-        <n-button tertiary circle title="重做" @click="redo">
+        <n-button tertiary circle title="重做" :disabled="viewMode !== 'map'" @click="redo">
           <template #icon><n-icon><ArrowRedoOutline /></n-icon></template>
         </n-button>
-        <n-button tertiary circle title="居中" @click="centerMind">
+        <n-button tertiary circle title="居中" :disabled="viewMode !== 'map'" @click="centerMind">
           <template #icon><n-icon><LocateOutline /></n-icon></template>
         </n-button>
         <n-button
@@ -449,6 +449,7 @@ import {
   NRadioButton,
   NRadioGroup,
   NSelect,
+  useMessage,
   type InputInst,
 } from "naive-ui";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
@@ -510,9 +511,15 @@ const draftFilter = reactive<Pick<TimeManagerSavedFilter, "logic" | "nodeId" | "
   nodeId: null,
   conditions: [],
 });
+const message = useMessage();
 const suppressMindSync = ref(false);
 const skipNextMindRefresh = ref(false);
 const canvasPointerStart = ref<{ x: number; y: number } | null>(null);
+let loaded = false;
+let saving = false;
+let saveAgain = false;
+let pendingScaleFit = false;
+let pendingFocusTaskId: string | null = null;
 let saveTimer = 0;
 let searchFocusTimer = 0;
 let initialScaleFrame = 0;
@@ -607,15 +614,25 @@ const calendarDays = computed(() => {
 
 onMounted(async () => {
   lockPageViewport();
-  const remote = await fetchTimeManagerState();
-  Object.assign(state, normalizeState(remote));
+  try {
+    const remote = await fetchTimeManagerState();
+    Object.assign(state, normalizeState(remote));
+    await nextTick();
+    loaded = true;
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "读取时间管理器数据失败");
+  }
   await nextTick();
   initMind();
 });
 
 onBeforeUnmount(() => {
+  if (saveTimer) {
+    window.clearTimeout(saveTimer);
+    saveTimer = 0;
+    if (loaded) void persistStateNow();
+  }
   mind.value?.destroy();
-  window.clearTimeout(saveTimer);
   window.clearTimeout(searchFocusTimer);
   window.clearTimeout(completionEffectTimer);
   window.cancelAnimationFrame(initialScaleFrame);
@@ -624,11 +641,14 @@ onBeforeUnmount(() => {
 
 watch(
   () => [mindData.value, viewMode.value],
-  async () => {
-    if (!mind.value || viewMode.value !== "map") {
+  async ([, nextMode], [, prevMode]) => {
+    if (!mind.value || nextMode !== "map") {
       return;
     }
-    if (skipNextMindRefresh.value) {
+    const enteringMap = prevMode !== "map";
+    if (enteringMap) {
+      skipNextMindRefresh.value = false;
+    } else if (skipNextMindRefresh.value) {
       skipNextMindRefresh.value = false;
       return;
     }
@@ -641,6 +661,7 @@ watch(
 watch(
   state,
   () => {
+    if (!loaded) return;
     scheduleSave();
   },
   { deep: true },
@@ -650,11 +671,16 @@ watch(rootId, async (boardId, previousBoardId) => {
   if (!previousBoardId || boardId === previousBoardId) {
     return;
   }
+  if (viewMode.value !== "map") {
+    pendingScaleFit = true;
+    return;
+  }
   await nextTick();
   window.cancelAnimationFrame(initialScaleFrame);
   initialScaleFrame = window.requestAnimationFrame(() => {
     initialScaleFrame = 0;
-    mind.value?.scaleFit();
+    if (viewMode.value === "map") mind.value?.scaleFit();
+    else pendingScaleFit = true;
   });
 });
 
@@ -724,11 +750,34 @@ function initMind() {
     const selected = nodes.at(-1);
     selectedTaskId.value = selected?.id === rootId.value ? null : selected?.id ?? null;
   });
+  const rawUndo = mind.value.undo?.bind(mind.value);
+  if (rawUndo) {
+    mind.value.undo = () => {
+      if (viewMode.value !== "map") return;
+      rawUndo();
+      if (mind.value) {
+        skipNextMindRefresh.value = true;
+        syncTasksFromMind(mind.value.getData());
+      }
+    };
+  }
+  const rawRedo = mind.value.redo?.bind(mind.value);
+  if (rawRedo) {
+    mind.value.redo = () => {
+      if (viewMode.value !== "map") return;
+      rawRedo();
+      if (mind.value) {
+        skipNextMindRefresh.value = true;
+        syncTasksFromMind(mind.value.getData());
+      }
+    };
+  }
   mind.value.init(mindData.value);
   mind.value.clearHistory?.();
   initialScaleFrame = window.requestAnimationFrame(() => {
     initialScaleFrame = 0;
-    mind.value?.scaleFit();
+    if (viewMode.value === "map") mind.value?.scaleFit();
+    else pendingScaleFit = true;
   });
 }
 
@@ -741,13 +790,26 @@ function refreshMind() {
   suppressMindSync.value = true;
   mind.value.refresh(mindData.value);
   mind.value.clearHistory?.();
+  const focusId = pendingFocusTaskId;
+  pendingFocusTaskId = null;
   if (retainedSelectedId) {
     const selectedTopic = findTopic(retainedSelectedId);
     if (selectedTopic) {
       mind.value.selectNode(selectedTopic);
+      if (focusId === retainedSelectedId) {
+        mind.value.scrollIntoView(selectedTopic, true);
+      }
     }
   } else {
     selectedTaskId.value = null;
+  }
+  if (pendingScaleFit && viewMode.value === "map") {
+    pendingScaleFit = false;
+    window.cancelAnimationFrame(initialScaleFrame);
+    initialScaleFrame = window.requestAnimationFrame(() => {
+      initialScaleFrame = 0;
+      if (viewMode.value === "map") mind.value?.scaleFit();
+    });
   }
   requestAnimationFrame(() => {
     suppressMindSync.value = false;
@@ -760,8 +822,9 @@ function handleMindOperation(operation: unknown) {
   }
   const op = operation as { name?: string; objs?: Array<{ id: string; children?: unknown[] }>; obj?: { id?: string; children?: unknown[] } };
   if (op.name === "removeNodes") {
-    const ids = (op.objs ?? []).flatMap((node) => [node.id, ...collectNodeIds(node as NodeObj<TaskNodeMeta>)]);
-    removeTaskIds(ids.filter((id) => id !== rootId.value));
+    const visibleIds = (op.objs ?? []).flatMap((node) => [node.id, ...collectNodeIds(node as NodeObj<TaskNodeMeta>)]);
+    const allIds = visibleIds.flatMap((id) => (id === rootId.value ? [] : [id, ...descendantIds(id)]));
+    removeTaskIds([...new Set(allIds)]);
   }
   skipNextMindRefresh.value = true;
   syncTasksFromMind(mind.value.getData());
@@ -769,8 +832,11 @@ function handleMindOperation(operation: unknown) {
 
 function syncTasksFromMind(data: MindElixirData) {
   const rootNode = data.nodeData as NodeObj<TaskNodeMeta>;
-  syncBoardNameFromRoot(rootNode);
   const boardId = rootId.value;
+  if (!rootNode || rootNode.id !== boardId) {
+    return;
+  }
+  syncBoardNameFromRoot(rootNode);
   const exported = extractTasksFromNode(rootNode);
   const exportedIds = new Set(exported.map((task) => task.id));
   const visibleIds = new Set(filteredTasks.value.map((task) => task.id));
@@ -779,10 +845,14 @@ function syncTasksFromMind(data: MindElixirData) {
   exported.forEach((task, index) => {
     const existing = state.tasks.find((item) => item.id === task.id);
     if (existing) {
+      const preservedParentId =
+        isFiltered.value && task.parentId === null && existing.parentId && !visibleIds.has(existing.parentId)
+          ? existing.parentId
+          : task.parentId;
       Object.assign(existing, {
         title: task.title,
-        parentId: task.parentId,
-        sortOrder: index,
+        parentId: preservedParentId,
+        sortOrder: isFiltered.value ? existing.sortOrder : index,
         updatedAt: now,
       });
     } else {
@@ -795,7 +865,8 @@ function syncTasksFromMind(data: MindElixirData) {
   } else {
     const removedVisibleIds = [...visibleIds].filter((id) => !exportedIds.has(id));
     if (removedVisibleIds.length) {
-      removeTaskIds(removedVisibleIds);
+      const cascade = removedVisibleIds.flatMap((id) => [id, ...descendantIds(id)]);
+      removeTaskIds([...new Set(cascade)]);
     }
   }
 }
@@ -1280,6 +1351,13 @@ function matchesCondition(task: TimeManagerTask, condition: TimeManagerFilterCon
       ? Date.parse(task.scheduledAt) < Date.parse(String(condition.value))
       : Date.parse(task.scheduledAt) > Date.parse(String(condition.value));
   }
+  if (condition.operator === "equals") {
+    const needle = String(condition.value).trim().toLowerCase();
+    if (!needle) return true;
+    return task.title.trim().toLowerCase() === needle
+      || task.notes.trim().toLowerCase() === needle
+      || task.tagIds.some((id) => tagName(id).trim().toLowerCase() === needle);
+  }
   return matchesKeyword(task, String(condition.value));
 }
 
@@ -1335,16 +1413,22 @@ function tagName(id: string) {
 }
 
 function openTask(id: string) {
+  const switchingFromCalendar = viewMode.value !== "map";
   selectedTaskId.value = id;
-  viewMode.value = "map";
+  if (switchingFromCalendar) {
+    pendingFocusTaskId = id;
+    viewMode.value = "map";
+  }
   openTaskEditor();
-  nextTick(() => {
-    const el = findTopic(id);
-    if (el) {
-      mind.value?.selectNode(el);
-      mind.value?.scrollIntoView(el, true);
-    }
-  });
+  if (!switchingFromCalendar) {
+    nextTick(() => {
+      const el = findTopic(id);
+      if (el) {
+        mind.value?.selectNode(el);
+        mind.value?.scrollIntoView(el, true);
+      }
+    });
+  }
 }
 
 function openTaskEditor() {
@@ -1361,6 +1445,10 @@ function toggleCalendarView() {
 }
 
 function centerMind() {
+  if (viewMode.value !== "map") {
+    pendingScaleFit = true;
+    return;
+  }
   mind.value?.scaleFit();
 }
 
@@ -1451,19 +1539,13 @@ function syncCollapsedNodeIdsFromMind() {
 }
 
 function undo() {
+  if (viewMode.value !== "map") return;
   mind.value?.undo?.();
-  if (mind.value) {
-    skipNextMindRefresh.value = true;
-    syncTasksFromMind(mind.value.getData());
-  }
 }
 
 function redo() {
+  if (viewMode.value !== "map") return;
   mind.value?.redo?.();
-  if (mind.value) {
-    skipNextMindRefresh.value = true;
-    syncTasksFromMind(mind.value.getData());
-  }
 }
 
 function findTopic(id: string) {
@@ -1571,10 +1653,32 @@ function normalizeState(input: TimeManagerState): TimeManagerState {
   };
 }
 
-function scheduleSave() {
-  window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(async () => {
+async function persistStateNow() {
+  if (!loaded) return;
+  if (saving) {
+    saveAgain = true;
+    return;
+  }
+  saving = true;
+  try {
     await saveTimeManagerState(JSON.parse(JSON.stringify(state)));
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "保存时间管理器数据失败");
+  } finally {
+    saving = false;
+    if (saveAgain) {
+      saveAgain = false;
+      void persistStateNow();
+    }
+  }
+}
+
+function scheduleSave() {
+  if (!loaded) return;
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    saveTimer = 0;
+    void persistStateNow();
   }, 350);
 }
 

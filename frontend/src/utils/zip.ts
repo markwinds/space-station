@@ -13,40 +13,68 @@ interface EncodedZipFile {
 const textEncoder = new TextEncoder();
 const crcTable = buildCrcTable();
 
+interface DosTimestamp {
+  dosTime: number;
+  dosDate: number;
+}
+
 export function createZipBlob(files: ZipFile[]): Blob {
-  const encodedFiles: EncodedZipFile[] = files.map((file) => ({
-    filename: textEncoder.encode(file.filename),
-    content: textEncoder.encode(file.content),
-    crc32: crc32(textEncoder.encode(file.content)),
-    offset: 0,
-  }));
+  if (files.length > 0xffff) {
+    throw new Error("ZIP32 最多支持 65535 个文件");
+  }
+  const timestamp = buildDosTimestamp(new Date());
+  const encodedFiles: EncodedZipFile[] = files.map((file) => {
+    const filename = textEncoder.encode(file.filename);
+    const content = textEncoder.encode(file.content);
+    if (filename.byteLength > 0xffff) {
+      throw new Error(`文件名过长，超出 ZIP32 限制: ${file.filename}`);
+    }
+    if (content.byteLength > 0xffffffff) {
+      throw new Error(`文件内容过大，超出 ZIP32 限制: ${file.filename}`);
+    }
+    return {
+      filename,
+      content,
+      crc32: crc32(content),
+      offset: 0,
+    };
+  });
 
   const localParts: Uint8Array[] = [];
   let offset = 0;
   for (const file of encodedFiles) {
+    if (offset > 0xffffffff) {
+      throw new Error("ZIP 归档大小超出 ZIP32 限制");
+    }
     file.offset = offset;
-    const header = createLocalFileHeader(file);
+    const header = createLocalFileHeader(file, timestamp);
     localParts.push(header, file.content);
     offset += header.byteLength + file.content.byteLength;
   }
 
   const centralDirectoryOffset = offset;
-  const centralParts = encodedFiles.map(createCentralDirectoryHeader);
+  if (centralDirectoryOffset > 0xffffffff) {
+    throw new Error("ZIP 中央目录偏移超出 ZIP32 限制");
+  }
+  const centralParts = encodedFiles.map((file) => createCentralDirectoryHeader(file, timestamp));
   const centralDirectorySize = centralParts.reduce((size, part) => size + part.byteLength, 0);
+  if (centralDirectorySize > 0xffffffff) {
+    throw new Error("ZIP 中央目录大小超出 ZIP32 限制");
+  }
   const endRecord = createEndOfCentralDirectoryRecord(encodedFiles.length, centralDirectorySize, centralDirectoryOffset);
   const zipBytes = concatBytes([...localParts, ...centralParts, endRecord]);
 
   return new Blob([toArrayBuffer(zipBytes)], { type: "application/zip" });
 }
 
-function createLocalFileHeader(file: EncodedZipFile): Uint8Array {
+function createLocalFileHeader(file: EncodedZipFile, timestamp: DosTimestamp): Uint8Array {
   const header = new Uint8Array(30 + file.filename.byteLength);
   const view = new DataView(header.buffer);
   writeUint32(view, 0, 0x04034b50);
   writeUint16(view, 4, 20);
   writeUint16(view, 6, 0x0800);
   writeUint16(view, 8, 0);
-  writeDosTimestamp(view, 10);
+  writeDosTimestamp(view, 10, timestamp);
   writeUint32(view, 14, file.crc32);
   writeUint32(view, 18, file.content.byteLength);
   writeUint32(view, 22, file.content.byteLength);
@@ -56,7 +84,7 @@ function createLocalFileHeader(file: EncodedZipFile): Uint8Array {
   return header;
 }
 
-function createCentralDirectoryHeader(file: EncodedZipFile): Uint8Array {
+function createCentralDirectoryHeader(file: EncodedZipFile, timestamp: DosTimestamp): Uint8Array {
   const header = new Uint8Array(46 + file.filename.byteLength);
   const view = new DataView(header.buffer);
   writeUint32(view, 0, 0x02014b50);
@@ -64,7 +92,7 @@ function createCentralDirectoryHeader(file: EncodedZipFile): Uint8Array {
   writeUint16(view, 6, 20);
   writeUint16(view, 8, 0x0800);
   writeUint16(view, 10, 0);
-  writeDosTimestamp(view, 12);
+  writeDosTimestamp(view, 12, timestamp);
   writeUint32(view, 16, file.crc32);
   writeUint32(view, 20, file.content.byteLength);
   writeUint32(view, 24, file.content.byteLength);
@@ -93,12 +121,16 @@ function createEndOfCentralDirectoryRecord(fileCount: number, centralDirectorySi
   return record;
 }
 
-function writeDosTimestamp(view: DataView, offset: number) {
-  const now = new Date();
+function buildDosTimestamp(now: Date): DosTimestamp {
+  const year = Math.min(2107, Math.max(1980, now.getFullYear()));
   const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
-  const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
-  writeUint16(view, offset, dosTime);
-  writeUint16(view, offset + 2, dosDate);
+  const dosDate = ((year - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  return { dosTime, dosDate };
+}
+
+function writeDosTimestamp(view: DataView, offset: number, timestamp: DosTimestamp) {
+  writeUint16(view, offset, timestamp.dosTime);
+  writeUint16(view, offset + 2, timestamp.dosDate);
 }
 
 function writeUint16(view: DataView, offset: number, value: number) {

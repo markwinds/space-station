@@ -104,7 +104,6 @@ export function useSharedCommandSnippetLibrary() {
     const index = librarySnippets.value.findIndex((item) => item.id === saved.id);
     if (index < 0) librarySnippets.value.push(saved);
     else librarySnippets.value[index] = saved;
-    libraryLoaded.value = true;
     return saved;
   }
 
@@ -140,14 +139,17 @@ export function useCommandSnippetReorder(snippets: Ref<CommandSnippet[]>, rowSel
   const draggedSnippetId = ref("");
   const snippetDropTargetId = ref("");
   const snippetDropPosition = ref<"before" | "after">("before");
+  let activePointerId: number | null = null;
 
   function finish() {
     draggedSnippetId.value = "";
     snippetDropTargetId.value = "";
+    activePointerId = null;
   }
 
   function start(event: PointerEvent, id: string) {
     if (event.button !== 0) return;
+    activePointerId = event.pointerId;
     draggedSnippetId.value = id;
     snippetDropTargetId.value = "";
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
@@ -155,7 +157,7 @@ export function useCommandSnippetReorder(snippets: Ref<CommandSnippet[]>, rowSel
   }
 
   function update(event: PointerEvent) {
-    if (!draggedSnippetId.value) return;
+    if (!draggedSnippetId.value || activePointerId !== event.pointerId) return;
     const rows = Array.from(document.querySelectorAll<HTMLElement>(rowSelector))
       .filter((row) => row.dataset.snippetId && row.dataset.snippetId !== draggedSnippetId.value);
     if (!rows.length) return;
@@ -171,7 +173,7 @@ export function useCommandSnippetReorder(snippets: Ref<CommandSnippet[]>, rowSel
   }
 
   function drop(event: PointerEvent) {
-    if (!draggedSnippetId.value) return;
+    if (!draggedSnippetId.value || activePointerId !== event.pointerId) return;
     const handle = event.currentTarget as HTMLElement;
     if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
     if (snippetDropTargetId.value && reorderCommandSnippet(
@@ -185,6 +187,7 @@ export function useCommandSnippetReorder(snippets: Ref<CommandSnippet[]>, rowSel
   }
 
   function cancel(event: PointerEvent) {
+    if (activePointerId !== null && activePointerId !== event.pointerId) return;
     const handle = event.currentTarget as HTMLElement;
     if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
     finish();

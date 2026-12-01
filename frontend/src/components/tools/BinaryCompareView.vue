@@ -183,6 +183,11 @@ watch(bytesPerRow, () => {
 onMounted(() => {
   worker = new BinaryCompareWorker();
   worker.addEventListener("message", handleWorkerMessage);
+  worker.addEventListener("error", (event) => {
+    stats.scanning = false;
+    stats.error = event.message || "二进制比较后台任务异常中止。";
+    emitStats();
+  });
   resizeObserver = new ResizeObserver(() => {
     viewportHeight.value = viewport.value?.clientHeight ?? 480;
     void updateVisibleRows();
@@ -258,15 +263,26 @@ function handleScroll() {
 
 async function updateVisibleRows() {
   const readId = ++visibleReadId;
-  const count = Math.ceil(viewportHeight.value / rowHeight) + overscanRows * 2;
-  const startRow = firstVisibleRow(count);
-  const endRow = Math.min(totalRows.value, startRow + count);
+  const visibleRowCount = Math.max(1, Math.floor(viewportHeight.value / rowHeight));
+  const anchorRow = firstVisibleRow(visibleRowCount);
+  const startRow = Math.max(0, anchorRow - overscanRows);
+  const endRow = Math.min(totalRows.value, anchorRow + Math.ceil(viewportHeight.value / rowHeight) + overscanRows);
   const startOffset = startRow * bytesPerRow.value;
   const endOffset = Math.min(Math.max(props.left.size, props.right.size), endRow * bytesPerRow.value);
-  const [leftBuffer, rightBuffer] = await Promise.all([
-    props.left.slice(startOffset, Math.min(endOffset, props.left.size)).arrayBuffer(),
-    props.right.slice(startOffset, Math.min(endOffset, props.right.size)).arrayBuffer(),
-  ]);
+  let leftBuffer: ArrayBuffer;
+  let rightBuffer: ArrayBuffer;
+  try {
+    [leftBuffer, rightBuffer] = await Promise.all([
+      props.left.slice(startOffset, Math.min(endOffset, props.left.size)).arrayBuffer(),
+      props.right.slice(startOffset, Math.min(endOffset, props.right.size)).arrayBuffer(),
+    ]);
+  } catch (error) {
+    if (readId === visibleReadId) {
+      stats.error = error instanceof Error ? error.message : "读取二进制文件切片失败。";
+      emitStats();
+    }
+    return;
+  }
   if (readId !== visibleReadId) return;
 
   const leftBytes = new Uint8Array(leftBuffer);
@@ -286,23 +302,23 @@ async function updateVisibleRows() {
       right.push(rightValue);
       if (leftValue !== rightValue) different = true;
     }
-    nextRows.push({ offset, top: rowTop(rowIndex, startRow), left, right, different });
+    nextRows.push({ offset, top: rowTop(rowIndex, anchorRow), left, right, different });
   }
   visibleRows.value = nextRows;
 }
 
-function firstVisibleRow(visibleCount: number) {
+function firstVisibleRow(visibleRowCount: number) {
   if (naturalHeight.value <= maximumSpacerHeight) {
-    return Math.max(0, Math.floor(scrollTop.value / rowHeight) - overscanRows);
+    return Math.max(0, Math.floor(scrollTop.value / rowHeight));
   }
-  const maximumStart = Math.max(0, totalRows.value - visibleCount);
+  const maximumStart = Math.max(0, totalRows.value - visibleRowCount);
   const scrollableHeight = Math.max(1, spacerHeight.value - viewportHeight.value);
   return Math.min(maximumStart, Math.max(0, Math.round(scrollTop.value / scrollableHeight * maximumStart)));
 }
 
-function rowTop(rowIndex: number, startRow: number) {
+function rowTop(rowIndex: number, anchorRow: number) {
   if (naturalHeight.value <= maximumSpacerHeight) return rowIndex * rowHeight;
-  return scrollTop.value + (rowIndex - startRow) * rowHeight;
+  return scrollTop.value + (rowIndex - anchorRow) * rowHeight;
 }
 
 function byteClass(row: HexRow, column: number) {
@@ -340,8 +356,8 @@ function jumpToOffset(offset: number) {
   if (naturalHeight.value <= maximumSpacerHeight) {
     target.scrollTop = targetRow * rowHeight;
   } else {
-    const visibleCount = Math.ceil(viewportHeight.value / rowHeight) + overscanRows * 2;
-    const maximumStart = Math.max(1, totalRows.value - visibleCount);
+    const visibleRowCount = Math.max(1, Math.floor(viewportHeight.value / rowHeight));
+    const maximumStart = Math.max(1, totalRows.value - visibleRowCount);
     const scrollableHeight = Math.max(1, spacerHeight.value - viewportHeight.value);
     target.scrollTop = Math.min(scrollableHeight, targetRow / maximumStart * scrollableHeight);
   }

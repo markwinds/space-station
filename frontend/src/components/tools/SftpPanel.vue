@@ -229,16 +229,25 @@ function rememberPath(path: string) {
   currentPath.value = path;
 }
 
+let unmounted = false;
+let pollInFlight = false;
+
 onMounted(() => {
   if (canAuthenticate.value) void refresh();
 });
 onBeforeUnmount(() => {
-  if (downloadPollTimer) window.clearInterval(downloadPollTimer);
+  unmounted = true;
+  if (downloadPollTimer) {
+    window.clearInterval(downloadPollTimer);
+    downloadPollTimer = undefined;
+  }
 });
 watch(() => props.host.id, () => {
   directoryRequestSequence += 1;
   directoryCache.clear();
+  loading.value = false;
   currentPath.value = "/";
+  parentPath.value = "/";
   breadcrumbTrail.value = [{ label: "/", path: "/" }];
   items.value = [];
   errorMessage.value = "";
@@ -472,29 +481,38 @@ function ensureDownloadPolling() {
 }
 
 async function pollDownloads() {
-  const running = activeDownloads.value.filter((download) => download.status === "downloading");
-  await Promise.all(running.map(async (download) => {
-    try {
-      const result = await fetchSftpDownloadStatus(download.id);
-      if (!result.found) {
+  if (unmounted || pollInFlight) return;
+  pollInFlight = true;
+  try {
+    const running = activeDownloads.value.filter((download) => download.status === "downloading");
+    await Promise.all(running.map(async (download) => {
+      try {
+        const result = await fetchSftpDownloadStatus(download.id);
+        if (unmounted) return;
+        if (!result.found) {
+          download.missingPolls += 1;
+          if (download.missingPolls >= 20) finishDownload(download, "error", "浏览器未启动下载，请检查多文件下载权限");
+          return;
+        }
+        download.missingPolls = 0;
+        download.loaded = result.downloadedBytes ?? download.loaded;
+        download.total = result.totalBytes || download.total;
+        if (result.status === "success") finishDownload(download, "success", "");
+        else if (result.status === "error") finishDownload(download, "error", result.message || "下载失败");
+      } catch {
+        if (unmounted) return;
         download.missingPolls += 1;
-        if (download.missingPolls >= 20) finishDownload(download, "error", "浏览器未启动下载，请检查多文件下载权限");
-        return;
+        if (download.missingPolls >= 20) finishDownload(download, "error", "无法读取下载进度，请检查连接状态");
       }
-      download.missingPolls = 0;
-      download.loaded = result.downloadedBytes ?? download.loaded;
-      download.total = result.totalBytes || download.total;
-      if (result.status === "success") finishDownload(download, "success", "");
-      else if (result.status === "error") finishDownload(download, "error", result.message || "下载失败");
-    } catch {
-      download.missingPolls += 1;
-      if (download.missingPolls >= 20) finishDownload(download, "error", "无法读取下载进度，请检查连接状态");
+    }));
+    if (unmounted) return;
+    pumpDownloadQueue();
+    if (!activeDownloads.value.some((download) => !isFinished(download.status)) && downloadPollTimer) {
+      window.clearInterval(downloadPollTimer);
+      downloadPollTimer = undefined;
     }
-  }));
-  pumpDownloadQueue();
-  if (!activeDownloads.value.some((download) => !isFinished(download.status)) && downloadPollTimer) {
-    window.clearInterval(downloadPollTimer);
-    downloadPollTimer = undefined;
+  } finally {
+    pollInFlight = false;
   }
 }
 

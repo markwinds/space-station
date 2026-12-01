@@ -120,5 +120,25 @@ int main()
         {"friendlyName", "test-client"},
     });
     ExpectErrorContains(invalid_p12, "无法通过提供的完整 CA 链校验", "invalid P12 chain");
+    const auto long_ca = spacestation::cert::GenerateCertificateBundle({
+        {"subject", {{"commonName", "Long CA"}}},
+        {"san", json::object()},
+        {"isCa", true},
+        {"validDays", 36500},
+        {"keyAlgorithm", "ec"},
+        {"ecCurve", "prime256v1"},
+    });
+    ExpectOk(long_ca, "generate 100-year CA");
+    const auto bad_serial = spacestation::cert::GenerateCertificateBundle({
+        {"subject", {{"commonName", "Bad Serial"}}},
+        {"san", json::object()},
+        {"isCa", false},
+        {"validDays", 365},
+        {"serialNumber", "123abc"},
+        {"keyAlgorithm", "ec"},
+        {"ecCurve", "prime256v1"},
+    });
+    ExpectErrorContains(bad_serial, "正十进制整数", "reject invalid serial with trailing chars");
+
     return 0;
 }

@@ -24,7 +24,7 @@
 #else
 #include <fcntl.h>
 #include <netdb.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -174,6 +174,7 @@ bool WaitForSocketConnection(libssh2_socket_t socket_value, std::stop_token stop
     while (true)
     {
         CheckConnectionDeadline(stop_token, deadline, timeout_message);
+#ifdef _WIN32
         fd_set writes;
         fd_set errors;
         FD_ZERO(&writes);
@@ -184,6 +185,16 @@ bool WaitForSocketConnection(libssh2_socket_t socket_value, std::stop_token stop
         const auto selected = select(static_cast<int>(socket_value + 1), nullptr, &writes, &errors, &timeout);
         if (selected == 0) continue;
         if (selected < 0) return false;
+#else
+        pollfd descriptor{socket_value, POLLOUT, 0};
+        const auto polled = poll(&descriptor, 1, 100);
+        if (polled == 0) continue;
+        if (polled < 0)
+        {
+            if (errno == EINTR) continue;
+            return false;
+        }
+#endif
         int socket_error = 0;
 #ifdef _WIN32
         int error_length = sizeof(socket_error);
@@ -221,16 +232,17 @@ SocketHandle ConnectSocket(const std::string& host, int port, std::stop_token st
     throw std::runtime_error("无法连接 SSH 主机。");
 }
 
-void WaitSocket(libssh2_socket_t socket, LIBSSH2_SESSION* session)
+void WaitSocket(libssh2_socket_t socket, LIBSSH2_SESSION* session, int timeout_ms = 100)
 {
+    const auto directions = libssh2_session_block_directions(session);
+#ifdef _WIN32
     timeval timeout{};
-    timeout.tv_sec = 0;
-    timeout.tv_usec = 100000;
+    timeout.tv_sec = timeout_ms / 1000;
+    timeout.tv_usec = (timeout_ms % 1000) * 1000;
     fd_set read_set;
     fd_set write_set;
     FD_ZERO(&read_set);
     FD_ZERO(&write_set);
-    const auto directions = libssh2_session_block_directions(session);
     if ((directions & LIBSSH2_SESSION_BLOCK_INBOUND) != 0)
     {
         FD_SET(socket, &read_set);
@@ -240,6 +252,22 @@ void WaitSocket(libssh2_socket_t socket, LIBSSH2_SESSION* session)
         FD_SET(socket, &write_set);
     }
     select(static_cast<int>(socket + 1), &read_set, &write_set, nullptr, &timeout);
+#else
+    pollfd descriptor{socket, 0, 0};
+    if ((directions & LIBSSH2_SESSION_BLOCK_INBOUND) != 0)
+    {
+        descriptor.events |= POLLIN;
+    }
+    if ((directions & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0)
+    {
+        descriptor.events |= POLLOUT;
+    }
+    if (descriptor.events == 0)
+    {
+        descriptor.events = POLLIN;
+    }
+    poll(&descriptor, 1, timeout_ms);
+#endif
 }
 
 template <typename Operation>
@@ -298,10 +326,27 @@ int ClampTerminalSize(int value, int fallback)
     return std::clamp(value > 0 ? value : fallback, 2, 1000);
 }
 
+struct JumpTransport
+{
+    LIBSSH2_CHANNEL* channel = nullptr;
+    std::deque<char> pending_input;
+};
+
 LIBSSH2_RECV_FUNC(ChannelReceive)
 {
-    const auto channel = static_cast<LIBSSH2_CHANNEL*>(*abstract);
-    const auto result = libssh2_channel_read(channel, static_cast<char*>(buffer), length);
+    const auto transport = static_cast<JumpTransport*>(*abstract);
+    if (!transport->pending_input.empty())
+    {
+        const auto count = std::min(length, transport->pending_input.size());
+        auto* out = static_cast<char*>(buffer);
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            out[index] = transport->pending_input.front();
+            transport->pending_input.pop_front();
+        }
+        return static_cast<ssize_t>(count);
+    }
+    const auto result = libssh2_channel_read(transport->channel, static_cast<char*>(buffer), length);
     if (result == LIBSSH2_ERROR_EAGAIN || result == LIBSSH2_ERROR_TIMEOUT)
     {
         return -EAGAIN;
@@ -311,13 +356,24 @@ LIBSSH2_RECV_FUNC(ChannelReceive)
 
 LIBSSH2_SEND_FUNC(ChannelSend)
 {
-    const auto channel = static_cast<LIBSSH2_CHANNEL*>(*abstract);
-    const auto result = libssh2_channel_write(channel, static_cast<const char*>(buffer), length);
-    if (result == LIBSSH2_ERROR_EAGAIN || result == LIBSSH2_ERROR_TIMEOUT)
+    const auto transport = static_cast<JumpTransport*>(*abstract);
+    auto result = libssh2_channel_write(transport->channel, static_cast<const char*>(buffer), length);
+    if (result != LIBSSH2_ERROR_EAGAIN && result != LIBSSH2_ERROR_TIMEOUT)
     {
-        return -EAGAIN;
+        return result;
     }
-    return result;
+    std::array<char, 32768> incoming{};
+    const auto received = libssh2_channel_read(transport->channel, incoming.data(), incoming.size());
+    if (received > 0)
+    {
+        transport->pending_input.insert(transport->pending_input.end(), incoming.data(), incoming.data() + received);
+        result = libssh2_channel_write(transport->channel, static_cast<const char*>(buffer), length);
+        if (result != LIBSSH2_ERROR_EAGAIN && result != LIBSSH2_ERROR_TIMEOUT)
+        {
+            return result;
+        }
+    }
+    return -EAGAIN;
 }
 
 int Authenticate(LIBSSH2_SESSION* session,
@@ -511,6 +567,19 @@ void SshSession::RequestStop()
     condition_.notify_all();
 }
 
+void SshSession::UnregisterPluginSession()
+{
+    std::string session_id;
+    {
+        std::lock_guard lock(mutex_);
+        session_id = std::exchange(plugin_session_id_, {});
+    }
+    if (plugin_service_ && !session_id.empty())
+    {
+        plugin_service_->UnregisterSession(session_id);
+    }
+}
+
 void SshSession::Stop()
 {
     RequestStop();
@@ -518,11 +587,7 @@ void SshSession::Stop()
     {
         worker_.join();
     }
-    if (plugin_service_ && !plugin_session_id_.empty())
-    {
-        plugin_service_->UnregisterSession(plugin_session_id_);
-        plugin_session_id_.clear();
-    }
+    UnregisterPluginSession();
 }
 
 void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
@@ -609,13 +674,20 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             socket = ConnectSocket(options.host, options.port, stop_token, NewDeadline());
         }
         log_stage("handshake");
+        std::unique_ptr<JumpTransport> jump_transport;
+        if (jump_channel)
+        {
+            jump_transport = std::make_unique<JumpTransport>();
+            jump_transport->channel = jump_channel.get();
+        }
         SessionPtr session(options.jump_host_id.empty()
                                ? libssh2_session_init()
-                               : libssh2_session_init_ex(nullptr, nullptr, nullptr, jump_channel.get()));
+                               : libssh2_session_init_ex(nullptr, nullptr, nullptr, jump_transport.get()));
         if (!session)
         {
             throw std::runtime_error("无法创建 SSH 会话。");
         }
+        auto* const wait_session = jump_session ? jump_session.get() : session.get();
         libssh2_session_set_blocking(session.get(), jump_channel ? 1 : 0);
         libssh2_session_set_timeout(session.get(), 15000);
         if (jump_channel)
@@ -625,7 +697,7 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             libssh2_session_callback_set2(session.get(), LIBSSH2_CALLBACK_SEND,
                                           reinterpret_cast<libssh2_cb_generic*>(ChannelSend));
         }
-        if (Retry(socket.value, session.get(), stop_token, NewDeadline(), "SSH 握手超时。", [&] {
+        if (Retry(socket.value, wait_session, stop_token, NewDeadline(), "SSH 握手超时。", [&] {
                 return libssh2_session_handshake(session.get(), socket.value);
             }) != 0)
         {
@@ -706,7 +778,7 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             raw_channel = libssh2_channel_open_session(session.get());
             if (!raw_channel && libssh2_session_last_errno(session.get()) == LIBSSH2_ERROR_EAGAIN)
             {
-                WaitSocket(socket.value, session.get());
+                WaitSocket(socket.value, wait_session);
                 continue;
             }
             break;
@@ -720,7 +792,7 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
         // SSH extended-data (stderr) stream. Merge it into the normal stream so
         // full-screen applications such as Vim cannot stall behind an unread
         // extended-data window.
-        if (Retry(socket.value, session.get(), stop_token, NewDeadline(), "配置 SSH 终端输出超时。", [&] {
+        if (Retry(socket.value, wait_session, stop_token, NewDeadline(), "配置 SSH 终端输出超时。", [&] {
                 return libssh2_channel_handle_extended_data2(channel.get(), LIBSSH2_CHANNEL_EXTENDED_DATA_MERGE);
             }) != 0)
         {
@@ -728,11 +800,11 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
         }
         options.columns = ClampTerminalSize(options.columns, 100);
         options.rows = ClampTerminalSize(options.rows, 30);
-        if (Retry(socket.value, session.get(), stop_token, NewDeadline(), "请求 SSH PTY 超时。", [&] {
+        if (Retry(socket.value, wait_session, stop_token, NewDeadline(), "请求 SSH PTY 超时。", [&] {
                 return libssh2_channel_request_pty_ex(channel.get(), "xterm-256color", 14, nullptr, 0,
                                                       options.columns, options.rows, 0, 0);
             }) != 0 ||
-            Retry(socket.value, session.get(), stop_token, NewDeadline(), "启动远程 Shell 超时。",
+            Retry(socket.value, wait_session, stop_token, NewDeadline(), "启动远程 Shell 超时。",
                   [&] { return libssh2_channel_shell(channel.get()); }) != 0)
         {
             throw std::runtime_error(LastSessionError(session.get(), "无法启动远程 Shell。"));
@@ -793,7 +865,7 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
                 {
                     // libssh2 requires the same non-blocking operation to be
                     // retried before starting another channel operation.
-                    WaitSocket(socket.value, session.get());
+                    WaitSocket(socket.value, wait_session, 20);
                     continue;
                 }
                 else
@@ -823,14 +895,15 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             if (input_write_blocked)
             {
                 retrying_input_write = true;
-                WaitSocket(socket.value, session.get());
-                continue;
             }
-            retrying_input_write = false;
-            if (pending_offset == pending_input.size())
+            else
             {
-                pending_input.clear();
-                pending_offset = 0;
+                retrying_input_write = false;
+                if (pending_offset == pending_input.size())
+                {
+                    pending_input.clear();
+                    pending_offset = 0;
+                }
             }
 
             bool received = false;
@@ -849,7 +922,7 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
                 }
                 break;
             }
-            if (std::chrono::steady_clock::now() - last_keepalive >= 20s)
+            if (!retrying_input_write && std::chrono::steady_clock::now() - last_keepalive >= 20s)
             {
                 int seconds_to_next = 0;
                 const auto keepalive_result = libssh2_keepalive_send(session.get(), &seconds_to_next);
@@ -859,8 +932,15 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             }
             if (!received)
             {
-                std::unique_lock lock(mutex_);
-                condition_.wait_for(lock, 20ms, [&] { return !commands_.empty() || stop_token.stop_requested(); });
+                if (input_write_blocked)
+                {
+                    WaitSocket(socket.value, wait_session, 20);
+                }
+                else
+                {
+                    std::unique_lock lock(mutex_);
+                    condition_.wait_for(lock, 20ms, [&] { return !commands_.empty() || stop_token.stop_requested(); });
+                }
             }
         }
 
@@ -888,6 +968,8 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
         logE(log_message.c_str());
         SendEvent({{"type", "error"}, {"message", error.what()}});
     }
+    finished_ = true;
+    UnregisterPluginSession();
 }
 
 void SshSession::SendEvent(const nlohmann::json& event)

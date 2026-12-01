@@ -179,52 +179,59 @@ void SshWebSocketController::handleNewMessage(const drogon::WebSocketConnectionP
         SendError(connection, "SSH WebSocket 消息格式无效。");
         return;
     }
-    const auto action = json.value("type", "");
-    if (action == "connect")
+    try
     {
-        HandleConnect(connection, json);
-        return;
+        const auto action = json.value("type", "");
+        if (action == "connect")
+        {
+            HandleConnect(connection, json);
+            return;
+        }
+        if (action == "resume")
+        {
+            HandleResume(connection, json);
+            return;
+        }
+        if (action == "terminate")
+        {
+            HandleTerminate(connection);
+            return;
+        }
+        if (action == "client-ping")
+        {
+            state->last_client_ping = std::chrono::steady_clock::now();
+            connection->send(nlohmann::json({{"type", "client-pong"},
+                                             {"at", json.value("at", std::uint64_t{0})},
+                                             {"connectionId", state->connection_id}}).dump());
+            return;
+        }
+        const auto session = state->session;
+        if (!session)
+        {
+            SendError(connection, "SSH 会话尚未创建。");
+            return;
+        }
+        if (!session->IsAttachedTo(state->connection_id)) return;
+        if (action == "input")
+        {
+            session->Write(json.value("data", ""));
+        }
+        else if (action == "resize")
+        {
+            session->Resize(json.value("columns", 100), json.value("rows", 30));
+        }
+        else if (action == "trust-host")
+        {
+            session->ConfirmHostKey(json.value("trusted", false));
+        }
+        else
+        {
+            SendError(connection, "未知的 SSH WebSocket 操作。");
+        }
     }
-    if (action == "resume")
+    catch (const std::exception&)
     {
-        HandleResume(connection, json);
-        return;
-    }
-    if (action == "terminate")
-    {
-        HandleTerminate(connection);
-        return;
-    }
-    if (action == "client-ping")
-    {
-        state->last_client_ping = std::chrono::steady_clock::now();
-        connection->send(nlohmann::json({{"type", "client-pong"},
-                                         {"at", json.value("at", std::uint64_t{0})},
-                                         {"connectionId", state->connection_id}}).dump());
-        return;
-    }
-    const auto session = state->session;
-    if (!session)
-    {
-        SendError(connection, "SSH 会话尚未创建。");
-        return;
-    }
-    if (!session->IsAttachedTo(state->connection_id)) return;
-    if (action == "input")
-    {
-        session->Write(json.value("data", ""));
-    }
-    else if (action == "resize")
-    {
-        session->Resize(json.value("columns", 100), json.value("rows", 30));
-    }
-    else if (action == "trust-host")
-    {
-        session->ConfirmHostKey(json.value("trusted", false));
-    }
-    else
-    {
-        SendError(connection, "未知的 SSH WebSocket 操作。");
+        SendError(connection, "SSH WebSocket 消息字段类型无效。");
     }
 }
 
@@ -361,6 +368,13 @@ void SshWebSocketController::HandleResume(const drogon::WebSocketConnectionPtr& 
         }
         session = found->second;
         resumable_sessions_.erase(found);
+        if (session->IsFinished())
+        {
+            connection->send(nlohmann::json({{"type", "resume-failed"},
+                                             {"message", "SSH 会话已结束。"}}).dump());
+            QueueStop(session);
+            return;
+        }
         resumable_sessions_[next_resume_token] = session;
     }
 

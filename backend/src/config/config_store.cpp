@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
@@ -16,10 +17,13 @@
 #include <unordered_set>
 #include <vector>
 #ifdef __APPLE__
+#include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <unistd.h>
 #elif defined(_WIN32)
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -106,24 +110,65 @@ std::vector<unsigned char> HexDecode(const std::string& value)
     return decoded;
 }
 
-std::array<unsigned char, 32> LoadOrCreateVaultKey(const std::filesystem::path& path)
+std::string TruncateUtf8(const std::string& input, std::size_t max_bytes)
+{
+    if (input.size() <= max_bytes)
+    {
+        return input;
+    }
+    std::size_t end = max_bytes;
+    while (end > 0 && (static_cast<unsigned char>(input[end]) & 0xC0U) == 0x80U)
+    {
+        --end;
+    }
+    if (end > 0)
+    {
+        const auto lead = static_cast<unsigned char>(input[end - 1]);
+        std::size_t expected_len = 1;
+        if ((lead & 0x80U) == 0x00U) expected_len = 1;
+        else if ((lead & 0xE0U) == 0xC0U) expected_len = 2;
+        else if ((lead & 0xF0U) == 0xE0U) expected_len = 3;
+        else if ((lead & 0xF8U) == 0xF0U) expected_len = 4;
+        if (end - 1 + expected_len > max_bytes)
+        {
+            --end;
+        }
+    }
+    return input.substr(0, end);
+}
+
+std::array<unsigned char, 32> LoadVaultKey(const std::filesystem::path& path)
 {
     std::array<unsigned char, 32> key{};
-    if (std::filesystem::exists(path))
+    std::error_code exists_error;
+    if (!std::filesystem::exists(path, exists_error) || exists_error)
     {
-        std::ifstream input(path, std::ios::binary);
-        input.read(reinterpret_cast<char*>(key.data()), static_cast<std::streamsize>(key.size()));
-        if (input.gcount() != static_cast<std::streamsize>(key.size()))
-        {
-            throw std::runtime_error("SSH 凭据库主密钥长度无效。");
-        }
-        return key;
+        throw std::runtime_error("SSH 凭据库主密钥不存在。");
     }
+    std::ifstream input(path, std::ios::binary);
+    input.read(reinterpret_cast<char*>(key.data()), static_cast<std::streamsize>(key.size()));
+    if (!input || input.gcount() != static_cast<std::streamsize>(key.size()))
+    {
+        OPENSSL_cleanse(key.data(), key.size());
+        throw std::runtime_error("SSH 凭据库主密钥长度无效。");
+    }
+    return key;
+}
+
+std::array<unsigned char, 32> LoadOrCreateVaultKey(const std::filesystem::path& path)
+{
+    std::error_code exists_error;
+    if (std::filesystem::exists(path, exists_error) && !exists_error)
+    {
+        return LoadVaultKey(path);
+    }
+    std::array<unsigned char, 32> key{};
     std::filesystem::create_directories(path.parent_path());
     if (RAND_bytes(key.data(), static_cast<int>(key.size())) != 1)
     {
         throw std::runtime_error("SSH 凭据库主密钥生成失败。");
     }
+#ifdef _WIN32
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     output.write(reinterpret_cast<const char*>(key.data()), static_cast<std::streamsize>(key.size()));
     output.close();
@@ -137,6 +182,32 @@ std::array<unsigned char, 32> LoadOrCreateVaultKey(const std::filesystem::path& 
                                  std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
                                  std::filesystem::perm_options::replace,
                                  permission_error);
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+    {
+        OPENSSL_cleanse(key.data(), key.size());
+        throw std::runtime_error("SSH 凭据库主密钥写入失败。");
+    }
+    std::size_t written = 0;
+    while (written < key.size())
+    {
+        const auto chunk = ::write(fd, key.data() + written, key.size() - written);
+        if (chunk <= 0)
+        {
+            if (chunk < 0 && errno == EINTR) continue;
+            ::close(fd);
+            OPENSSL_cleanse(key.data(), key.size());
+            throw std::runtime_error("SSH 凭据库主密钥写入失败。");
+        }
+        written += static_cast<std::size_t>(chunk);
+    }
+    if (::close(fd) != 0)
+    {
+        OPENSSL_cleanse(key.data(), key.size());
+        throw std::runtime_error("SSH 凭据库主密钥写入失败。");
+    }
+#endif
     return key;
 }
 
@@ -145,14 +216,26 @@ nlohmann::json EncryptCredential(const std::filesystem::path& key_path,
                                  const nlohmann::json& credential)
 {
     auto key = LoadOrCreateVaultKey(key_path);
+    struct KeyGuard
+    {
+        std::array<unsigned char, 32>& data;
+        ~KeyGuard() { OPENSSL_cleanse(data.data(), data.size()); }
+    } key_guard{key};
     std::array<unsigned char, 12> nonce{};
     std::array<unsigned char, 16> tag{};
     if (RAND_bytes(nonce.data(), static_cast<int>(nonce.size())) != 1)
     {
-        OPENSSL_cleanse(key.data(), key.size());
         throw std::runtime_error("SSH 凭据加密随机数生成失败。");
     }
-    const auto plaintext = credential.dump();
+    auto plaintext = credential.dump();
+    struct StringGuard
+    {
+        std::string& data;
+        ~StringGuard()
+        {
+            if (!data.empty()) OPENSSL_cleanse(data.data(), data.size());
+        }
+    } plaintext_guard{plaintext};
     std::vector<unsigned char> ciphertext(plaintext.size() + 16);
     CipherContext context(EVP_CIPHER_CTX_new());
     int written = 0;
@@ -168,7 +251,6 @@ nlohmann::json EncryptCredential(const std::filesystem::path& key_path,
     const auto final_ok = ok && EVP_EncryptFinal_ex(context.get(), ciphertext.data() + total, &written) == 1;
     total += written;
     const auto tag_ok = final_ok && EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_GET_TAG, tag.size(), tag.data()) == 1;
-    OPENSSL_cleanse(key.data(), key.size());
     if (!tag_ok)
     {
         throw std::runtime_error("SSH 凭据加密失败。");
@@ -197,7 +279,7 @@ nlohmann::json DecryptCredential(const std::filesystem::path& key_path,
     {
         throw std::runtime_error("SSH 凭据密文格式无效。");
     }
-    auto key = LoadOrCreateVaultKey(key_path);
+    auto key = LoadVaultKey(key_path);
     std::vector<unsigned char> plaintext(ciphertext.size() + 1);
     CipherContext context(EVP_CIPHER_CTX_new());
     int written = 0;
@@ -727,11 +809,11 @@ AppConfig ConfigStore::Load()
     std::lock_guard lock(mutex_);
     const auto json = LoadJsonUnlocked();
     AppConfig config;
-    config.data_path = ResolvePathString(json.value("dataPath", RelativeDefaultDataPath().string()));
-    config.log_level = NormalizeLogLevel(json.value("logLevel", "info"));
-    config.port = ClampPort(json.value("port", 443));
-    config.http_enabled = json.value("httpEnabled", false);
-    config.http_port = ClampHttpPort(json.value("httpPort", 80));
+    config.data_path = ResolvePathString(JsonString(json, "dataPath", RelativeDefaultDataPath().string()));
+    config.log_level = NormalizeLogLevel(JsonString(json, "logLevel", "info"));
+    config.port = ClampPort(JsonInt(json, "port", 443));
+    config.http_enabled = JsonBool(json, "httpEnabled", false);
+    config.http_port = ClampHttpPort(JsonInt(json, "httpPort", 80));
     config.certificate_path = ResolvePathString(StringOrFallback(json, "certificatePath", RelativeDefaultCertificatePath()));
     config.private_key_path = ResolvePathString(StringOrFallback(json, "privateKeyPath", RelativeDefaultPrivateKeyPath()));
     config.trusted_root_certificate_path = ResolvePathString(OptionalString(json, "trustedRootCertificatePath"));
@@ -747,11 +829,34 @@ void ConfigStore::SavePartial(const nlohmann::json& patch)
 
     std::lock_guard lock(mutex_);
     auto current = LoadJsonUnlocked();
-    current.merge_patch(patch);
-    current["logLevel"] = NormalizeLogLevel(current.value("logLevel", "info"));
-    current["port"] = ClampPort(current.value("port", 443));
-    current["httpEnabled"] = current.value("httpEnabled", false);
-    current["httpPort"] = ClampHttpPort(current.value("httpPort", 80));
+    constexpr std::array<const char*, 8> kAllowedKeys = {
+        "dataPath",
+        "logLevel",
+        "port",
+        "httpEnabled",
+        "httpPort",
+        "certificatePath",
+        "privateKeyPath",
+        "trustedRootCertificatePath",
+    };
+    for (const auto* key : kAllowedKeys)
+    {
+        if (const auto found = patch.find(key); found != patch.end())
+        {
+            current[key] = *found;
+        }
+    }
+    current["logLevel"] = NormalizeLogLevel(JsonString(current, "logLevel", "info"));
+    const int port = ClampPort(JsonInt(current, "port", 443));
+    const bool http_enabled = JsonBool(current, "httpEnabled", false);
+    const int http_port = ClampHttpPort(JsonInt(current, "httpPort", 80));
+    if (http_enabled && http_port == port)
+    {
+        throw std::invalid_argument("HTTP 端口不能与 HTTPS 端口相同。");
+    }
+    current["port"] = port;
+    current["httpEnabled"] = http_enabled;
+    current["httpPort"] = http_port;
     current["certificatePath"] = StringOrFallback(current, "certificatePath", RelativeDefaultCertificatePath());
     current["privateKeyPath"] = StringOrFallback(current, "privateKeyPath", RelativeDefaultPrivateKeyPath());
     current["trustedRootCertificatePath"] = OptionalString(current, "trustedRootCertificatePath");
@@ -983,31 +1088,27 @@ nlohmann::json ConfigStore::LoadTcpSerialTargets()
             {
                 continue;
             }
-            const auto id = trim(item.value("id", ""));
-            const auto host = trim(item.value("host", ""));
-            const auto port = item.value("port", 0);
+            const auto id = trim(JsonString(item, "id"));
+            const auto host = trim(JsonString(item, "host"));
+            const auto port = JsonInt(item, "port", 0);
             if (id.empty() || host.empty() || host.size() > 255 || port < 1 || port > 65535 || !ids.insert(id).second)
             {
                 continue;
             }
-            auto name = trim(item.value("name", ""));
+            auto name = trim(JsonString(item, "name"));
             if (name.empty())
             {
                 name = host + ":" + std::to_string(port);
             }
-            auto note = trim(item.value("note", ""));
-            if (note.size() > 256)
-            {
-                note.resize(256);
-            }
+            const auto note = TruncateUtf8(trim(JsonString(item, "note")), 256);
             targets.push_back({
                 {"id", id},
-                {"name", name.substr(0, 120)},
+                {"name", TruncateUtf8(name, 120)},
                 {"host", host},
                 {"port", port},
                 {"note", note},
-                {"createdAt", item.value("createdAt", "")},
-                {"updatedAt", item.value("updatedAt", "")},
+                {"createdAt", JsonString(item, "createdAt")},
+                {"updatedAt", JsonString(item, "updatedAt")},
             });
         }
     }
@@ -1033,31 +1134,27 @@ nlohmann::json ConfigStore::SaveTcpSerialTargets(const nlohmann::json& json)
             {
                 continue;
             }
-            const auto id = trim(item.value("id", ""));
-            const auto host = trim(item.value("host", ""));
-            const auto port = item.value("port", 0);
+            const auto id = trim(JsonString(item, "id"));
+            const auto host = trim(JsonString(item, "host"));
+            const auto port = JsonInt(item, "port", 0);
             if (id.empty() || host.empty() || host.size() > 255 || port < 1 || port > 65535 || !ids.insert(id).second)
             {
                 continue;
             }
-            auto name = trim(item.value("name", ""));
+            auto name = trim(JsonString(item, "name"));
             if (name.empty())
             {
                 name = host + ":" + std::to_string(port);
             }
-            auto note = trim(item.value("note", ""));
-            if (note.size() > 256)
-            {
-                note.resize(256);
-            }
+            const auto note = TruncateUtf8(trim(JsonString(item, "note")), 256);
             targets.push_back({
                 {"id", id},
-                {"name", name.substr(0, 120)},
+                {"name", TruncateUtf8(name, 120)},
                 {"host", host},
                 {"port", port},
                 {"note", note},
-                {"createdAt", item.value("createdAt", "")},
-                {"updatedAt", item.value("updatedAt", "")},
+                {"createdAt", JsonString(item, "createdAt")},
+                {"updatedAt", JsonString(item, "updatedAt")},
             });
         }
     }
@@ -1078,12 +1175,12 @@ void ConfigStore::SaveSshHosts(const nlohmann::json& json)
             {
                 continue;
             }
-            const auto id = item.value("id", "");
-            const auto name = item.value("name", "");
-            const auto host = item.value("host", "");
-            const auto username = item.value("username", "");
-            const auto protocol = item.value("protocol", "ssh") == "telnet" ? "telnet" : "ssh";
-            const auto port = std::clamp(item.value("port", protocol == std::string("telnet") ? 23 : 22), 1, 65535);
+            const auto id = JsonString(item, "id");
+            const auto name = JsonString(item, "name");
+            const auto host = JsonString(item, "host");
+            const auto username = JsonString(item, "username");
+            const auto protocol = JsonString(item, "protocol", "ssh") == "telnet" ? "telnet" : "ssh";
+            const auto port = std::clamp(JsonInt(item, "port", protocol == std::string("telnet") ? 23 : 22), 1, 65535);
             if (id.empty() || name.empty() || host.empty() ||
                 (protocol == std::string("ssh") && username.empty()) || !ids.insert(id).second)
             {
@@ -1096,12 +1193,12 @@ void ConfigStore::SaveSshHosts(const nlohmann::json& json)
                 {"port", port},
                 {"username", username},
                 {"protocol", protocol},
-                {"group", item.value("group", "")},
-                {"hostKeySha256", item.value("hostKeySha256", "")},
-                {"useAgent", item.value("useAgent", false)},
-                {"jumpHostId", item.value("jumpHostId", "")},
-                {"favorite", item.value("favorite", false)},
-                {"lastUsedAt", item.value("lastUsedAt", "")},
+                {"group", JsonString(item, "group")},
+                {"hostKeySha256", JsonString(item, "hostKeySha256")},
+                {"useAgent", JsonBool(item, "useAgent", false)},
+                {"jumpHostId", JsonString(item, "jumpHostId")},
+                {"favorite", JsonBool(item, "favorite", false)},
+                {"lastUsedAt", JsonString(item, "lastUsedAt")},
             });
         }
     }
@@ -1181,9 +1278,9 @@ void ConfigStore::SaveSshCredential(const std::string& host_id, const nlohmann::
     {
         throw std::invalid_argument("SSH 凭据不能为空。");
     }
-    const auto method = credential.value("method", "");
-    const auto password = credential.value("password", "");
-    const auto private_key = credential.value("privateKey", "");
+    const auto method = JsonString(credential, "method");
+    const auto password = JsonString(credential, "password");
+    const auto private_key = JsonString(credential, "privateKey");
     if ((method != "password" && method != "privateKey") ||
         (method == "password" && password.empty()) || (method == "privateKey" && private_key.empty()))
     {
@@ -1200,7 +1297,7 @@ void ConfigStore::SaveSshCredential(const std::string& host_id, const nlohmann::
         {"method", method},
         {"password", method == "password" ? password : ""},
         {"privateKey", method == "privateKey" ? private_key : ""},
-        {"passphrase", credential.value("passphrase", "")},
+        {"passphrase", JsonString(credential, "passphrase")},
     });
     SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
 }
@@ -1240,9 +1337,9 @@ nlohmann::json ConfigStore::LoadAuthenticatorEntries()
 void ConfigStore::SaveAuthenticatorEntry(const nlohmann::json& entry)
 {
     if (!entry.is_object()) throw std::invalid_argument("认证器条目不能为空。");
-    const auto id = entry.value("id", "");
-    const auto name = entry.value("name", "");
-    const auto secret = entry.value("secret", "");
+    const auto id = JsonString(entry, "id");
+    const auto name = JsonString(entry, "name");
+    const auto secret = JsonString(entry, "secret");
     if (id.empty() || name.empty() || secret.empty()) throw std::invalid_argument("认证器条目内容不完整。");
     std::lock_guard lock(mutex_);
     auto vault = LoadBusinessJsonUnlocked(std::string(kAuthenticatorVaultKey), nlohmann::json::object());
@@ -1283,19 +1380,29 @@ std::filesystem::path ConfigStore::DefaultPrivateKeyPath()
 nlohmann::json ConfigStore::LoadJsonUnlocked()
 {
     std::filesystem::create_directories(config_path_.parent_path());
-    std::ifstream input(config_path_);
-    if (!input)
+    std::error_code exists_error;
+    const bool exists = std::filesystem::exists(config_path_, exists_error);
+    if (exists_error)
+    {
+        throw std::runtime_error("无法访问配置文件：" + config_path_.string());
+    }
+    if (!exists)
     {
         const auto defaults = BuildDefaultJson();
         SaveJsonUnlocked(defaults);
         return defaults;
     }
 
+    std::ifstream input(config_path_);
+    if (!input)
+    {
+        throw std::runtime_error("无法读取配置文件：" + config_path_.string());
+    }
+
     nlohmann::json json = nlohmann::json::parse(input, nullptr, false);
     if (json.is_discarded() || !json.is_object())
     {
-        json = BuildDefaultJson();
-        SaveJsonUnlocked(json);
+        throw std::runtime_error("配置文件 JSON 格式无效：" + config_path_.string());
     }
     return json;
 }
@@ -1303,8 +1410,33 @@ nlohmann::json ConfigStore::LoadJsonUnlocked()
 void ConfigStore::SaveJsonUnlocked(const nlohmann::json& json)
 {
     std::filesystem::create_directories(config_path_.parent_path());
-    std::ofstream output(config_path_, std::ios::trunc);
-    output << json.dump(2);
+    const auto temporary = config_path_.parent_path() / (config_path_.filename().string() + ".tmp");
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        output << json.dump(2);
+        output.flush();
+        if (!output)
+        {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            throw std::runtime_error("写入配置文件失败：" + config_path_.string());
+        }
+    }
+    std::error_code rename_error;
+#ifdef _WIN32
+    if (!MoveFileExW(temporary.c_str(), config_path_.c_str(), MOVEFILE_REPLACE_EXISTING))
+    {
+        rename_error = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    }
+#else
+    std::filesystem::rename(temporary, config_path_, rename_error);
+#endif
+    if (rename_error)
+    {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw std::runtime_error("保存配置文件失败：" + config_path_.string());
+    }
 }
 
 nlohmann::json ConfigStore::BuildDefaultJson() const
@@ -1358,7 +1490,7 @@ nlohmann::json ConfigStore::BuildDefaultHabitStateJson() const
 
 std::filesystem::path ConfigStore::DatabasePathForConfigJson(const nlohmann::json& json) const
 {
-    const auto data_path = ResolveExecutableRelativePath(json.value("dataPath", RelativeDefaultDataPath().string()));
+    const auto data_path = ResolveExecutableRelativePath(JsonString(json, "dataPath", RelativeDefaultDataPath().string()));
     return data_path / "space-station.db";
 }
 

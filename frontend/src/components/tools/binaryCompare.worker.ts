@@ -22,14 +22,16 @@ interface DifferenceRange {
 const workerScope: DedicatedWorkerGlobalScope = self as unknown as DedicatedWorkerGlobalScope;
 const chunkSize = 1024 * 1024;
 const maximumStoredRanges = 100_000;
-let cancelledId = -1;
+let activeId = 0;
 
 workerScope.addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
   if (event.data.type === "cancel") {
-    cancelledId = event.data.id;
+    if (activeId === event.data.id) activeId = 0;
     return;
   }
+  activeId = event.data.id;
   void compareFiles(event.data).catch((error: unknown) => {
+    if (activeId !== event.data.id) return;
     workerScope.postMessage({
       type: "error",
       id: event.data.id,
@@ -47,14 +49,14 @@ async function compareFiles(request: CompareRequest) {
   let truncated = false;
 
   for (let offset = 0; offset < totalBytes; offset += chunkSize) {
-    if (cancelledId === id) return;
+    if (activeId !== id) return;
 
     const end = Math.min(totalBytes, offset + chunkSize);
     const [leftBuffer, rightBuffer] = await Promise.all([
       left.slice(offset, Math.min(end, left.size)).arrayBuffer(),
       right.slice(offset, Math.min(end, right.size)).arrayBuffer(),
     ]);
-    if (cancelledId === id) return;
+    if (activeId !== id) return;
 
     const leftBytes = new Uint8Array(leftBuffer);
     const rightBytes = new Uint8Array(rightBuffer);

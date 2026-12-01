@@ -64,21 +64,25 @@ void BrowserSerialShareWebSocketController::handleNewMessage(const drogon::WebSo
         else if (action == "publish")
         {
             if (!state->role.empty()) throw std::runtime_error("当前连接已经绑定共享串口。");
+            const auto share_id = payload.value("shareId", "");
+            const auto discoverable = payload.value("discoverable", true);
+            service_.Publish(share_id, payload.value("name", ""), payload.value("portLabel", ""),
+                             payload.value("writeEnabled", false), discoverable,
+                             payload.value("pluginTarget", share_id), connection);
             state->role = "owner";
-            state->share_id = payload.value("shareId", "");
-            service_.Publish(state->share_id, payload.value("name", ""), payload.value("portLabel", ""),
-                             payload.value("writeEnabled", false), payload.value("discoverable", true),
-                             payload.value("pluginTarget", state->share_id), connection);
+            state->share_id = share_id;
             connection->send(nlohmann::json({{"type", "published"},
                                              {"shareId", state->share_id},
-                                             {"discoverable", payload.value("discoverable", true)}}).dump());
+                                             {"discoverable", discoverable}}).dump());
         }
         else if (action == "subscribe")
         {
             if (!state->role.empty()) throw std::runtime_error("当前连接已经绑定共享串口。");
+            const auto share_id = payload.value("shareId", "");
+            const auto subscription_id = service_.Subscribe(share_id, connection);
             state->role = "subscriber";
-            state->share_id = payload.value("shareId", "");
-            state->subscription_id = service_.Subscribe(state->share_id, connection);
+            state->share_id = share_id;
+            state->subscription_id = subscription_id;
         }
         else if (action == "update")
         {

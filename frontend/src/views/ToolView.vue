@@ -14,7 +14,7 @@
 </template>
 
 <script setup lang="ts">
-import type { Component } from "vue";
+import { computed, type Component } from "vue";
 import type { ToolDefinition } from "@/tools";
 
 const props = defineProps<{
@@ -22,8 +22,8 @@ const props = defineProps<{
   component: Component;
   hideHeader?: boolean;
 }>();
-const viewClass = {
+const viewClass = computed(() => ({
   "tool-view--fullscreen": props.hideHeader,
   "tool-view--habits": props.tool?.id === "habits",
-};
+}));
 </script>

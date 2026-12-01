@@ -291,25 +291,33 @@ async function reload() {
   }
 }
 
+let editorRequestSeq = 0;
+
 function openCreate() {
+  editorRequestSeq += 1;
+  editorLoading.value = false;
   editingId.value = "";
   resetDraft();
   showEditor.value = true;
 }
 
 async function openEdit(plugin: TerminalPluginStatus) {
+  const seq = ++editorRequestSeq;
   editingId.value = plugin.directory;
   resetDraft();
   showEditor.value = true;
   editorLoading.value = true;
   try {
-    applyDetail(await fetchTerminalPlugin(plugin.directory));
+    const detail = await fetchTerminalPlugin(plugin.directory);
+    if (seq !== editorRequestSeq || !showEditor.value) return;
+    applyDetail(detail);
     draft.id = plugin.directory;
   } catch (error) {
+    if (seq !== editorRequestSeq) return;
     message.error(errorMessage(error, "插件读取失败"));
     showEditor.value = false;
   } finally {
-    editorLoading.value = false;
+    if (seq === editorRequestSeq) editorLoading.value = false;
   }
 }
 

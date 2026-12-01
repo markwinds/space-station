@@ -231,12 +231,13 @@ const filteredEntries = computed(() => {
 const resultNaturalHeight = computed(() => filteredEntries.value.length * rowHeight);
 const resultSpacerHeight = computed(() => Math.max(1, Math.min(resultNaturalHeight.value, maximumSpacerHeight)));
 const visibleEntries = computed(() => {
-  const count = Math.ceil(resultViewportHeight.value / rowHeight) + overscanRows * 2;
-  const start = firstVisibleResultIndex(count);
-  const end = Math.min(filteredEntries.value.length, start + count);
+  const visibleRowCount = Math.max(1, Math.floor(resultViewportHeight.value / rowHeight));
+  const anchor = firstVisibleResultIndex(visibleRowCount);
+  const start = Math.max(0, anchor - overscanRows);
+  const end = Math.min(filteredEntries.value.length, anchor + Math.ceil(resultViewportHeight.value / rowHeight) + overscanRows);
   return filteredEntries.value.slice(start, end).map((entry, index) => ({
     entry,
-    top: resultRowTop(start + index, start),
+    top: resultRowTop(start + index, anchor),
   }));
 });
 const comparisonPercentage = computed(() => {
@@ -245,13 +246,21 @@ const comparisonPercentage = computed(() => {
 });
 
 watch([keyword, statusFilter], resetResultScroll);
+watch(resultViewport, () => {
+  observeResultViewport();
+});
 
 onMounted(() => {
   worker = new FolderCompareWorker();
   worker.addEventListener("message", handleWorkerMessage);
+  worker.addEventListener("error", (event) => {
+    comparison.scanning = false;
+    selectionMessage.value = event.message || "文件夹比较后台任务异常中止。";
+  });
   resizeObserver = new ResizeObserver(() => {
     resultViewportHeight.value = resultViewport.value?.clientHeight ?? 480;
   });
+  observeResultViewport();
 });
 
 onBeforeUnmount(() => {
@@ -328,7 +337,7 @@ function buildComparison() {
       left,
       right,
       status,
-      firstDifference: left && right && left.size !== right.size ? Math.min(left.size, right.size) : null,
+      firstDifference: null,
       error: "",
     });
   }
@@ -401,18 +410,18 @@ function observeResultViewport() {
   resultViewportHeight.value = resultViewport.value.clientHeight || 480;
 }
 
-function firstVisibleResultIndex(visibleCount: number) {
+function firstVisibleResultIndex(visibleRowCount: number) {
   if (resultNaturalHeight.value <= maximumSpacerHeight) {
-    return Math.max(0, Math.floor(resultScrollTop.value / rowHeight) - overscanRows);
+    return Math.max(0, Math.floor(resultScrollTop.value / rowHeight));
   }
-  const maximumStart = Math.max(0, filteredEntries.value.length - visibleCount);
+  const maximumStart = Math.max(0, filteredEntries.value.length - visibleRowCount);
   const scrollableHeight = Math.max(1, resultSpacerHeight.value - resultViewportHeight.value);
   return Math.min(maximumStart, Math.max(0, Math.round(resultScrollTop.value / scrollableHeight * maximumStart)));
 }
 
-function resultRowTop(rowIndex: number, startIndex: number) {
+function resultRowTop(rowIndex: number, anchorIndex: number) {
   if (resultNaturalHeight.value <= maximumSpacerHeight) return rowIndex * rowHeight;
-  return resultScrollTop.value + (rowIndex - startIndex) * rowHeight;
+  return resultScrollTop.value + (rowIndex - anchorIndex) * rowHeight;
 }
 
 function statusText(status: EntryStatus) {

@@ -143,11 +143,13 @@ export const defaultTerminalPreferences: TerminalPreferences = {
 };
 
 export function clampTerminalInteger(value: unknown, min: number, max: number, fallback: number) {
+  if (value === null || value === undefined || (typeof value === "string" && !value.trim())) return fallback;
   const number = Math.trunc(Number(value));
   return Number.isFinite(number) ? Math.max(min, Math.min(max, number)) : fallback;
 }
 
 export function clampTerminalDecimal(value: unknown, min: number, max: number, fallback: number) {
+  if (value === null || value === undefined || (typeof value === "string" && !value.trim())) return fallback;
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(min, Math.min(max, number)) : fallback;
 }

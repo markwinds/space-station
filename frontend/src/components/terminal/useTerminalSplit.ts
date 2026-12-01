@@ -339,20 +339,31 @@ export function useTerminalSplit(activeId: Ref<string>, availableIds: () => stri
     return result;
   }
 
+  function resetResizeState() {
+    resizePointerId = null;
+    resizeRect = null;
+    resizingBranchId.value = "";
+    resizing.value = false;
+  }
+
   function updateRatio(event: PointerEvent) {
     const bounds = containerRef.value?.getBoundingClientRect();
-    if (!bounds || !resizeRect || !resizingBranchId.value || !layout.value) return;
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0 || !resizeRect || !resizingBranchId.value || !layout.value) return;
     const globalPosition = resizeDirection === "columns"
       ? ((event.clientX - bounds.left) / bounds.width) * 100
       : ((event.clientY - bounds.top) / bounds.height) * 100;
     const origin = resizeDirection === "columns" ? resizeRect.left : resizeRect.top;
     const size = resizeDirection === "columns" ? resizeRect.width : resizeRect.height;
-    const ratio = Math.round(Math.min(MAX_RATIO, Math.max(MIN_RATIO, ((globalPosition - origin) / size) * 100)) * 10) / 10;
+    if (size <= 0) return;
+    const raw = ((globalPosition - origin) / size) * 100;
+    if (!Number.isFinite(raw)) return;
+    const ratio = Math.round(Math.min(MAX_RATIO, Math.max(MIN_RATIO, raw)) * 10) / 10;
     preferredRatio.value = ratio;
     layout.value = updateBranchRatio(layout.value, resizingBranchId.value, ratio);
   }
 
   function startResize(event: PointerEvent, branchId: string) {
+    if (event.button !== 0) return;
     const branchData = findBranchRect(branchId);
     if (!branchData) return;
     event.preventDefault();
@@ -361,8 +372,16 @@ export function useTerminalSplit(activeId: Ref<string>, availableIds: () => stri
     resizeRect = branchData.rect;
     resizeDirection = branchData.node.direction;
     resizing.value = true;
-    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+    const target = event.currentTarget as HTMLElement | null;
+    target?.setPointerCapture?.(event.pointerId);
+    target?.addEventListener("lostpointercapture", handleLostPointerCapture, { once: true });
     updateRatio(event);
+  }
+
+  function handleLostPointerCapture() {
+    if (!resizing.value) return;
+    resetResizeState();
+    persist();
   }
 
   function resize(event: PointerEvent) {
@@ -373,15 +392,14 @@ export function useTerminalSplit(activeId: Ref<string>, availableIds: () => stri
   function stopResize(event: PointerEvent) {
     if (resizePointerId !== event.pointerId) return;
     if (event.type !== "pointercancel") updateRatio(event);
+    const target = event.currentTarget as HTMLElement | null;
+    target?.removeEventListener("lostpointercapture", handleLostPointerCapture);
     try {
-      (event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId);
+      target?.releasePointerCapture?.(event.pointerId);
     } catch {
       // Pointer capture may already be released when the window loses focus.
     }
-    resizePointerId = null;
-    resizeRect = null;
-    resizingBranchId.value = "";
-    resizing.value = false;
+    resetResizeState();
     persist();
   }
 
@@ -391,9 +409,13 @@ export function useTerminalSplit(activeId: Ref<string>, availableIds: () => stri
       if (!ids.length) {
         layout.value = null;
         activeId.value = "";
+        resetResizeState();
         return;
       }
       layout.value = pruneUnavailable(layout.value, new Set(ids));
+      if (resizingBranchId.value && !findBranchRect(resizingBranchId.value)) {
+        resetResizeState();
+      }
       if (!layout.value) {
         createInitialLayout();
         return;

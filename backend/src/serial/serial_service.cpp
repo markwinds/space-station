@@ -27,9 +27,9 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
-#include <sys/select.h>
 #include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
@@ -168,7 +168,7 @@ class NativeSerialPort
         return static_cast<std::ptrdiff_t>(read_count);
 #else
         const auto result = read(fd_, buffer, size);
-        if (result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        if (result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
         return result;
 #endif
     }
@@ -181,7 +181,7 @@ class NativeSerialPort
         return static_cast<std::ptrdiff_t>(written);
 #else
         const auto result = write(fd_, data, size);
-        if (result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        if (result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
         return result;
 #endif
     }
@@ -255,19 +255,35 @@ class TcpSerialPort
             {
                 while (!stop_token.stop_requested() && std::chrono::steady_clock::now() < deadline)
                 {
+#ifdef _WIN32
                     fd_set writes;
+                    fd_set errors;
                     FD_ZERO(&writes);
+                    FD_ZERO(&errors);
                     FD_SET(candidate, &writes);
+                    FD_SET(candidate, &errors);
                     timeval wait{0, 100'000};
-                    if (select(static_cast<int>(candidate) + 1, nullptr, &writes, nullptr, &wait) <= 0) continue;
+                    const auto ready = select(static_cast<int>(candidate) + 1, nullptr, &writes, &errors, &wait);
+                    if (ready == 0) continue;
+                    if (ready < 0) break;
+#else
+                    pollfd descriptor{candidate, POLLOUT, 0};
+                    const auto ready = poll(&descriptor, 1, 100);
+                    if (ready == 0) continue;
+                    if (ready < 0)
+                    {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+#endif
                     int error = 0;
 #ifdef _WIN32
                     int length = sizeof(error);
 #else
                     socklen_t length = sizeof(error);
 #endif
-                    getsockopt(candidate, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length);
-                    connected = error == 0;
+                    connected = getsockopt(candidate, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) == 0 &&
+                                error == 0;
                     break;
                 }
             }
@@ -350,9 +366,9 @@ class TcpSerialPort
     {
 #ifdef _WIN32
         const auto error = WSAGetLastError();
-        return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS;
+        return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS || error == WSAEINTR;
 #else
-        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS;
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EINTR;
 #endif
     }
 
@@ -460,8 +476,7 @@ class SerialService::Session : public std::enable_shared_from_this<Session>
         }
         if (!failure.empty())
         {
-            connection->send(nlohmann::json({{"type", "error"}, {"message", failure}}).dump());
-            return;
+            throw std::runtime_error(failure);
         }
         if (!is_connected)
         {
@@ -742,6 +757,7 @@ std::string SerialService::Attach(const std::string& port,
     });
     if (!known_port) throw std::runtime_error("串口不存在或已经移除，请刷新设备列表后重试。");
     std::shared_ptr<Session> session;
+    std::shared_ptr<Session> replaced;
     const auto id = NextId();
     {
         std::lock_guard lock(mutex_);
@@ -751,21 +767,41 @@ std::string SerialService::Attach(const std::string& port,
             if (!(found->second->Options() == options))
                 throw std::runtime_error("该串口已由本程序使用其他参数打开，请使用当前会话参数或先关闭原会话。");
             session = found->second;
+            subscriptions_[id] = {session, port};
+            try
+            {
+                session->Add(id, connection);
+            }
+            catch (...)
+            {
+                subscriptions_.erase(id);
+                throw;
+            }
         }
         else
         {
-            if (found != sessions_.end()) sessions_.erase(found);
+            if (found != sessions_.end())
+            {
+                replaced = std::move(found->second);
+                sessions_.erase(found);
+            }
             session = std::make_shared<Session>(port, options);
             session->Start(plugin_service_);
             sessions_[port] = session;
+            subscriptions_[id] = {session, port};
+            try
+            {
+                session->Add(id, connection);
+            }
+            catch (...)
+            {
+                subscriptions_.erase(id);
+                sessions_.erase(port);
+                throw;
+            }
             const auto log_message = "Serial port opened: " + port;
             logI(log_message.c_str());
         }
-        subscriptions_[id] = {session, port};
-        // Add the subscriber while holding the service lock. This prevents the
-        // final detach of another subscriber from releasing the physical port
-        // between registration and Session::Add().
-        session->Add(id, connection);
     }
     return id;
 }
@@ -774,11 +810,20 @@ std::string SerialService::AttachTcp(const std::string& host,
                                      int port,
                                      const drogon::WebSocketConnectionPtr& connection)
 {
-    const auto trimmed_host = TrimHost(host);
+    auto trimmed_host = TrimHost(host);
+    if (trimmed_host.starts_with('[') || trimmed_host.ends_with(']'))
+    {
+        if (trimmed_host.size() < 3 || !trimmed_host.starts_with('[') || !trimmed_host.ends_with(']'))
+        {
+            throw std::runtime_error("TCP 串口主机或 IP 格式无效。");
+        }
+        trimmed_host = trimmed_host.substr(1, trimmed_host.size() - 2);
+    }
     if (trimmed_host.empty() || trimmed_host.size() > 255) throw std::runtime_error("TCP 串口主机或 IP 无效。");
     if (port < 1 || port > 65535) throw std::runtime_error("TCP 串口端口必须在 1 到 65535 之间。");
     const auto key = FormatTcpPortKey(trimmed_host, port);
     std::shared_ptr<Session> session;
+    std::shared_ptr<Session> replaced;
     const auto id = NextId();
     {
         std::lock_guard lock(mutex_);
@@ -787,11 +832,23 @@ std::string SerialService::AttachTcp(const std::string& host,
         {
             session = found->second;
             subscriptions_[id] = {session, key};
-            session->Add(id, connection);
+            try
+            {
+                session->Add(id, connection);
+            }
+            catch (...)
+            {
+                subscriptions_.erase(id);
+                throw;
+            }
         }
         else
         {
-            if (found != sessions_.end()) sessions_.erase(found);
+            if (found != sessions_.end())
+            {
+                replaced = std::move(found->second);
+                sessions_.erase(found);
+            }
             session = std::make_shared<Session>(key, trimmed_host, port);
             sessions_[key] = session;
             subscriptions_[id] = {session, key};

@@ -29,6 +29,7 @@
 #else
 #include <netdb.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -60,6 +61,7 @@ struct SftpService::DownloadWorker
     mutable std::mutex state_mutex;
     std::string status = "queued";
     std::string error;
+    std::chrono::steady_clock::time_point finished_at{};
     std::jthread thread;
 };
 
@@ -303,6 +305,7 @@ bool WaitForSocketConnection(libssh2_socket_t socket_value, std::stop_token stop
     while (true)
     {
         CheckConnectionDeadline(stop_token, deadline, timeout_message);
+#ifdef _WIN32
         fd_set writes;
         fd_set errors;
         FD_ZERO(&writes);
@@ -313,6 +316,16 @@ bool WaitForSocketConnection(libssh2_socket_t socket_value, std::stop_token stop
         const auto selected = select(static_cast<int>(socket_value + 1), nullptr, &writes, &errors, &timeout);
         if (selected == 0) continue;
         if (selected < 0) return false;
+#else
+        pollfd descriptor{socket_value, POLLOUT, 0};
+        const auto polled = poll(&descriptor, 1, 100);
+        if (polled == 0) continue;
+        if (polled < 0)
+        {
+            if (errno == EINTR) continue;
+            return false;
+        }
+#endif
         int socket_error = 0;
 #ifdef _WIN32
         int error_length = sizeof(socket_error);
@@ -350,15 +363,23 @@ SocketHandle ConnectSocket(const std::string& host, int port, std::stop_token st
 
 void WaitSocket(libssh2_socket_t socket_value, LIBSSH2_SESSION* session)
 {
+    const auto directions = libssh2_session_block_directions(session);
+#ifdef _WIN32
     fd_set reads;
     fd_set writes;
     FD_ZERO(&reads);
     FD_ZERO(&writes);
-    const auto directions = libssh2_session_block_directions(session);
     if ((directions & LIBSSH2_SESSION_BLOCK_INBOUND) != 0) FD_SET(socket_value, &reads);
     if ((directions & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0) FD_SET(socket_value, &writes);
     timeval timeout{0, 100000};
     select(static_cast<int>(socket_value + 1), &reads, &writes, nullptr, &timeout);
+#else
+    pollfd descriptor{socket_value, 0, 0};
+    if ((directions & LIBSSH2_SESSION_BLOCK_INBOUND) != 0) descriptor.events |= POLLIN;
+    if ((directions & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0) descriptor.events |= POLLOUT;
+    if (descriptor.events == 0) descriptor.events = POLLIN;
+    poll(&descriptor, 1, 100);
+#endif
 }
 
 std::string SessionError(LIBSSH2_SESSION* session, const char* fallback)
@@ -386,8 +407,11 @@ std::string Fingerprint(LIBSSH2_SESSION* session)
 
 std::string NormalizePath(const std::string& value)
 {
-    auto path = std::filesystem::path(value.empty() ? "/" : value).lexically_normal().generic_string();
+    std::string rooted = value.empty() ? "/" : value;
+    if (rooted.front() != '/') rooted.insert(rooted.begin(), '/');
+    auto path = std::filesystem::path(rooted).lexically_normal().generic_string();
     if (path.empty() || path.front() != '/') path.insert(path.begin(), '/');
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
     return path;
 }
 
@@ -562,34 +586,82 @@ void RelayForward(ConfigStore& store, const std::string& host_id, const std::str
     std::size_t remote_offset = 0;
     std::string to_local;
     std::size_t local_offset = 0;
+    bool client_eof = false;
+    auto* const wait_session = connection.jump_session ? connection.jump_session.get() : connection.session.get();
+    const auto socket_would_block = []() {
+#ifdef _WIN32
+        const auto err = WSAGetLastError();
+        return err == WSAEWOULDBLOCK || err == WSAEINTR;
+#else
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+    };
     while (!token.stop_requested() && !libssh2_channel_eof(channel.get()))
     {
+        bool client_readable = false;
+        bool client_writable = false;
+        const bool want_client_read = !client_eof && remote_offset == to_remote.size();
+        const bool want_client_write = local_offset < to_local.size();
+        const auto directions = libssh2_session_block_directions(wait_session);
+        const bool want_ssh_write =
+            remote_offset < to_remote.size() || (directions & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0;
+#ifdef _WIN32
         fd_set reads;
         fd_set writes;
         FD_ZERO(&reads);
         FD_ZERO(&writes);
-        FD_SET(client, &reads);
+        if (want_client_read) FD_SET(client, &reads);
         FD_SET(connection.socket.value, &reads);
-        if (local_offset < to_local.size()) FD_SET(client, &writes);
+        if (want_client_write) FD_SET(client, &writes);
+        if (want_ssh_write) FD_SET(connection.socket.value, &writes);
         timeval timeout{0, 100000};
         const auto maximum = static_cast<int>(std::max(client, connection.socket.value) + 1);
-        select(maximum, &reads, &writes, nullptr, &timeout);
-        if (FD_ISSET(client, &reads) && remote_offset == to_remote.size())
+        const auto selected = select(maximum, &reads, &writes, nullptr, &timeout);
+        if (selected > 0)
+        {
+            client_readable = want_client_read && FD_ISSET(client, &reads);
+            client_writable = want_client_write && FD_ISSET(client, &writes);
+        }
+#else
+        pollfd descriptors[2]{
+            {client, static_cast<short>((want_client_read ? POLLIN : 0) | (want_client_write ? POLLOUT : 0)), 0},
+            {connection.socket.value, static_cast<short>(POLLIN | (want_ssh_write ? POLLOUT : 0)), 0},
+        };
+        const auto polled = poll(descriptors, 2, 100);
+        if (polled > 0)
+        {
+            client_readable = want_client_read && (descriptors[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+            client_writable = want_client_write && (descriptors[0].revents & (POLLOUT | POLLERR)) != 0;
+        }
+#endif
+        if (client_readable)
         {
 #ifdef _WIN32
             const auto count = recv(client, local_buffer.data(), static_cast<int>(local_buffer.size()), 0);
 #else
             const auto count = recv(client, local_buffer.data(), local_buffer.size(), 0);
 #endif
-            if (count <= 0) break;
-            to_remote.assign(local_buffer.data(), static_cast<std::size_t>(count));
-            remote_offset = 0;
+            if (count == 0)
+            {
+                client_eof = true;
+                libssh2_channel_send_eof(channel.get());
+            }
+            else if (count < 0)
+            {
+                if (!socket_would_block()) break;
+            }
+            else
+            {
+                to_remote.assign(local_buffer.data(), static_cast<std::size_t>(count));
+                remote_offset = 0;
+            }
         }
-        while (remote_offset < to_remote.size())
+        while (remote_offset < to_remote.size() && !token.stop_requested())
         {
             const auto count = libssh2_channel_write(channel.get(), to_remote.data() + remote_offset,
-                                                      to_remote.size() - remote_offset);
+                                                     to_remote.size() - remote_offset);
             if (count == LIBSSH2_ERROR_EAGAIN) break;
+            if (count == 0) return;
             if (count < 0) throw std::runtime_error("端口转发写入远端失败。");
             remote_offset += static_cast<std::size_t>(count);
         }
@@ -600,7 +672,7 @@ void RelayForward(ConfigStore& store, const std::string& host_id, const std::str
             if (count > 0) { to_local.assign(remote_buffer.data(), static_cast<std::size_t>(count)); local_offset = 0; }
             else if (count < 0 && count != LIBSSH2_ERROR_EAGAIN) throw std::runtime_error("端口转发读取远端失败。");
         }
-        if (local_offset < to_local.size() && FD_ISSET(client, &writes))
+        if (local_offset < to_local.size() && client_writable)
         {
 #ifdef _WIN32
             const auto count = send(client, to_local.data() + local_offset, static_cast<int>(to_local.size() - local_offset), 0);
@@ -608,6 +680,7 @@ void RelayForward(ConfigStore& store, const std::string& host_id, const std::str
             const auto count = send(client, to_local.data() + local_offset, to_local.size() - local_offset, 0);
 #endif
             if (count > 0) local_offset += static_cast<std::size_t>(count);
+            else if (count == 0 || !socket_would_block()) break;
         }
         if (local_offset == to_local.size()) { to_local.clear(); local_offset = 0; }
     }
@@ -919,7 +992,7 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
                         {
                             const auto written = libssh2_sftp_write(file.get(), chunk.content.data() + chunk_offset,
                                                                     chunk.content.size() - chunk_offset);
-                            if (written < 0) throw SftpError(connection.sftp.get(), "远程文件写入失败");
+                            if (written <= 0) throw SftpError(connection.sftp.get(), "远程文件写入失败");
                             chunk_offset += static_cast<std::size_t>(written);
                         }
                         if (stop_token.stop_requested()) throw std::runtime_error("上传已取消。");
@@ -950,6 +1023,7 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
             std::deque<UploadWorker::Chunk> pending;
             {
                 std::lock_guard lock(worker_ptr->mutex);
+                worker_ptr->finished = true;
                 pending.swap(worker_ptr->chunks);
             }
             for (auto& chunk : pending) chunk.on_complete(failure.empty() ? "上传已取消。" : failure);
@@ -958,7 +1032,6 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
                                           (failure.empty() ? " status=ok" : " error=" + failure);
             if (failure.empty()) logI(finished_message.c_str());
             else logE(finished_message.c_str());
-            worker_ptr->finished = true;
         });
     }
     worker->condition.notify_one();
@@ -971,65 +1044,86 @@ void SftpService::StartDownload(const std::string& download_id,
                                 std::function<void(const std::string&)> on_complete)
 {
     if (download_id.empty() || download_id.size() > 128) throw std::runtime_error("SFTP 下载任务标识无效。");
+    std::vector<std::shared_ptr<DownloadWorker>> expired_downloads;
     auto worker = std::make_shared<DownloadWorker>();
     worker->id = download_id;
     worker->host_id = host_id;
     worker->path = path;
     {
         std::lock_guard lock(downloads_mutex_);
-        if (downloads_.contains(download_id)) throw std::runtime_error("SFTP 下载任务已经存在。");
-        downloads_.emplace(download_id, worker);
-    }
-    auto* const worker_ptr = worker.get();
-    worker->thread = std::jthread(
-        [this, worker_ptr, host_id, path, on_chunk = std::move(on_chunk),
-         on_complete = std::move(on_complete)](std::stop_token stop_token) mutable {
-            std::string error_message;
-            try
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = downloads_.begin(); it != downloads_.end();)
+        {
+            if (it->second->finished.load())
             {
+                std::lock_guard state_lock(it->second->state_mutex);
+                if (now - it->second->finished_at >= std::chrono::minutes(5))
+                {
+                    expired_downloads.push_back(std::move(it->second));
+                    it = downloads_.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+        if (downloads_.contains(download_id)) throw std::runtime_error("SFTP 下载任务已经存在。");
+        auto* const worker_ptr = worker.get();
+        worker->thread = std::jthread(
+            [this, worker_ptr, host_id, path, on_chunk = std::move(on_chunk),
+             on_complete = std::move(on_complete)](std::stop_token stop_token) mutable {
+                std::string error_message;
+                try
+                {
+                    {
+                        std::lock_guard lock(worker_ptr->state_mutex);
+                        worker_ptr->status = "downloading";
+                    }
+                    auto connection = OpenConnection(config_store_, host_id, true, stop_token);
+                    const auto normalized = NormalizePath(path);
+                    SftpHandlePtr file(libssh2_sftp_open(connection.sftp.get(), normalized.c_str(), LIBSSH2_FXF_READ, 0));
+                    if (!file) throw SftpError(connection.sftp.get(), "远程文件打开失败");
+                    LIBSSH2_SFTP_ATTRIBUTES attributes{};
+                    if (libssh2_sftp_fstat(file.get(), &attributes) != 0 ||
+                        (attributes.flags & LIBSSH2_SFTP_ATTR_SIZE) == 0)
+                        throw std::runtime_error("无法读取远程文件大小。");
+                    worker_ptr->total = attributes.filesize;
+                    if (attributes.filesize > kMaximumSftpDownloadSize)
+                        throw std::runtime_error("SFTP 下载文件不能超过 2 GiB。");
+                    std::size_t downloaded = 0;
+                    std::array<char, 65536> buffer{};
+                    while (!stop_token.stop_requested())
+                    {
+                        const auto count = libssh2_sftp_read(file.get(), buffer.data(), buffer.size());
+                        if (count == 0) break;
+                        if (count < 0) throw SftpError(connection.sftp.get(), "远程文件读取失败");
+                        downloaded += static_cast<std::size_t>(count);
+                        if (!on_chunk({buffer.data(), static_cast<std::size_t>(count)}))
+                            throw std::runtime_error("浏览器已关闭下载连接。");
+                        worker_ptr->downloaded = downloaded;
+                    }
+                    if (!stop_token.stop_requested() && downloaded != attributes.filesize)
+                        throw std::runtime_error("下载不完整：远端文件大小与已发送字节数不一致。");
+                    if (stop_token.stop_requested()) error_message = "下载已取消。";
+                }
+                catch (const std::exception& error)
+                {
+                    error_message = error.what();
+                }
+                on_complete(error_message);
                 {
                     std::lock_guard lock(worker_ptr->state_mutex);
-                    worker_ptr->status = "downloading";
+                    worker_ptr->error = error_message;
+                    worker_ptr->status = error_message.empty() ? "success" : "error";
+                    worker_ptr->finished_at = std::chrono::steady_clock::now();
                 }
-                auto connection = OpenConnection(config_store_, host_id, true, stop_token);
-                const auto normalized = NormalizePath(path);
-                SftpHandlePtr file(libssh2_sftp_open(connection.sftp.get(), normalized.c_str(), LIBSSH2_FXF_READ, 0));
-                if (!file) throw SftpError(connection.sftp.get(), "远程文件打开失败");
-                LIBSSH2_SFTP_ATTRIBUTES attributes{};
-                if (libssh2_sftp_fstat(file.get(), &attributes) != 0 ||
-                    (attributes.flags & LIBSSH2_SFTP_ATTR_SIZE) == 0)
-                    throw std::runtime_error("无法读取远程文件大小。");
-                worker_ptr->total = attributes.filesize;
-                if (attributes.filesize > kMaximumSftpDownloadSize)
-                    throw std::runtime_error("SFTP 下载文件不能超过 2 GiB。");
-                std::size_t downloaded = 0;
-                std::array<char, 65536> buffer{};
-                while (!stop_token.stop_requested())
-                {
-                    const auto count = libssh2_sftp_read(file.get(), buffer.data(), buffer.size());
-                    if (count == 0) break;
-                    if (count < 0) throw SftpError(connection.sftp.get(), "远程文件读取失败");
-                    downloaded += static_cast<std::size_t>(count);
-                    if (!on_chunk({buffer.data(), static_cast<std::size_t>(count)}))
-                        throw std::runtime_error("浏览器已关闭下载连接。");
-                    worker_ptr->downloaded = downloaded;
-                }
-                if (!stop_token.stop_requested() && downloaded != attributes.filesize)
-                    throw std::runtime_error("下载不完整：远端文件大小与已发送字节数不一致。");
-                if (stop_token.stop_requested()) error_message = "下载已取消。";
-            }
-            catch (const std::exception& error)
-            {
-                error_message = error.what();
-            }
-            on_complete(error_message);
-            {
-                std::lock_guard lock(worker_ptr->state_mutex);
-                worker_ptr->error = error_message;
-                worker_ptr->status = error_message.empty() ? "success" : "error";
-            }
-            worker_ptr->finished = true;
-        });
+                worker_ptr->finished = true;
+            });
+        downloads_.emplace(download_id, std::move(worker));
+    }
+    for (auto& expired : expired_downloads)
+    {
+        if (expired->thread.joinable()) expired->thread.join();
+    }
 }
 
 nlohmann::json SftpService::DownloadState(const std::string& download_id) const
@@ -1100,16 +1194,29 @@ nlohmann::json SftpService::StartForward(const std::string& host_id, int local_p
             { std::lock_guard lock(forward->message_mutex); forward->message = "运行中"; }
             while (!token.stop_requested())
             {
+#ifdef _WIN32
                 fd_set reads;
                 FD_ZERO(&reads);
                 FD_SET(listener.value, &reads);
                 timeval timeout{0, 200000};
                 if (select(static_cast<int>(listener.value + 1), &reads, nullptr, nullptr, &timeout) <= 0) continue;
+#else
+                pollfd descriptor{listener.value, POLLIN, 0};
+                if (poll(&descriptor, 1, 200) <= 0) continue;
+#endif
                 SocketHandle client;
                 client.value = accept(listener.value, nullptr, nullptr);
                 if (client.value == LIBSSH2_INVALID_SOCKET) continue;
-                RelayForward(config_store_, forward->host_id, forward->remote_host, forward->remote_port,
-                             client.value, token);
+                try
+                {
+                    RelayForward(config_store_, forward->host_id, forward->remote_host, forward->remote_port,
+                                 client.value, token);
+                }
+                catch (const std::exception& relay_error)
+                {
+                    const auto log_message = "SSH port-forward relay error (" + forward->id + "): " + relay_error.what();
+                    logW(log_message.c_str());
+                }
             }
         }
         catch (const std::exception& error)

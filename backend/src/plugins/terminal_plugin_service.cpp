@@ -111,11 +111,16 @@ struct PluginEvent
     std::shared_ptr<std::promise<void>> completion;
 };
 
+constexpr std::size_t kMaximumQueuedOutputEvents = 512;
+constexpr std::size_t kMaximumQueuedOutputBytes = 4 * 1024 * 1024;
+
 struct EventQueue
 {
     std::mutex mutex;
     std::condition_variable condition;
     std::deque<PluginEvent> events;
+    std::size_t queued_output_events = 0;
+    std::size_t queued_output_bytes = 0;
     bool accepting = true;
 };
 
@@ -221,6 +226,57 @@ struct ParsedUrl
     std::string host;
 };
 
+ParsedUrl ParseUrlWithSchemes(const std::string& url, const std::vector<std::string>& allowed_schemes, const char* label)
+{
+    const auto scheme_end = url.find("://");
+    if (scheme_end == std::string::npos) throw std::runtime_error(std::string(label) + " 缺少协议。");
+    const auto scheme = Lower(url.substr(0, scheme_end));
+    if (std::find(allowed_schemes.begin(), allowed_schemes.end(), scheme) == allowed_schemes.end())
+        throw std::runtime_error(std::string(label) + " 协议不受支持。");
+    const auto authority_start = scheme_end + 3;
+    const auto path_start = url.find_first_of("/?#", authority_start);
+    const auto authority = url.substr(authority_start, path_start - authority_start);
+    if (authority.empty())
+        throw std::runtime_error(std::string(label) + " 主机无效。");
+    const auto at = authority.rfind('@');
+    const auto host_port = at == std::string::npos ? authority : authority.substr(at + 1);
+    if (host_port.empty())
+        throw std::runtime_error(std::string(label) + " 主机无效。");
+
+    std::string host;
+    std::string port;
+    if (host_port.front() == '[')
+    {
+        const auto bracket = host_port.find(']');
+        if (bracket == std::string::npos) throw std::runtime_error(std::string(label) + " IPv6 主机无效。");
+        host = host_port.substr(1, bracket - 1);
+        if (bracket + 1 < host_port.size())
+        {
+            if (host_port[bracket + 1] != ':') throw std::runtime_error(std::string(label) + " 端口无效。");
+            port = host_port.substr(bracket + 2);
+        }
+    }
+    else
+    {
+        const auto colon = host_port.rfind(':');
+        host = colon == std::string::npos ? host_port : host_port.substr(0, colon);
+        if (colon != std::string::npos)
+        {
+            port = host_port.substr(colon + 1);
+        }
+    }
+    host = Lower(host);
+    if (host.empty()) throw std::runtime_error(std::string(label) + " 主机无效。");
+    if (!port.empty())
+    {
+        if (!std::all_of(port.begin(), port.end(), [](unsigned char ch) { return std::isdigit(ch) != 0; }))
+            throw std::runtime_error(std::string(label) + " 端口无效。");
+        const auto parsed_port = std::stoi(port);
+        if (parsed_port < 1 || parsed_port > 65535) throw std::runtime_error(std::string(label) + " 端口超出范围。");
+    }
+    return {host};
+}
+
 ParsedUrl ParseUrl(const std::string& url)
 {
     const auto scheme_end = url.find("://");
@@ -311,13 +367,27 @@ std::optional<std::string> JsString(JSContext* context, JSValueConst value)
     return result;
 }
 
+void ClearPendingException(JSContext* context)
+{
+    auto exception = JS_GetException(context);
+    JS_FreeValue(context, exception);
+}
+
 std::optional<std::string> JsStringProperty(JSContext* context,
                                             JSValueConst object,
                                             const char* name)
 {
     auto value = JS_GetPropertyStr(context, object, name);
-    if (JS_IsException(value)) return std::nullopt;
+    if (JS_IsException(value))
+    {
+        ClearPendingException(context);
+        return std::nullopt;
+    }
     auto result = JsString(context, value);
+    if (!result && !JS_IsUndefined(value) && !JS_IsNull(value))
+    {
+        ClearPendingException(context);
+    }
     JS_FreeValue(context, value);
     return result;
 }
@@ -325,13 +395,22 @@ std::optional<std::string> JsStringProperty(JSContext* context,
 int JsIntegerProperty(JSContext* context, JSValueConst object, const char* name, int fallback)
 {
     auto value = JS_GetPropertyStr(context, object, name);
+    if (JS_IsException(value))
+    {
+        ClearPendingException(context);
+        return fallback;
+    }
     if (JS_IsUndefined(value) || JS_IsNull(value))
     {
         JS_FreeValue(context, value);
         return fallback;
     }
     std::int32_t result = fallback;
-    if (JS_ToInt32(context, &result, value) < 0) result = fallback;
+    if (JS_ToInt32(context, &result, value) < 0)
+    {
+        ClearPendingException(context);
+        result = fallback;
+    }
     JS_FreeValue(context, value);
     return result;
 }
@@ -339,12 +418,18 @@ int JsIntegerProperty(JSContext* context, JSValueConst object, const char* name,
 bool JsBooleanProperty(JSContext* context, JSValueConst object, const char* name, bool fallback)
 {
     auto value = JS_GetPropertyStr(context, object, name);
+    if (JS_IsException(value))
+    {
+        ClearPendingException(context);
+        return fallback;
+    }
     if (JS_IsUndefined(value) || JS_IsNull(value))
     {
         JS_FreeValue(context, value);
         return fallback;
     }
     const auto result = JS_ToBool(context, value);
+    if (result < 0) ClearPendingException(context);
     JS_FreeValue(context, value);
     return result < 0 ? fallback : result != 0;
 }
@@ -772,7 +857,33 @@ class TerminalPluginService::Impl
         {
             std::lock_guard lock(queue->mutex);
             if (!queue->accepting) return false;
-            queue->events.push_back(std::move(event));
+            if (event.type == PluginEvent::Type::Reload)
+            {
+                queue->events.push_front(std::move(event));
+            }
+            else if (event.type == PluginEvent::Type::Output)
+            {
+                const auto incoming_bytes = event.data.size();
+                while (queue->queued_output_events >= kMaximumQueuedOutputEvents ||
+                       (queue->queued_output_bytes > 0 &&
+                        queue->queued_output_bytes + incoming_bytes > kMaximumQueuedOutputBytes))
+                {
+                    auto oldest = std::find_if(queue->events.begin(), queue->events.end(), [](const PluginEvent& item) {
+                        return item.type == PluginEvent::Type::Output;
+                    });
+                    if (oldest == queue->events.end()) break;
+                    queue->queued_output_bytes -= oldest->data.size();
+                    --queue->queued_output_events;
+                    queue->events.erase(oldest);
+                }
+                queue->queued_output_bytes += incoming_bytes;
+                ++queue->queued_output_events;
+                queue->events.push_back(std::move(event));
+            }
+            else
+            {
+                queue->events.push_back(std::move(event));
+            }
         }
         queue->condition.notify_one();
         return true;
@@ -865,13 +976,25 @@ class TerminalPluginService::Impl::Runtime
             return;
         }
         auto argument = EventObject(event);
+        if (JS_IsException(argument))
+        {
+            JS_FreeValue(context_, handler);
+            JS_FreeValue(context_, global);
+            LogError(std::string(handler_name) + " 参数构建失败: " + TakeException());
+            return;
+        }
         active_session_id_ = event.session.id;
         BeginExecution();
         auto result = JS_Call(context_, handler, global, 1, &argument);
         JS_FreeValue(context_, argument);
         JS_FreeValue(context_, handler);
         JS_FreeValue(context_, global);
-        if (JS_IsException(result)) LogError(std::string(handler_name) + " 执行失败: " + TakeException());
+        if (JS_IsException(result))
+        {
+            EndExecution();
+            LogError(std::string(handler_name) + " 执行失败: " + TakeException());
+            BeginExecution();
+        }
         else JS_FreeValue(context_, result);
         DrainJobs();
         EndExecution();
@@ -898,11 +1021,25 @@ class TerminalPluginService::Impl::Runtime
             argument = ResponseObject(event.response);
             callback = pending.resolve;
         }
+        if (JS_IsException(argument))
+        {
+            EndExecution();
+            JS_FreeValue(context_, pending.resolve);
+            JS_FreeValue(context_, pending.reject);
+            LogError("HTTP Promise 响应对象构建失败: " + TakeException());
+            active_session_id_.clear();
+            return;
+        }
         auto result = JS_Call(context_, callback, JS_UNDEFINED, 1, &argument);
         JS_FreeValue(context_, argument);
         JS_FreeValue(context_, pending.resolve);
         JS_FreeValue(context_, pending.reject);
-        if (JS_IsException(result)) LogError("HTTP Promise 恢复失败: " + TakeException());
+        if (JS_IsException(result))
+        {
+            EndExecution();
+            LogError("HTTP Promise 恢复失败: " + TakeException());
+            BeginExecution();
+        }
         else JS_FreeValue(context_, result);
         DrainJobs();
         EndExecution();
@@ -1130,10 +1267,22 @@ class TerminalPluginService::Impl::Runtime
             std::clamp(JsIntegerProperty(context_, options, "timeoutMs", 5000), 100, 30000));
         spec.proxy = JsStringProperty(context_, options, "proxy").value_or("");
         if (spec.proxy.size() > 4096) throw std::runtime_error("HTTP 代理地址不能超过 4096 字节。");
+        if (!spec.proxy.empty())
+        {
+            const auto parsed_proxy = ParseUrlWithSchemes(
+                spec.proxy, {"http", "https", "socks4", "socks4a", "socks5", "socks5h"}, "HTTP 代理");
+            if (!HostAllowed(manifest_.allowed_hosts, parsed_proxy.host))
+                throw std::runtime_error("HTTP 代理主机不在插件 allowedHosts 白名单中: " + parsed_proxy.host);
+        }
         spec.verify_tls = JsBooleanProperty(context_, options, "verifyTls", true);
         spec.max_response_bytes = manifest_.max_response_bytes;
 
         auto headers = JS_GetPropertyStr(context_, options, "headers");
+        if (JS_IsException(headers))
+        {
+            ClearPendingException(context_);
+            throw std::runtime_error("无法读取 HTTP headers。");
+        }
         if (JS_IsObject(headers))
         {
             JSPropertyEnum* properties = nullptr;
@@ -1141,6 +1290,7 @@ class TerminalPluginService::Impl::Runtime
             if (JS_GetOwnPropertyNames(context_, &properties, &count, headers,
                                        JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0)
             {
+                ClearPendingException(context_);
                 JS_FreeValue(context_, headers);
                 throw std::runtime_error("无法读取 HTTP headers。");
             }
@@ -1155,7 +1305,18 @@ class TerminalPluginService::Impl::Runtime
             {
                 const auto* name_text = JS_AtomToCString(context_, properties[index].atom);
                 auto value = JS_GetProperty(context_, headers, properties[index].atom);
+                if (JS_IsException(value))
+                {
+                    ClearPendingException(context_);
+                    if (name_text) JS_FreeCString(context_, name_text);
+                    JS_FreeAtom(context_, properties[index].atom);
+                    continue;
+                }
                 const auto value_text = JsString(context_, value);
+                if (!value_text && !JS_IsUndefined(value) && !JS_IsNull(value))
+                {
+                    ClearPendingException(context_);
+                }
                 if (name_text && value_text && !UnsafeHeader(name_text))
                 {
                     if (InvalidHeaderText(name_text, *value_text))
@@ -1202,15 +1363,19 @@ class TerminalPluginService::Impl::Runtime
     JSValue EventObject(const PluginEvent& event)
     {
         auto object = JS_NewObject(context_);
+        if (JS_IsException(object)) return object;
         JS_SetPropertyStr(context_, object, "sessionId", JS_NewString(context_, event.session.id.c_str()));
         JS_SetPropertyStr(context_, object, "transport", JS_NewString(context_, event.session.transport.c_str()));
         JS_SetPropertyStr(context_, object, "target", JS_NewString(context_, event.session.target.c_str()));
         if (event.type == PluginEvent::Type::Output)
         {
-            JS_SetPropertyStr(context_, object, "data", JS_NewStringLen(context_, event.data.data(), event.data.size()));
-            JS_SetPropertyStr(context_, object, "bytes",
-                              JS_NewUint8ArrayCopy(context_, reinterpret_cast<const std::uint8_t*>(event.data.data()),
-                                                   event.data.size()));
+            auto data_val = JS_NewStringLen(context_, event.data.data(), event.data.size());
+            if (JS_IsException(data_val)) { JS_FreeValue(context_, object); return JS_EXCEPTION; }
+            JS_SetPropertyStr(context_, object, "data", data_val);
+            auto bytes_val = JS_NewUint8ArrayCopy(context_, reinterpret_cast<const std::uint8_t*>(event.data.data()),
+                                                  event.data.size());
+            if (JS_IsException(bytes_val)) { JS_FreeValue(context_, object); return JS_EXCEPTION; }
+            JS_SetPropertyStr(context_, object, "bytes", bytes_val);
         }
         return object;
     }
@@ -1218,20 +1383,26 @@ class TerminalPluginService::Impl::Runtime
     JSValue ResponseObject(const HttpResponseData& response)
     {
         auto object = JS_NewObject(context_);
+        if (JS_IsException(object)) return object;
         JS_SetPropertyStr(context_, object, "status", JS_NewInt32(context_, response.status));
         JS_SetPropertyStr(context_, object, "ok", JS_NewBool(context_, response.status >= 200 && response.status < 300));
-        JS_SetPropertyStr(context_, object, "body",
-                          JS_NewStringLen(context_, response.body.data(), response.body.size()));
-        JS_SetPropertyStr(context_, object, "url",
-                          JS_NewStringLen(context_, response.effective_url.data(), response.effective_url.size()));
+        auto body_val = JS_NewStringLen(context_, response.body.data(), response.body.size());
+        if (JS_IsException(body_val)) { JS_FreeValue(context_, object); return JS_EXCEPTION; }
+        JS_SetPropertyStr(context_, object, "body", body_val);
+        auto url_val = JS_NewStringLen(context_, response.effective_url.data(), response.effective_url.size());
+        if (JS_IsException(url_val)) { JS_FreeValue(context_, object); return JS_EXCEPTION; }
+        JS_SetPropertyStr(context_, object, "url", url_val);
         auto headers = JS_NewObject(context_);
+        if (JS_IsException(headers)) { JS_FreeValue(context_, object); return JS_EXCEPTION; }
         for (const auto& [name, value] : response.headers)
             JS_SetPropertyStr(context_, headers, name.c_str(), JS_NewStringLen(context_, value.data(), value.size()));
         JS_SetPropertyStr(context_, object, "headers", headers);
         auto header_values = JS_NewObject(context_);
+        if (JS_IsException(header_values)) { JS_FreeValue(context_, object); return JS_EXCEPTION; }
         for (const auto& [name, values] : response.header_values)
         {
             auto array = JS_NewArray(context_);
+            if (JS_IsException(array)) { JS_FreeValue(context_, header_values); JS_FreeValue(context_, object); return JS_EXCEPTION; }
             for (std::uint32_t index = 0; index < values.size(); ++index)
                 JS_SetPropertyUint32(context_, array, index,
                                      JS_NewStringLen(context_, values[index].data(), values[index].size()));
@@ -1239,6 +1410,7 @@ class TerminalPluginService::Impl::Runtime
         }
         JS_SetPropertyStr(context_, object, "headerValues", header_values);
         auto set_cookies = JS_NewArray(context_);
+        if (JS_IsException(set_cookies)) { JS_FreeValue(context_, object); return JS_EXCEPTION; }
         for (std::uint32_t index = 0; index < response.set_cookies.size(); ++index)
             JS_SetPropertyUint32(context_, set_cookies, index,
                                  JS_NewStringLen(context_, response.set_cookies[index].data(),
@@ -1263,7 +1435,11 @@ class TerminalPluginService::Impl::Runtime
         {
             if (std::chrono::steady_clock::now() > execution_deadline_) break;
         }
-        if (result < 0) LogError("异步 JavaScript 任务失败: " + TakeException());
+        if (result < 0)
+        {
+            EndExecution();
+            LogError("异步 JavaScript 任务失败: " + TakeException());
+        }
     }
 
     void DestroyRuntime()
@@ -1337,6 +1513,12 @@ void TerminalPluginService::Impl::Run(std::stop_token token)
             if (token.stop_requested()) break;
             event = std::move(queue->events.front());
             queue->events.pop_front();
+            if (event.type == PluginEvent::Type::Output)
+            {
+                if (queue->queued_output_events > 0) --queue->queued_output_events;
+                if (queue->queued_output_bytes >= event.data.size()) queue->queued_output_bytes -= event.data.size();
+                else queue->queued_output_bytes = 0;
+            }
         }
         Dispatch(event);
     }

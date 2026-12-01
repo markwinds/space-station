@@ -119,9 +119,12 @@ const keyword = ref("");
 const showEditor = ref(false);
 const editingId = ref("");
 const clockSeconds = ref(Math.floor(Date.now() / 1000));
-let serverOffsetSeconds = 0;
+let serverOffsetMs = 0;
+let lastFetchedServerTime = 0;
 let clockTimer = 0;
-let lastBoundaryRefresh = 0;
+let refreshRetryTimer = 0;
+let refreshInFlight = false;
+let lastAppliedUri = "";
 
 const algorithmOptions = ["SHA1", "SHA256", "SHA512"].map((value) => ({ label: value, value }));
 const digitOptions = [6, 8].map((value) => ({ label: `${value} 位`, value }));
@@ -146,30 +149,47 @@ const filteredEntries = computed(() => {
 onMounted(() => {
   void refreshEntries();
   clockTimer = window.setInterval(() => {
-    clockSeconds.value = Math.floor(Date.now() / 1000) - serverOffsetSeconds;
-    if (entries.value.some((entry) => remaining(entry) === entry.period) && clockSeconds.value !== lastBoundaryRefresh) {
-      lastBoundaryRefresh = clockSeconds.value;
+    const nowSeconds = Math.floor((Date.now() - serverOffsetMs) / 1000);
+    clockSeconds.value = nowSeconds;
+    const needsRefresh = entries.value.some((entry) => {
+      const period = Math.max(1, entry.period);
+      return Math.floor(nowSeconds / period) > Math.floor(lastFetchedServerTime / period);
+    });
+    if (needsRefresh && !refreshInFlight) {
       void refreshEntries(false);
     }
-  }, 1000);
+  }, 500);
   document.addEventListener("visibilitychange", handleVisibilityChange);
 });
 
 onBeforeUnmount(() => {
   window.clearInterval(clockTimer);
+  window.clearTimeout(refreshRetryTimer);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
 
 async function refreshEntries(showLoading = true) {
+  if (refreshInFlight && !showLoading) return;
+  refreshInFlight = true;
   if (showLoading) loading.value = true;
   try {
+    const startedAt = Date.now();
     const response = await fetchAuthenticatorEntries();
+    const receivedAt = Date.now();
+    const midpointMs = Math.round((startedAt + receivedAt) / 2);
     entries.value = response.entries;
-    serverOffsetSeconds = Math.floor(Date.now() / 1000) - response.serverTime;
+    serverOffsetMs = midpointMs - (response.serverTime * 1000 + 500);
+    lastFetchedServerTime = response.serverTime;
     clockSeconds.value = response.serverTime;
+    const expectedNow = Math.floor((Date.now() - serverOffsetMs) / 1000);
+    if (response.entries.some((entry) => Math.floor(expectedNow / entry.period) > Math.floor(response.serverTime / entry.period))) {
+      window.clearTimeout(refreshRetryTimer);
+      refreshRetryTimer = window.setTimeout(() => void refreshEntries(false), 300);
+    }
   } catch (error) {
     message.error(errorMessage(error, "认证器读取失败"));
   } finally {
+    refreshInFlight = false;
     loading.value = false;
   }
 }
@@ -202,6 +222,7 @@ async function copyCode(entry: AuthenticatorEntry) {
 }
 
 function resetDraft() {
+  lastAppliedUri = "";
   Object.assign(draft, {
     id: "",
     name: "",
@@ -255,6 +276,7 @@ function applyOtpAuthUri() {
       digits: digits === 8 ? 8 : 6,
       period: Number.isFinite(period) ? Math.max(15, Math.min(120, period)) : 30,
     });
+    lastAppliedUri = value;
     return true;
   } catch (error) {
     message.error(error instanceof Error ? error.message : "otpauth URI 无效");
@@ -263,22 +285,28 @@ function applyOtpAuthUri() {
 }
 
 async function saveEntry() {
-  if (draft.uri && !applyOtpAuthUri()) return;
+  const trimmedUri = draft.uri.trim();
+  if (trimmedUri && trimmedUri !== lastAppliedUri && !applyOtpAuthUri()) return;
   if (!draft.name.trim() || (!editingId.value && !draft.secret.trim())) {
     message.warning("请填写名称和 Base32 密钥");
+    return;
+  }
+  const period = Number(draft.period);
+  if (!Number.isInteger(period) || period < 15 || period > 120) {
+    message.warning("刷新周期必须是 15 到 120 秒之间的整数");
     return;
   }
   saving.value = true;
   try {
     await saveAuthenticatorEntry({
-      id: editingId.value || crypto.randomUUID(),
+      id: editingId.value || (crypto.randomUUID?.() ?? `otp-${Date.now()}-${Math.random().toString(16).slice(2)}`),
       name: draft.name.trim(),
       issuer: draft.issuer.trim(),
       account: draft.account.trim(),
       secret: draft.secret.trim(),
       algorithm: draft.algorithm,
       digits: draft.digits,
-      period: draft.period,
+      period,
     });
     showEditor.value = false;
     message.success(editingId.value ? "认证器账号已更新" : "认证器账号已添加");

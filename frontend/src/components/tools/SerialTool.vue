@@ -1181,6 +1181,10 @@ async function startSession(session: SerialSession) {
 async function openBrowserSession(session: SerialSession) {
   if (!session.browserPort) throw new Error("浏览器串口授权已失效，请重新选择设备。");
   await session.browserPort.open({ ...session.settings, bufferSize: browserSerialBufferSize });
+  if (session.closing) {
+    await session.browserPort.close().catch(() => undefined);
+    return;
+  }
   session.status = "open";
   broadcastNotice(session, `\r\n\x1b[36m[已连接浏览器串口 ${session.name}]\x1b[0m\r\n`);
   if (session.shareId) openBrowserPluginBridge(session);
@@ -1231,10 +1235,20 @@ async function openBrowserSession(session: SerialSession) {
     }
   })();
   session.readTask = readTask;
-  await readTask;
-  if (session.readTask === readTask) session.readTask = undefined;
+  let readFailed = false;
+  try {
+    await readTask;
+  } catch (error) {
+    readFailed = true;
+    throw error;
+  } finally {
+    if (session.readTask === readTask) session.readTask = undefined;
+    if (readFailed || !session.closing) {
+      closeBrowserPluginBridge(session);
+      if (readFailed) await session.browserPort?.close().catch(() => undefined);
+    }
+  }
   if (!session.closing) {
-    closeBrowserPluginBridge(session);
     session.status = "closed";
     broadcastNotice(session, "\r\n\x1b[33m[串口读取已结束，按任意键重连]\x1b[0m\r\n");
   }
@@ -1674,12 +1688,14 @@ async function closeView(viewId: string) {
   if (index < 0) return;
   const [view] = views.splice(index, 1);
   view.clipboardCleanup?.();
+  if (activeViewId.value === viewId) activeViewId.value = views[Math.min(index, views.length - 1)]?.id ?? "";
   if (!views.some((candidate) => candidate.sessionKey === view.sessionKey)) {
     const session = sessions.get(view.sessionKey);
-    if (session) await closeSession(session);
-    sessions.delete(view.sessionKey);
+    if (session) {
+      sessions.delete(view.sessionKey);
+      await closeSession(session);
+    }
   }
-  if (activeViewId.value === viewId) activeViewId.value = views[Math.min(index, views.length - 1)]?.id ?? "";
 }
 
 async function closeSession(session: SerialSession) {
@@ -1786,9 +1802,19 @@ async function sendFromComposer(view: SerialView) {
   try {
     let data: Uint8Array;
     if (view.sendMode === "hex") {
-      const compact = view.command.replace(/(?:0x)?([0-9a-f]{2})/gi, "$1").replace(/[\s,;:-]/g, "");
-      if (!compact || compact.length % 2 || !/^[0-9a-f]+$/i.test(compact)) throw new Error("HEX 内容必须由完整的两位十六进制字节组成。");
-      data = Uint8Array.from(compact.match(/.{2}/g)!.map((part) => Number.parseInt(part, 16)));
+      const tokens = view.command.trim().split(/[\s,;:-]+/).filter(Boolean);
+      const bytes: number[] = [];
+      for (const rawToken of tokens) {
+        const token = rawToken.replace(/^0x/i, "");
+        if (!token || token.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(token)) {
+          throw new Error("HEX 内容必须由完整的两位十六进制字节组成。");
+        }
+        for (let offset = 0; offset < token.length; offset += 2) {
+          bytes.push(Number.parseInt(token.slice(offset, offset + 2), 16));
+        }
+      }
+      if (!bytes.length) throw new Error("HEX 内容必须由完整的两位十六进制字节组成。");
+      data = Uint8Array.from(bytes);
     } else {
       const ending = view.lineEnding === "lf" ? "\n" : view.lineEnding === "crlf" ? "\r\n" : "";
       data = new TextEncoder().encode(view.command + ending);
@@ -2184,6 +2210,7 @@ watch(source, (value) => {
   window.clearInterval(sharedRefreshTimer);
   sharedRefreshTimer = undefined;
   if (value === "server") void refreshServerPorts();
+  else if (value === "tcp") void refreshTcpTargets();
   else if (value === "shared") {
     void refreshSharedPorts();
     sharedRefreshTimer = window.setInterval(refreshSharedPortsWhenVisible, sharedRefreshIntervalMs);

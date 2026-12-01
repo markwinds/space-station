@@ -140,8 +140,8 @@
                   :min="0"
                   :max="100"
                   :step="5"
-                  :format="(value) => `${value}%`"
-                  :parse="(value) => Number(value.replace('%', ''))"
+                  :format="(value) => (value === null ? '' : `${value}%`)"
+                  :parse="(value) => { const cleaned = value.replace('%', '').trim(); return cleaned ? Number(cleaned) : null; }"
                 />
               </n-form-item>
               <n-form-item label="启用普通端口">
@@ -225,6 +225,8 @@ const compressionOptions = [
   { label: "逐块压缩（独立压缩块）", value: "chunk" },
 ];
 let pollTimer: number | undefined;
+let unmounted = false;
+let refreshing = false;
 
 const state = reactive<TransferState>({
   server: defaultServer(),
@@ -244,16 +246,30 @@ const client = reactive<Omit<TransferClientRequest, "files" | "chunkSize">>({
 });
 
 const clientFiles = computed(() => splitLines(clientFilesText.value));
-const canStartClient = computed(() => Boolean(client.host.trim() && client.port && clientFiles.value.length));
+const canStartClient = computed(() => Boolean(client.host.trim() && client.port && Number(chunkSizeKiB.value) > 0 && clientFiles.value.length));
 
 onMounted(async () => {
   await refresh(true);
-  pollTimer = window.setInterval(() => void refresh(false), 1000);
+  if (!unmounted) {
+    pollTimer = window.setInterval(() => void refresh(false), 1000);
+  }
 });
 
 onBeforeUnmount(() => {
-  if (pollTimer !== undefined) window.clearInterval(pollTimer);
+  unmounted = true;
+  if (pollTimer !== undefined) {
+    window.clearInterval(pollTimer);
+    pollTimer = undefined;
+  }
 });
+
+function extractError(error: unknown, fallback: string) {
+  if (typeof error === "object" && error && "response" in error) {
+    const response = (error as { response?: { data?: { message?: string } } }).response;
+    if (response?.data?.message) return response.data.message;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
 
 function defaultServer(): TransferServerConfig {
   return {
@@ -278,8 +294,11 @@ function splitLines(value: string) {
 }
 
 async function refresh(updateDraft = false) {
+  if (refreshing && !updateDraft) return;
+  refreshing = true;
   try {
     const next = await fetchTransferState();
+    if (unmounted) return;
     Object.assign(state, next);
     if (updateDraft) {
       Object.assign(server, next.server);
@@ -287,7 +306,9 @@ async function refresh(updateDraft = false) {
       sameNameThresholdPercent.value = Math.round(next.server.sameNameMatchThreshold * 100);
     }
   } catch (error) {
-    if (updateDraft) errorMessage.value = error instanceof Error ? error.message : "读取传输状态失败。";
+    if (updateDraft && !unmounted) errorMessage.value = extractError(error, "读取传输状态失败。");
+  } finally {
+    refreshing = false;
   }
 }
 
@@ -296,14 +317,15 @@ async function saveServer(): Promise<boolean> {
   errorMessage.value = "";
   try {
     server.basisRoots = splitLines(basisRootsText.value);
-    server.sameNameMatchThreshold = sameNameThresholdPercent.value / 100;
+    const threshold = Number.isFinite(Number(sameNameThresholdPercent.value)) ? Number(sameNameThresholdPercent.value) : 50;
+    server.sameNameMatchThreshold = Math.max(0, Math.min(100, threshold)) / 100;
     const saved = await saveTransferServerConfig({ ...server });
     Object.assign(server, saved);
     message.success("传输服务端配置已保存。");
     await refresh();
     return true;
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "保存服务端配置失败。";
+    errorMessage.value = extractError(error, "保存服务端配置失败。");
     return false;
   } finally {
     serverBusy.value = false;
@@ -317,8 +339,8 @@ async function saveAndStartServer() {
     await startTransferServer();
     message.success("差分传输服务端已启动。");
     await refresh();
-  } catch {
-    // saveServer/start API has already exposed the error.
+  } catch (error) {
+    errorMessage.value = extractError(error, "启动差分传输服务端失败。");
   } finally {
     serverBusy.value = false;
   }
@@ -332,7 +354,7 @@ async function stopServer() {
     message.success("差分传输服务端已停止。");
     await refresh();
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "停止服务端失败。";
+    errorMessage.value = extractError(error, "停止服务端失败。");
   } finally {
     serverBusy.value = false;
   }
@@ -343,15 +365,16 @@ async function startClient() {
   clientStarting.value = true;
   errorMessage.value = "";
   try {
+    const safeChunkKiB = Math.max(64, Math.min(16384, Number(chunkSizeKiB.value) || 1024));
     await startTransferClientJob({
       ...client,
-      chunkSize: chunkSizeKiB.value * 1024,
+      chunkSize: safeChunkKiB * 1024,
       files: clientFiles.value,
     });
     message.success("传输任务已创建。");
     await refresh();
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "创建传输任务失败。";
+    errorMessage.value = extractError(error, "创建传输任务失败。");
   } finally {
     clientStarting.value = false;
   }

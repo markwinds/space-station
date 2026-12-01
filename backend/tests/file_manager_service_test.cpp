@@ -68,6 +68,31 @@ int main()
     assert(!std::filesystem::exists(root / "destination" / "sample.txt"));
     assert(std::filesystem::exists(root / "move-target" / "sample.txt"));
     assert(service.Remove((root / "renamed").string()) == 3);
+
+    // Regression: root protection via "/." and trailing-slash normalization
+    bool root_blocked = false;
+    try
+    {
+        service.Remove("/.");
+    }
+    catch (const std::invalid_argument&)
+    {
+        root_blocked = true;
+    }
+    assert(root_blocked);
+
+    service.CreateDirectory(root.string(), "slash-src");
+    service.CreateDirectory(root.string(), "slash-dst");
+    {
+        std::ofstream marker(root / "slash-dst" / "keep.txt");
+        marker << "stay";
+    }
+    const auto trailing_copy = service.Transfer({(root / "slash-src").string() + "/"},
+                                                (root / "slash-dst").string(), false, "replace");
+    assert(trailing_copy["completed"] == 1);
+    assert(std::filesystem::exists(root / "slash-dst" / "keep.txt"));
+    assert(std::filesystem::is_directory(root / "slash-dst" / "slash-src"));
+
     std::filesystem::remove_all(root);
     return 0;
 }

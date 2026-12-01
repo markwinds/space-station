@@ -860,6 +860,7 @@ export async function streamSftpDownload(
   const chunks: BlobPart[] = [];
   const reader = response.body.getReader();
   let loaded = 0;
+  let blob: Blob;
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -869,14 +870,27 @@ export async function streamSftpDownload(
       loaded += value.byteLength;
       onProgress?.(loaded);
     }
-    if (writer) await writer.close();
+    if (writer) {
+      await writer.close();
+      writer = undefined;
+    }
+    try {
+      const status = await fetchSftpDownloadStatus(downloadId);
+      if (status.found && status.status === "error") {
+        throw new Error(status.message || "远程文件下载失败");
+      }
+    } catch (statusError) {
+      if (statusError instanceof Error && !axios.isAxiosError(statusError)) {
+        throw statusError;
+      }
+    }
+    blob = temporaryFile ? await temporaryFile.getFile() : new Blob(chunks, { type: "application/octet-stream" });
   } catch (error) {
     await writer?.abort().catch(() => undefined);
     if (directory) await directory.removeEntry(temporaryName).catch(() => undefined);
     throw error;
   }
 
-  const blob = temporaryFile ? await temporaryFile.getFile() : new Blob(chunks, { type: "application/octet-stream" });
   const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = objectUrl;
