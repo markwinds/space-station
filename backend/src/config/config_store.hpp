@@ -39,6 +39,8 @@ class ConfigStore
     bool DeleteCommandSnippet(const std::string& id);
     nlohmann::json LoadSshHosts();
     void SaveSshHosts(const nlohmann::json& json);
+    nlohmann::json LoadTcpSerialTargets();
+    nlohmann::json SaveTcpSerialTargets(const nlohmann::json& json);
     bool SaveSshHostFingerprint(const std::string& id, const std::string& fingerprint);
     bool HasSshCredential(const std::string& host_id);
     std::optional<nlohmann::json> LoadSshCredential(const std::string& host_id);

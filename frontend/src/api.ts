@@ -406,6 +406,16 @@ export interface BrowserSerialShare {
   viewers: number;
 }
 
+export interface TcpSerialTarget {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  note?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface TerminalPluginManifest {
   id: string;
   name: string;
@@ -506,6 +516,19 @@ export async function fetchBrowserSerialShares(): Promise<{ shares: BrowserSeria
     params: { _: Date.now() },
     headers: { "Cache-Control": "no-cache" },
   });
+  return data;
+}
+
+export async function fetchTcpSerialTargets(): Promise<{ targets: TcpSerialTarget[] }> {
+  const { data } = await api.get<{ targets: TcpSerialTarget[] }>("/tools/serial/tcp-targets", {
+    params: { _: Date.now() },
+    headers: { "Cache-Control": "no-cache" },
+  });
+  return data;
+}
+
+export async function saveTcpSerialTargets(targets: TcpSerialTarget[]): Promise<{ ok: boolean; targets: TcpSerialTarget[] }> {
+  const { data } = await api.put<{ ok: boolean; targets: TcpSerialTarget[] }>("/tools/serial/tcp-targets", { targets });
   return data;
 }
 

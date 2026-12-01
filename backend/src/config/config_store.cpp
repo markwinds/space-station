@@ -963,6 +963,108 @@ nlohmann::json ConfigStore::LoadSshHosts()
     return hosts.is_array() ? hosts : nlohmann::json::array();
 }
 
+nlohmann::json ConfigStore::LoadTcpSerialTargets()
+{
+    std::lock_guard lock(mutex_);
+    const auto stored = LoadBusinessJsonUnlocked("tcpSerialTargets", nlohmann::json::array());
+    const auto trim = [](std::string value) {
+        const auto start = value.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) return std::string{};
+        const auto end = value.find_last_not_of(" \t\r\n");
+        return value.substr(start, end - start + 1);
+    };
+    auto targets = nlohmann::json::array();
+    std::unordered_set<std::string> ids;
+    if (stored.is_array())
+    {
+        for (const auto& item : stored)
+        {
+            if (!item.is_object())
+            {
+                continue;
+            }
+            const auto id = trim(item.value("id", ""));
+            const auto host = trim(item.value("host", ""));
+            const auto port = item.value("port", 0);
+            if (id.empty() || host.empty() || host.size() > 255 || port < 1 || port > 65535 || !ids.insert(id).second)
+            {
+                continue;
+            }
+            auto name = trim(item.value("name", ""));
+            if (name.empty())
+            {
+                name = host + ":" + std::to_string(port);
+            }
+            auto note = trim(item.value("note", ""));
+            if (note.size() > 256)
+            {
+                note.resize(256);
+            }
+            targets.push_back({
+                {"id", id},
+                {"name", name.substr(0, 120)},
+                {"host", host},
+                {"port", port},
+                {"note", note},
+                {"createdAt", item.value("createdAt", "")},
+                {"updatedAt", item.value("updatedAt", "")},
+            });
+        }
+    }
+    return targets;
+}
+
+nlohmann::json ConfigStore::SaveTcpSerialTargets(const nlohmann::json& json)
+{
+    std::lock_guard lock(mutex_);
+    const auto trim = [](std::string value) {
+        const auto start = value.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) return std::string{};
+        const auto end = value.find_last_not_of(" \t\r\n");
+        return value.substr(start, end - start + 1);
+    };
+    auto targets = nlohmann::json::array();
+    std::unordered_set<std::string> ids;
+    if (json.is_array())
+    {
+        for (const auto& item : json)
+        {
+            if (!item.is_object())
+            {
+                continue;
+            }
+            const auto id = trim(item.value("id", ""));
+            const auto host = trim(item.value("host", ""));
+            const auto port = item.value("port", 0);
+            if (id.empty() || host.empty() || host.size() > 255 || port < 1 || port > 65535 || !ids.insert(id).second)
+            {
+                continue;
+            }
+            auto name = trim(item.value("name", ""));
+            if (name.empty())
+            {
+                name = host + ":" + std::to_string(port);
+            }
+            auto note = trim(item.value("note", ""));
+            if (note.size() > 256)
+            {
+                note.resize(256);
+            }
+            targets.push_back({
+                {"id", id},
+                {"name", name.substr(0, 120)},
+                {"host", host},
+                {"port", port},
+                {"note", note},
+                {"createdAt", item.value("createdAt", "")},
+                {"updatedAt", item.value("updatedAt", "")},
+            });
+        }
+    }
+    SaveBusinessJsonUnlocked("tcpSerialTargets", targets);
+    return targets;
+}
+
 void ConfigStore::SaveSshHosts(const nlohmann::json& json)
 {
     std::lock_guard lock(mutex_);

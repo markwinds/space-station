@@ -63,6 +63,13 @@ void SerialWebSocketController::handleNewMessage(const drogon::WebSocketConnecti
                                                      SerialOptions::FromJson(payload.value("options", nlohmann::json::object())),
                                                      connection);
         }
+        else if (action == "open-tcp")
+        {
+            if (!state->subscription_id.empty()) throw std::runtime_error("当前连接已经打开串口。");
+            state->subscription_id = service_.AttachTcp(payload.value("host", ""),
+                                                        payload.value("port", 0),
+                                                        connection);
+        }
         else if (action == "close")
         {
             service_.Detach(std::exchange(state->subscription_id, {}));
