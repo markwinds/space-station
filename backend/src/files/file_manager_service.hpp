@@ -2,8 +2,11 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -32,11 +35,17 @@ class FileManagerService
     std::filesystem::path DownloadPath(const std::string& path) const;
 
   private:
+    std::shared_ptr<std::mutex> UploadLock(const std::string& upload_id) const;
+    void ReleaseUploadLock(const std::string& upload_id) const;
+
     static std::filesystem::path HomePath();
     static std::filesystem::path ResolveExisting(const std::string& path);
     static std::filesystem::path ResolveEntry(const std::string& path);
     static std::filesystem::path ResolveDirectory(const std::string& path);
     static std::string ValidateName(const std::string& name);
     static void ValidateUploadId(const std::string& upload_id);
+
+    mutable std::mutex upload_locks_mutex_;
+    mutable std::unordered_map<std::string, std::weak_ptr<std::mutex>> upload_locks_;
 };
 } // namespace spacestation::files

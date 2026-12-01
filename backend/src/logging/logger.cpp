@@ -87,9 +87,15 @@ std::string Logger::Render(LogLevel level, const char* file, int line, const cha
     const auto time = std::chrono::system_clock::to_time_t(now);
     std::tm local{};
 #if defined(_WIN32)
-    localtime_s(&local, &time);
+    if (localtime_s(&local, &time) != 0)
+    {
+        local = {};
+    }
 #else
-    local = *std::localtime(&time);
+    if (localtime_r(&time, &local) == nullptr)
+    {
+        local = {};
+    }
 #endif
 
     std::ostringstream stream;

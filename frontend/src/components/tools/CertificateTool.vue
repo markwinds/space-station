@@ -469,7 +469,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, reactive, ref, watch } from "vue";
+import { computed, defineComponent, h, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   NAlert,
   NButton,
@@ -594,6 +594,22 @@ const toast = useMessage();
 let csrParseTimer: ReturnType<typeof setTimeout> | null = null;
 let lastParsedCsr = "";
 
+onBeforeUnmount(() => {
+  if (csrParseTimer) {
+    clearTimeout(csrParseTimer);
+    csrParseTimer = null;
+  }
+});
+
+function extractCertError(error: unknown, fallback: string) {
+  if (typeof error === "object" && error && "response" in error) {
+    const data = (error as { response?: { data?: { error?: string; message?: string } } }).response?.data;
+    if (data?.error) return data.error;
+    if (data?.message) return data.message;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 const generateForm = reactive<GenerateCertificateRequest>({
   subject: {
     commonName: "example.com",
@@ -706,31 +722,43 @@ const canUseSignedForP12 = computed(() =>
   Boolean(signResult.value?.ok && signedResultPrivateKeyPem.value && signedResultCaCertificatePem.value),
 );
 
+watch(() => generateForm.isCa, (isCa) => {
+  if (isCa) {
+    if (!generateForm.validDays || generateForm.validDays < 3650) generateForm.validDays = 3650;
+    generateForm.keyUsage = ["critical", "keyCertSign", "cRLSign"];
+  } else {
+    if (!generateForm.validDays || generateForm.validDays > 825) generateForm.validDays = 825;
+    generateForm.keyUsage = ["critical", "digitalSignature", "keyEncipherment"];
+  }
+});
+
 async function generate() {
   generating.value = true;
   generateMessage.value = null;
   try {
+    const rawDays = Number(generateForm.validDays);
+    const defaultDays = generateForm.isCa ? 3650 : 825;
+    const validDays = Number.isFinite(rawDays) && rawDays >= 1
+      ? Math.min(rawDays, generateForm.isCa ? 36500 : 825)
+      : defaultDays;
     const payload: GenerateCertificateRequest = {
       ...generateForm,
+      validDays,
       subject: { ...generateForm.subject },
       san: buildSan(generateSan),
       keyUsage: generateForm.keyUsage,
       extendedKeyUsage: generateForm.isCa ? [] : generateForm.extendedKeyUsage,
       serialNumber: generateForm.serialNumber || undefined,
     };
-    if (payload.isCa) {
-      payload.validDays = Math.max(payload.validDays, 3650);
-      payload.keyUsage = ["critical", "keyCertSign", "cRLSign"];
-    } else {
-      payload.validDays = Math.min(payload.validDays, 825);
-    }
     generateResult.value = await generateCertificateBundle(payload);
     generatedResultIsCa.value = Boolean(generateResult.value.ok && payload.isCa);
     generateMessage.value = generateResult.value.ok
       ? { type: "success", text: "证书、CSR、公钥和私钥已生成。" }
       : { type: "error", text: generateResult.value.error || "生成失败。" };
-  } catch {
-    generateMessage.value = { type: "error", text: "生成失败，请确认后端正在运行。" };
+  } catch (error) {
+    generateResult.value = null;
+    generatedResultIsCa.value = false;
+    generateMessage.value = { type: "error", text: extractCertError(error, "生成失败，请确认后端正在运行。") };
   } finally {
     generating.value = false;
   }
@@ -743,12 +771,14 @@ async function sign() {
   signedResultCaCertificatePem.value = "";
   signedResultFriendlyName.value = "";
   try {
+    const rawDays = Number(signForm.validDays);
+    const validDays = Number.isFinite(rawDays) && rawDays >= 1 ? Math.min(rawDays, 825) : 365;
     const payload: SignCertificateRequest = {
       ...signForm,
       san: buildSan(signSan),
       keyUsage: signForm.keyUsage,
       extendedKeyUsage: signForm.extendedKeyUsage,
-      validDays: Math.min(signForm.validDays, 825),
+      validDays,
       serialNumber: signForm.serialNumber || undefined,
     };
     signResult.value = await signCertificateRequest(payload);
@@ -762,8 +792,9 @@ async function sign() {
     signMessage.value = signResult.value.ok
       ? { type: "success", text: "证书已由 CA 签发。" }
       : { type: "error", text: signResult.value.error || "签发失败。" };
-  } catch {
-    signMessage.value = { type: "error", text: "签发失败，请确认 CA 证书、私钥和 CSR 都有效。" };
+  } catch (error) {
+    signResult.value = null;
+    signMessage.value = { type: "error", text: extractCertError(error, "签发失败，请确认 CA 证书、私钥和 CSR 都有效。") };
   } finally {
     signing.value = false;
   }
@@ -778,8 +809,9 @@ async function parseCertificateNow() {
     parseMessage.value = parseResult.value.ok
       ? { type: "success", text: "证书已解析。" }
       : { type: "error", text: parseResult.value.error || "解析失败。" };
-  } catch {
-    parseMessage.value = { type: "error", text: "解析失败，请确认证书 PEM 有效且后端正在运行。" };
+  } catch (error) {
+    parseResult.value = null;
+    parseMessage.value = { type: "error", text: extractCertError(error, "解析失败，请确认证书 PEM 有效且后端正在运行。") };
   } finally {
     parsing.value = false;
   }
@@ -801,8 +833,9 @@ async function parseP12Now() {
     parseMessage.value = parseP12Result.value.ok
       ? { type: "success", text: "P12 已解析。" }
       : { type: "error", text: parseP12Result.value.error || "P12 解析失败。" };
-  } catch {
-    parseMessage.value = { type: "error", text: "P12 解析失败，请确认密码正确且后端正在运行。" };
+  } catch (error) {
+    parseP12Result.value = null;
+    parseMessage.value = { type: "error", text: extractCertError(error, "P12 解析失败，请确认密码正确且后端正在运行。") };
   } finally {
     parsingP12.value = false;
   }
@@ -831,8 +864,9 @@ async function createP12Now() {
     parseP12Password.value = p12Form.password || "";
     parseP12Result.value = null;
     p12Message.value = { type: "success", text: `${filename} 已生成。` };
-  } catch {
-    p12Message.value = { type: "error", text: "P12 合成失败，请确认后端正在运行。" };
+  } catch (error) {
+    p12Result.value = null;
+    p12Message.value = { type: "error", text: extractCertError(error, "P12 合成失败，请确认后端正在运行。") };
   } finally {
     creatingP12.value = false;
   }
@@ -901,7 +935,7 @@ function downloadBlob(blob: Blob, filename: string) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function downloadBase64(base64: string, filename: string, contentType: string) {
@@ -977,22 +1011,30 @@ function isCompleteCsr(value: string) {
 }
 
 async function parseCurrentCsr(force = false) {
-  if (!signForm.csrPem) {
+  if (csrParseTimer) {
+    clearTimeout(csrParseTimer);
+    csrParseTimer = null;
+  }
+  const csrPem = signForm.csrPem;
+  if (!csrPem) {
     return;
   }
-  if (!force && signForm.csrPem === lastParsedCsr) {
+  if (!force && csrPem === lastParsedCsr) {
     return;
   }
 
   parsingCsr.value = true;
   try {
-    const result = await parseCsr({ csrPem: signForm.csrPem });
+    const result = await parseCsr({ csrPem });
+    if (signForm.csrPem !== csrPem) {
+      return;
+    }
     if (!result.ok) {
       signMessage.value = { type: "error", text: result.error || "CSR 识别失败。" };
       return;
     }
 
-    lastParsedCsr = signForm.csrPem;
+    lastParsedCsr = csrPem;
     signSan.dns = result.san.dns.join("\n");
     signSan.ips = result.san.ips.join("\n");
     signSan.emails = result.san.emails.join("\n");
@@ -1009,10 +1051,14 @@ async function parseCurrentCsr(force = false) {
       type: result.signatureValid ? "success" : "warning",
       text: `CSR 已识别${subject}，SAN 和用途已填入，可继续修改后签发。`,
     };
-  } catch {
-    signMessage.value = { type: "error", text: "CSR 识别失败，请确认后端正在运行。" };
+  } catch (error) {
+    if (signForm.csrPem === csrPem) {
+      signMessage.value = { type: "error", text: extractCertError(error, "CSR 识别失败，请确认后端正在运行。") };
+    }
   } finally {
-    parsingCsr.value = false;
+    if (signForm.csrPem === csrPem) {
+      parsingCsr.value = false;
+    }
   }
 }
 

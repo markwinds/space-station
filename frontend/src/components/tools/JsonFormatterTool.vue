@@ -45,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   NAlert,
   NButton,
@@ -68,6 +68,11 @@ const sourceInput = ref("");
 const formattedOutput = ref("");
 const mode = ref<"pretty" | "minified">("pretty");
 const copied = ref(false);
+let copyTimer = 0;
+
+onBeforeUnmount(() => {
+  window.clearTimeout(copyTimer);
+});
 
 const parseResult = computed(() => parseJson(sourceInput.value, indentSize.value));
 
@@ -100,7 +105,11 @@ const outputSize = computed(() => {
 
 watch(sourceInput, () => {
   copied.value = false;
-  if (sourceInput.value.trim() && parseResult.value.ok && formattedOutput.value) {
+  if (!sourceInput.value.trim() || !parseResult.value.ok) {
+    formattedOutput.value = "";
+    return;
+  }
+  if (formattedOutput.value) {
     applyCurrentMode();
   }
 });
@@ -140,8 +149,10 @@ async function copyOutput() {
     return;
   }
   copied.value = await writeClipboard(formattedOutput.value);
-  window.setTimeout(() => {
+  window.clearTimeout(copyTimer);
+  copyTimer = window.setTimeout(() => {
     copied.value = false;
+    copyTimer = 0;
   }, 1500);
 }
 
@@ -164,29 +175,83 @@ function loadExample() {
   formatNow();
 }
 
+function formatValidJson(input: string, spaces: number): string {
+  const indentUnit = spaces > 0 ? " ".repeat(spaces) : "";
+  const pretty = spaces > 0;
+  let output = "";
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  const peekNextNonWhitespace = (start: number) => {
+    for (let i = start; i < input.length; i += 1) {
+      const ch = input[i];
+      if (ch !== " " && ch !== "\t" && ch !== "\r" && ch !== "\n") return ch;
+    }
+    return "";
+  };
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inString) {
+      output += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") continue;
+    if (ch === "\"") {
+      inString = true;
+      output += ch;
+    } else if (ch === "{" || ch === "[") {
+      const closing = ch === "{" ? "}" : "]";
+      if (peekNextNonWhitespace(i + 1) === closing) {
+        output += ch + closing;
+        i = input.indexOf(closing, i + 1);
+      } else {
+        depth += 1;
+        output += pretty ? `${ch}\n${indentUnit.repeat(depth)}` : ch;
+      }
+    } else if (ch === "}" || ch === "]") {
+      depth = Math.max(0, depth - 1);
+      output += pretty ? `\n${indentUnit.repeat(depth)}${ch}` : ch;
+    } else if (ch === ",") {
+      output += pretty ? `,\n${indentUnit.repeat(depth)}` : ",";
+    } else if (ch === ":") {
+      output += pretty ? ": " : ":";
+    } else {
+      output += ch;
+    }
+  }
+  return output;
+}
+
 function parseJson(input: string, spaces: number):
   | { ok: true; formatted: string; minified: string }
   | { ok: false; message: string } {
-  const trimmed = input.trim();
-  if (!trimmed) {
+  if (!input.trim()) {
     return { ok: false, message: "请输入 JSON 内容。" };
   }
 
   try {
-    const parsed = JSON.parse(trimmed);
+    JSON.parse(input);
     return {
       ok: true,
-      formatted: JSON.stringify(parsed, null, spaces),
-      minified: JSON.stringify(parsed),
+      formatted: formatValidJson(input, spaces),
+      minified: formatValidJson(input, 0),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "JSON 解析失败。";
+    if (/\bline\s+\d+\s+column\s+\d+/i.test(message)) {
+      return { ok: false, message };
+    }
     const match = message.match(/position\s+(\d+)/i);
     if (!match) {
       return { ok: false, message };
     }
     const position = Number(match[1]);
-    const { line, column } = getLineColumn(trimmed, position);
+    const { line, column } = getLineColumn(input, position);
     return { ok: false, message: `${message} 第 ${line} 行，第 ${column} 列。` };
   }
 }

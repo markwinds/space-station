@@ -207,9 +207,9 @@
             </div>
           </div>
           <div class="custom-range">
-            <label>开始日期<input v-model="rangeStart" type="date" :max="rangeEnd" @change="rangePreset = 'custom'" /></label>
+            <label>开始日期<input v-model.lazy="rangeStart" type="date" :max="rangeEnd" @change="rangePreset = 'custom'" /></label>
             <span>至</span>
-            <label>结束日期<input v-model="rangeEnd" type="date" :min="rangeStart" :max="today" @change="rangePreset = 'custom'" /></label>
+            <label>结束日期<input v-model.lazy="rangeEnd" type="date" :min="rangeStart" :max="today" @change="rangePreset = 'custom'" /></label>
           </div>
         </section>
 
@@ -677,7 +677,9 @@ const trendBuckets = computed(() => {
     groups.set(key, [...(groups.get(key) ?? []), date]);
   }
   const raw = [...groups.entries()].map(([key, bucketDates], index, entries) => {
-    const items = statisticsHabits.value.map((habit) => calculateHabitStats(habit, bucketDates));
+    const items = statisticsHabits.value
+      .filter((habit) => !(mode === "day" && habit.kind === "build" && habit.schedule.mode === "weeklyTarget"))
+      .map((habit) => calculateHabitStats(habit, bucketDates));
     const planned = items.reduce((sum, item) => sum + item.planned, 0);
     const completed = items.reduce((sum, item) => sum + item.completed, 0);
     const occurrences = items.reduce((sum, item) => sum + item.occurrences, 0);
@@ -714,7 +716,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  window.clearTimeout(saveTimer);
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer);
+    saveTimer = undefined;
+    if (loaded) void persistState();
+  }
   window.clearInterval(clockTimer);
   document.removeEventListener("visibilitychange", refreshToday);
   unlockViewport();
@@ -831,7 +837,7 @@ function saveHabit() {
   const existing = state.habits.find((habit) => habit.id === editingId.value);
   const kind = existing?.kind ?? draft.kind;
   const habit: Habit = {
-    id: existing?.id ?? crypto.randomUUID(),
+    id: existing?.id ?? (window.crypto?.randomUUID ? window.crypto.randomUUID() : `habit-${Date.now()}-${Math.random().toString(16).slice(2)}`),
     title,
     kind,
     color: draft.color,
@@ -960,8 +966,15 @@ function confirmReduceDay(habitId: string) {
   log.updatedAt = new Date().toISOString();
 }
 
+function localDateFromTimestamp(value: string) {
+  if (!value) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value.slice(0, 10) : formatDate(parsed);
+}
+
 function isBuildDueToday(habit: Habit) {
-  if (habit.createdAt.slice(0, 10) > today.value) return false;
+  if (localDateFromTimestamp(habit.createdAt) > today.value) return false;
   if (habit.schedule.mode === "weekdays") return habit.schedule.weekdays.includes(currentDate.value.getDay());
   return weeklyCount(habit.id) < habit.schedule.targetPerWeek || Boolean(logFor(habit.id, today.value)?.completed);
 }
@@ -974,7 +987,7 @@ function weeklyCount(habitId: string) {
 
 function weeklyTarget(habit: Habit) {
   if (habit.schedule.mode === "weeklyTarget") return habit.schedule.targetPerWeek;
-  const created = habit.createdAt.slice(0, 10);
+  const created = localDateFromTimestamp(habit.createdAt);
   return eachDate(startOfWeek(currentDate.value), currentDate.value)
     .filter((date) => formatDate(date) >= created && habit.schedule.weekdays.includes(date.getDay()))
     .length;
@@ -1104,8 +1117,8 @@ function setRangePreset(preset: RangePreset) {
 }
 
 function isHabitActiveOn(habit: Habit, date: string) {
-  const created = habit.createdAt.slice(0, 10);
-  const archived = habit.archivedAt || (habit.archived ? habit.updatedAt.slice(0, 10) : "");
+  const created = localDateFromTimestamp(habit.createdAt);
+  const archived = habit.archivedAt ? localDateFromTimestamp(habit.archivedAt) : (habit.archived ? localDateFromTimestamp(habit.updatedAt) : "");
   return (!created || created <= date) && (!archived || date <= archived);
 }
 
@@ -1197,8 +1210,15 @@ function formatDate(date: Date) {
 function parseDate(value: string) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) return null;
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return Number.isNaN(date.getTime()) ? null : date;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1970 || year > 2100) return null;
+  const date = new Date(0);
+  date.setFullYear(year, month - 1, day);
+  date.setHours(0, 0, 0, 0);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
 }
 
 function startOfDay(date: Date) {

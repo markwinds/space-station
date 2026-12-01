@@ -14,10 +14,16 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <algorithm>
+#include <charconv>
+#include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <vector>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace spacestation
 {
@@ -131,8 +137,25 @@ drogon::HttpResponsePtr JsonResponse(const nlohmann::json& payload,
     auto response = drogon::HttpResponse::newHttpResponse();
     response->setContentTypeCode(drogon::CT_APPLICATION_JSON);
     response->setStatusCode(status);
-    response->setBody(payload.dump());
+    response->setBody(payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     return response;
+}
+
+std::uint64_t ParseStrictUint64(std::string_view text, const char* label)
+{
+    if (text.empty())
+    {
+        throw std::invalid_argument(std::string(label) + " 不能为空。");
+    }
+    std::uint64_t value = 0;
+    const auto* begin = text.data();
+    const auto* end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc{} || ptr != end)
+    {
+        throw std::invalid_argument(std::string(label) + " 必须是非负整数。");
+    }
+    return value;
 }
 
 bool ParseJsonBody(const drogon::HttpRequestPtr& req,
@@ -198,7 +221,27 @@ void WritePrivateKey(EVP_PKEY* key, const std::filesystem::path& path)
     {
         std::filesystem::create_directories(path.parent_path());
     }
+#ifdef _WIN32
     OpenSslPtr<BIO, BIO_free_all> bio(BIO_new_file(path.string().c_str(), "w"), BIO_free_all);
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+    {
+        throw std::runtime_error("TLS 默认私钥创建失败。");
+    }
+    std::FILE* file = ::fdopen(fd, "w");
+    if (!file)
+    {
+        ::close(fd);
+        throw std::runtime_error("TLS 默认私钥打开失败。");
+    }
+    OpenSslPtr<BIO, BIO_free_all> bio(BIO_new_fp(file, BIO_CLOSE), BIO_free_all);
+    if (!bio)
+    {
+        std::fclose(file);
+        throw std::runtime_error("TLS 默认私钥写入失败。");
+    }
+#endif
     if (!bio || PEM_write_bio_PrivateKey(bio.get(), key, nullptr, nullptr, 0, nullptr, nullptr) != 1)
     {
         throw std::runtime_error("TLS 默认私钥写入失败。");
@@ -310,7 +353,9 @@ std::string SanitizeFileName(std::string file_name)
 {
     for (auto& character : file_name)
     {
-        if (character == '/' || character == '\\' || character == ':' || character == '\0')
+        const auto byte = static_cast<unsigned char>(character);
+        if (character == '/' || character == '\\' || character == ':' || character == '"' ||
+            character == ';' || byte < 0x20 || byte == 0x7f)
         {
             character = '_';
         }
@@ -398,6 +443,8 @@ void HttpServer::Stop()
         server_thread_.join();
     }
     ssh_websocket_controller_->StopAll();
+    if (telnet_websocket_controller_) telnet_websocket_controller_->StopAll();
+    if (network_scan_websocket_controller_) network_scan_websocket_controller_->StopAll();
     terminal_plugin_service_.Stop();
 }
 
@@ -426,7 +473,10 @@ void HttpServer::RegisterRoutes()
             if (!RequireSecureRequest(req, callback)) return;
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback)) return;
-            const auto terminated = ssh_websocket_controller_->TerminateSession(body.value("resumeToken", ""));
+            const auto token = body.contains("resumeToken") && body["resumeToken"].is_string()
+                                   ? body["resumeToken"].get<std::string>()
+                                   : std::string{};
+            const auto terminated = ssh_websocket_controller_->TerminateSession(token);
             callback(JsonResponse({{"ok", true}, {"terminated", terminated}}));
         },
         {drogon::Post});
@@ -479,9 +529,16 @@ void HttpServer::RegisterRoutes()
         "/api/tools/serial/tcp-targets",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback)) return;
-            auto response = JsonResponse({{"targets", config_store_.LoadTcpSerialTargets()}});
-            response->addHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-            callback(response);
+            try
+            {
+                auto response = JsonResponse({{"targets", config_store_.LoadTcpSerialTargets()}});
+                response->addHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+                callback(response);
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
         },
         {drogon::Get});
 
@@ -655,14 +712,23 @@ void HttpServer::RegisterRoutes()
 
     drogon::app().registerHandler(
         "/api/config",
-        [this](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
-            callback(JsonResponse(config_store_.ToJson(config_store_.Load())));
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse(config_store_.ToJson(config_store_.Load())));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
         },
         {drogon::Get});
 
     drogon::app().registerHandler(
         "/api/config",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
             const auto body = nlohmann::json::parse(req->body(), nullptr, false);
             if (body.is_discarded() || !body.is_object())
             {
@@ -671,11 +737,18 @@ void HttpServer::RegisterRoutes()
                 return;
             }
 
-            config_store_.SavePartial(body);
-            const auto config = config_store_.Load();
-            Logger::Instance().SetLevel(ParseLogLevel(config.log_level));
-            logI("Configuration updated");
-            callback(JsonResponse(config_store_.ToJson(config)));
+            try
+            {
+                config_store_.SavePartial(body);
+                const auto config = config_store_.Load();
+                Logger::Instance().SetLevel(ParseLogLevel(config.log_level));
+                logI("Configuration updated");
+                callback(JsonResponse(config_store_.ToJson(config)));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
         },
         {drogon::Put});
 
@@ -759,14 +832,23 @@ void HttpServer::RegisterRoutes()
 
     drogon::app().registerHandler(
         "/api/tools/time-manager/state",
-        [this](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
-            callback(JsonResponse(config_store_.LoadTimeManagerState()));
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse(config_store_.LoadTimeManagerState()));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
         },
         {drogon::Get});
 
     drogon::app().registerHandler(
         "/api/tools/time-manager/state",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
             const auto body = nlohmann::json::parse(req->body(), nullptr, false);
             if (body.is_discarded() || !body.is_object())
             {
@@ -774,28 +856,51 @@ void HttpServer::RegisterRoutes()
                                       drogon::k400BadRequest));
                 return;
             }
-            config_store_.SaveTimeManagerState(body);
-            callback(JsonResponse({{"ok", true}}));
+            try
+            {
+                config_store_.SaveTimeManagerState(body);
+                callback(JsonResponse({{"ok", true}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
         },
         {drogon::Put});
 
     drogon::app().registerHandler(
         "/api/tools/habits/state",
-        [this](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
-            callback(JsonResponse(config_store_.LoadHabitState()));
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse(config_store_.LoadHabitState()));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
         },
         {drogon::Get});
 
     drogon::app().registerHandler(
         "/api/tools/habits/state",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback))
             {
                 return;
             }
-            config_store_.SaveHabitState(body);
-            callback(JsonResponse({{"ok", true}}));
+            try
+            {
+                config_store_.SaveHabitState(body);
+                callback(JsonResponse({{"ok", true}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
         },
         {drogon::Put});
 
@@ -847,7 +952,8 @@ void HttpServer::RegisterRoutes()
 
     drogon::app().registerHandler(
         "/api/tools/transfer/state",
-        [this](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
             callback(JsonResponse(transfer_manager_.State()));
         },
         {drogon::Get});
@@ -855,6 +961,7 @@ void HttpServer::RegisterRoutes()
     drogon::app().registerHandler(
         "/api/tools/transfer/server/config",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback))
             {
@@ -873,7 +980,8 @@ void HttpServer::RegisterRoutes()
 
     drogon::app().registerHandler(
         "/api/tools/transfer/server/start",
-        [this](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
             try
             {
                 callback(JsonResponse(transfer_manager_.StartServer()));
@@ -887,7 +995,8 @@ void HttpServer::RegisterRoutes()
 
     drogon::app().registerHandler(
         "/api/tools/transfer/server/stop",
-        [this](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
             callback(JsonResponse(transfer_manager_.StopServer()));
         },
         {drogon::Post});
@@ -895,6 +1004,7 @@ void HttpServer::RegisterRoutes()
     drogon::app().registerHandler(
         "/api/tools/transfer/client/jobs",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback))
             {
@@ -1082,12 +1192,16 @@ void HttpServer::RegisterRoutes()
                 const auto destination = path.empty() || path == "/" ? "/" + filename : path + "/" + filename;
                 const auto offset_text = parser.getParameter<std::string>("offset");
                 const auto total_size_text = parser.getParameter<std::string>("totalSize");
-                const auto offset = offset_text.empty() ? 0ULL : std::stoull(offset_text);
+                const auto offset = offset_text.empty() ? 0ULL : ParseStrictUint64(offset_text, "offset");
                 const auto total_size = total_size_text.empty()
                                             ? static_cast<std::uint64_t>(file.fileLength())
-                                            : std::stoull(total_size_text);
+                                            : ParseStrictUint64(total_size_text, "totalSize");
                 auto content = std::string(file.fileData(), file.fileLength());
-                const auto uploaded_size = content.size();
+                const auto uploaded_size = static_cast<std::uint64_t>(content.size());
+                if (offset > total_size || uploaded_size > total_size - offset)
+                {
+                    throw std::invalid_argument("上传分块范围无效。");
+                }
                 response_callback = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
                 sftp_service_.StartUploadChunk(
                     upload_id,
@@ -1365,8 +1479,8 @@ void HttpServer::RegisterRoutes()
                     parser.getParameter<std::string>("uploadId"),
                     parser.getParameter<std::string>("directory"),
                     parser.getParameter<std::string>("fileName"),
-                    std::stoull(offset_text),
-                    std::stoull(total_size_text),
+                    ParseStrictUint64(offset_text, "offset"),
+                    ParseStrictUint64(total_size_text, "totalSize"),
                     std::string_view(file.fileData(), file.fileLength()))));
             }
             catch (const std::exception& error)

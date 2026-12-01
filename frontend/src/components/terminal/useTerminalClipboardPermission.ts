@@ -11,6 +11,8 @@ export function describeTerminalClipboardError(error: unknown) {
 export function useTerminalClipboardPermission() {
   const state = ref<TerminalClipboardReadState>("checking");
   let permissionStatus: PermissionStatus | undefined;
+  let disposed = false;
+  let requestId = 0;
 
   const label = computed(() => ({
     checking: "检测中",
@@ -23,8 +25,10 @@ export function useTerminalClipboardPermission() {
   })[state.value]);
 
   async function refresh() {
+    const currentId = ++requestId;
     if (permissionStatus) permissionStatus.onchange = null;
     permissionStatus = undefined;
+    if (disposed) return state.value;
     if (!window.isSecureContext) {
       state.value = "insecure";
       return state.value;
@@ -40,11 +44,14 @@ export function useTerminalClipboardPermission() {
     state.value = "checking";
     try {
       const status = await navigator.permissions.query({ name: "clipboard-read" as PermissionName });
+      if (disposed || currentId !== requestId) return state.value;
       permissionStatus = status;
       state.value = status.state;
-      status.onchange = () => { state.value = status.state; };
+      status.onchange = () => {
+        if (!disposed && permissionStatus === status) state.value = status.state;
+      };
     } catch {
-      state.value = "per-use";
+      if (!disposed && currentId === requestId) state.value = "per-use";
     }
     return state.value;
   }
@@ -66,6 +73,8 @@ export function useTerminalClipboardPermission() {
   }
 
   function dispose() {
+    disposed = true;
+    requestId += 1;
     if (permissionStatus) permissionStatus.onchange = null;
     permissionStatus = undefined;
   }

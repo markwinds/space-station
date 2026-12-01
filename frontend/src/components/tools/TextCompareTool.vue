@@ -340,8 +340,12 @@ function goToDifference(direction: DifferenceDirection) {
   diffEditor?.focus();
 }
 
+const loadTokens: Record<CompareSide, number> = { left: 0, right: 0 };
+
 function swapSides() {
   if (!leftModel || !rightModel) return;
+  loadTokens.left += 1;
+  loadTokens.right += 1;
   const leftValue = leftModel.getValue();
   const rightValue = rightModel.getValue();
   const previousLeftSource = leftSource.value;
@@ -371,32 +375,58 @@ async function loadFile(event: Event, side: CompareSide) {
   await loadSelectedFile(file, side, true);
 }
 
+async function prepareFile(file: File): Promise<{ kind: "binary"; file: File } | { kind: "text"; content: string; file: File } | null> {
+  const binary = await isProbablyBinary(file);
+  if (binary) return { kind: "binary", file };
+  if (file.size > maximumFileSize) {
+    message.error(`文本文件超过 ${formatBytes(maximumFileSize)} 限制。`);
+    return null;
+  }
+  const content = await readTextFile(file);
+  return { kind: "text", content, file };
+}
+
 async function loadSelectedFile(file: File, side: CompareSide, announceBinary: boolean) {
+  const token = ++loadTokens[side];
   try {
-    const binary = await isProbablyBinary(file);
-    if (binary) {
-      setBinarySide(side, file);
+    const prepared = await prepareFile(file);
+    if (token !== loadTokens[side] || !prepared) return;
+    if (prepared.kind === "binary") {
+      setBinarySide(side, prepared.file);
       if (announceBinary) message.info(`已以二进制模式打开“${file.name}”。`);
       return;
     }
-    if (file.size > maximumFileSize) {
-      message.error(`文本文件超过 ${formatBytes(maximumFileSize)} 限制。`);
-      return;
-    }
-    const content = await readTextFile(file);
-    setSideContent(side, content, file.name, file);
+    setSideContent(side, prepared.content, file.name, file);
   } catch (error) {
-    message.error(error instanceof Error ? error.message : "读取文件失败。");
+    if (token === loadTokens[side]) {
+      message.error(error instanceof Error ? error.message : "读取文件失败。");
+    }
   }
 }
 
 async function openFolderEntry(payload: { left?: File; right?: File }) {
   compareMode.value = "file";
-  clearSide("left");
-  clearSide("right");
-  await nextTick();
-  if (payload.left) await loadSelectedFile(payload.left, "left", false);
-  if (payload.right) await loadSelectedFile(payload.right, "right", false);
+  const leftToken = ++loadTokens.left;
+  const rightToken = ++loadTokens.right;
+  try {
+    const [leftPrepared, rightPrepared] = await Promise.all([
+      payload.left ? prepareFile(payload.left) : Promise.resolve(null),
+      payload.right ? prepareFile(payload.right) : Promise.resolve(null),
+    ]);
+    await nextTick();
+    if (leftToken === loadTokens.left) {
+      if (!leftPrepared) setSideContent("left", "", "左侧内容.txt");
+      else if (leftPrepared.kind === "binary") setBinarySide("left", leftPrepared.file);
+      else setSideContent("left", leftPrepared.content, leftPrepared.file.name, leftPrepared.file);
+    }
+    if (rightToken === loadTokens.right) {
+      if (!rightPrepared) setSideContent("right", "", "右侧内容.txt");
+      else if (rightPrepared.kind === "binary") setBinarySide("right", rightPrepared.file);
+      else setSideContent("right", rightPrepared.content, rightPrepared.file.name, rightPrepared.file);
+    }
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "读取文件失败。");
+  }
 }
 
 function setSideContent(side: CompareSide, content: string, fileName: string, source?: Blob) {
@@ -439,10 +469,13 @@ function setBinarySide(side: CompareSide, file: File) {
 }
 
 function clearSide(side: CompareSide) {
+  loadTokens[side] += 1;
   setSideContent(side, "", side === "left" ? "左侧内容.txt" : "右侧内容.txt");
 }
 
 function loadExample() {
+  loadTokens.left += 1;
+  loadTokens.right += 1;
   setSideContent(
     "left",
     [
@@ -504,7 +537,8 @@ async function isProbablyBinary(file: File) {
   }
   if (controlCharacters / sample.length > 0.08) return true;
 
-  for (let trimmedBytes = 0; trimmedBytes <= 3 && trimmedBytes < sample.length; trimmedBytes += 1) {
+  const maxTrim = file.size > sample.length ? 3 : 0;
+  for (let trimmedBytes = 0; trimmedBytes <= maxTrim && trimmedBytes < sample.length; trimmedBytes += 1) {
     try {
       new TextDecoder("utf-8", { fatal: true }).decode(sample.subarray(0, sample.length - trimmedBytes));
       return false;

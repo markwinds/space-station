@@ -177,8 +177,46 @@ nlohmann::json TransferManager::StopServer()
     return {{"ok", true}, {"running", false}};
 }
 
+void TransferManager::ReapCompletedJobs()
+{
+    constexpr std::size_t kMaxRetainedFinishedJobs = 64;
+    std::vector<std::thread> to_join;
+    {
+        std::lock_guard lock(mutex_);
+        std::vector<std::string> finished_ids;
+        for (auto& [id, job] : jobs_)
+        {
+            if (job->finished)
+            {
+                if (job->thread.joinable())
+                {
+                    to_join.push_back(std::move(job->thread));
+                }
+                finished_ids.push_back(id);
+            }
+        }
+        if (finished_ids.size() > kMaxRetainedFinishedJobs)
+        {
+            std::sort(finished_ids.begin(), finished_ids.end());
+            const auto excess = finished_ids.size() - kMaxRetainedFinishedJobs;
+            for (std::size_t index = 0; index < excess; ++index)
+            {
+                jobs_.erase(finished_ids[index]);
+            }
+        }
+    }
+    for (auto& thread : to_join)
+    {
+        if (thread.joinable())
+        {
+            thread.join();
+        }
+    }
+}
+
 nlohmann::json TransferManager::StartClientJob(const nlohmann::json& json)
 {
+    ReapCompletedJobs();
     auto config = ClientConfigFromJson(json, ConfigStore::DefaultDataPath().parent_path());
     auto job = std::make_unique<Job>();
     job->id = JobId();
@@ -188,46 +226,59 @@ nlohmann::json TransferManager::StartClientJob(const nlohmann::json& json)
         std::lock_guard lock(mutex_);
         jobs_[id] = std::move(job);
     }
-    job_ptr->thread = std::thread([this, job_ptr, config = std::move(config)]() mutable {
-        {
-            std::lock_guard lock(mutex_);
-            job_ptr->status = "running";
-        }
-        try
-        {
-            Client client(std::move(config));
-            const auto results = client.Send([this, job_ptr](const FileProgress& progress) {
-                std::lock_guard lock(mutex_);
-                const auto found = std::find_if(job_ptr->files.begin(), job_ptr->files.end(), [&](const auto& item) {
-                    return item.file_id == progress.file_id;
-                });
-                if (found == job_ptr->files.end())
-                {
-                    job_ptr->files.push_back(progress);
-                }
-                else
-                {
-                    *found = progress;
-                }
-            });
-            std::lock_guard lock(mutex_);
-            job_ptr->files = results;
-            const auto failed = std::find_if(results.begin(), results.end(), [](const auto& item) {
-                return !item.error.empty();
-            });
-            job_ptr->status = failed == results.end() ? "completed" : "failed";
-            if (failed != results.end())
+    try
+    {
+        job_ptr->thread = std::thread([this, job_ptr, config = std::move(config)]() mutable {
             {
-                job_ptr->error = failed->error;
+                std::lock_guard lock(mutex_);
+                job_ptr->status = "running";
             }
-        }
-        catch (const std::exception& error)
-        {
-            std::lock_guard lock(mutex_);
-            job_ptr->status = "failed";
-            job_ptr->error = error.what();
-        }
-    });
+            try
+            {
+                Client client(std::move(config));
+                const auto results = client.Send([this, job_ptr](const FileProgress& progress) {
+                    std::lock_guard lock(mutex_);
+                    const auto found = std::find_if(job_ptr->files.begin(), job_ptr->files.end(), [&](const auto& item) {
+                        return item.file_id == progress.file_id;
+                    });
+                    if (found == job_ptr->files.end())
+                    {
+                        job_ptr->files.push_back(progress);
+                    }
+                    else
+                    {
+                        *found = progress;
+                    }
+                });
+                std::lock_guard lock(mutex_);
+                job_ptr->files = results;
+                const auto failed = std::find_if(results.begin(), results.end(), [](const auto& item) {
+                    return !item.error.empty();
+                });
+                job_ptr->status = failed == results.end() ? "completed" : "failed";
+                if (failed != results.end())
+                {
+                    job_ptr->error = failed->error;
+                }
+                job_ptr->finished = true;
+            }
+            catch (const std::exception& error)
+            {
+                std::lock_guard lock(mutex_);
+                job_ptr->status = "failed";
+                job_ptr->error = error.what();
+                job_ptr->finished = true;
+            }
+        });
+    }
+    catch (const std::exception& error)
+    {
+        std::lock_guard lock(mutex_);
+        job_ptr->status = "failed";
+        job_ptr->error = error.what();
+        job_ptr->finished = true;
+        throw;
+    }
     return {{"ok", true}, {"jobId", id}};
 }
 } // namespace spacestation::transfer

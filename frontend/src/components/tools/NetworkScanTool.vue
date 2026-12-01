@@ -190,18 +190,52 @@ function createPort(value: string) {
   return { label: String(port), value: port };
 }
 
+function detachSocket(target?: WebSocket) {
+  if (!target) return;
+  target.onmessage = null;
+  target.onerror = null;
+  target.onclose = null;
+  if (target.readyState === WebSocket.OPEN || target.readyState === WebSocket.CONNECTING) {
+    target.close();
+  }
+  if (socket === target) socket = undefined;
+}
+
 function startScan() {
   if (scanning.value || !cidr.value.trim()) return;
+  detachSocket(socket);
   error.value = "";
   scanFinished.value = false;
   scanned.value = 0;
   total.value = 0;
   results.value = [];
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  socket = new WebSocket(`${protocol}//${window.location.host}/api/tools/network/scan`);
-  socket.onmessage = (event) => handleMessage(JSON.parse(String(event.data)) as Record<string, unknown>);
-  socket.onerror = () => { error.value = "无法连接网络扫描服务。"; scanning.value = false; };
-  socket.onclose = () => { if (scanning.value) { scanning.value = false; error.value ||= "扫描连接已关闭。"; } };
+  const currentSocket = new WebSocket(`${protocol}//${window.location.host}/api/tools/network/scan`);
+  socket = currentSocket;
+  currentSocket.onmessage = (event) => {
+    if (socket !== currentSocket) return;
+    try {
+      handleMessage(JSON.parse(String(event.data)) as Record<string, unknown>);
+    } catch {
+      error.value = "收到无法解析的扫描响应。";
+      scanning.value = false;
+      detachSocket(currentSocket);
+    }
+  };
+  currentSocket.onerror = () => {
+    if (socket !== currentSocket) return;
+    error.value = "无法连接网络扫描服务。";
+    scanning.value = false;
+    detachSocket(currentSocket);
+  };
+  currentSocket.onclose = () => {
+    if (socket !== currentSocket) return;
+    socket = undefined;
+    if (scanning.value) {
+      scanning.value = false;
+      error.value ||= "扫描连接已关闭。";
+    }
+  };
   scanning.value = true;
 }
 
@@ -234,7 +268,16 @@ function handleMessage(payload: Record<string, unknown>) {
 }
 
 function cancelScan() {
-  socket?.send(JSON.stringify({ type: "cancel" }));
+  if (!socket) {
+    scanning.value = false;
+    return;
+  }
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: "cancel" }));
+  } else {
+    scanning.value = false;
+    detachSocket(socket);
+  }
 }
 
 function terminalLink(result: ScanResult) {
@@ -265,8 +308,10 @@ function exportCsv() {
 }
 
 onBeforeUnmount(() => {
-  if (scanning.value) socket?.send(JSON.stringify({ type: "cancel" }));
-  socket?.close();
+  if (scanning.value && socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: "cancel" }));
+  }
+  detachSocket(socket);
 });
 </script>
 

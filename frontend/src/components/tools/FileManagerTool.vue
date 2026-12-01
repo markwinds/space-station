@@ -218,7 +218,7 @@ type PaneState = {
   id: PaneId; path: string; parentPath: string; homePath: string; rootPath: string; availableBytes: number; trashSupported: boolean;
   breadcrumbs: LocalFileBreadcrumb[]; items: LocalFileItem[]; selectedPaths: string[]; selectionAnchor: number;
   history: string[]; historyIndex: number; query: string; showHidden: boolean; sortKey: SortKey;
-  sortDirection: "asc" | "desc"; loading: boolean; error: string; dragging: boolean;
+  sortDirection: "asc" | "desc"; loading: boolean; error: string; dragging: boolean; requestSeq: number;
 };
 type UploadState = { id: string; name: string; loaded: number; total: number; status: "queued" | "uploading" | "done" | "error"; error: string };
 type PendingTransfer = { sources: string[]; sourcePaneId: PaneId; destinationPaneId: PaneId; operation: "copy" | "move" };
@@ -239,7 +239,7 @@ const nameDraft = ref("");
 const editingItem = ref<LocalFileItem | null>(null);
 const showConflictDialog = ref(false);
 const pendingTransfer = ref<PendingTransfer | null>(null);
-const clipboard = ref<{ paths: string[]; sourcePaneId: PaneId } | null>(null);
+const clipboard = ref<{ paths: string[]; names: string[]; sourcePaneId: PaneId } | null>(null);
 const contextMenu = reactive<{ show: boolean; x: number; y: number; paneId: PaneId; item: LocalFileItem | null }>({ show: false, x: 0, y: 0, paneId: "left", item: null });
 
 const activePane = computed(() => panes.find((pane) => pane.id === activePaneId.value) ?? panes[0]);
@@ -267,13 +267,15 @@ onMounted(async () => {
 onBeforeUnmount(() => window.removeEventListener("mousedown", closeContextMenu));
 
 function makePane(id: PaneId): PaneState {
-  return { id, path: "", parentPath: "", homePath: "", rootPath: "", availableBytes: 0, trashSupported: false, breadcrumbs: [], items: [], selectedPaths: [], selectionAnchor: -1, history: [], historyIndex: -1, query: "", showHidden: false, sortKey: "name", sortDirection: "asc", loading: false, error: "", dragging: false };
+  return { id, path: "", parentPath: "", homePath: "", rootPath: "", availableBytes: 0, trashSupported: false, breadcrumbs: [], items: [], selectedPaths: [], selectionAnchor: -1, history: [], historyIndex: -1, query: "", showHidden: false, sortKey: "name", sortDirection: "asc", loading: false, error: "", dragging: false, requestSeq: 0 };
 }
 
 async function navigate(pane: PaneState, path: string, pushHistory = true) {
+  const seq = ++pane.requestSeq;
   pane.loading = true; pane.error = "";
   try {
     const result = await listLocalFiles(path);
+    if (seq !== pane.requestSeq) return false;
     pane.path = result.path; pane.parentPath = result.parentPath; pane.homePath = result.homePath;
     pane.rootPath = result.rootPath; pane.availableBytes = result.availableBytes; pane.trashSupported = result.trashSupported; pane.breadcrumbs = result.breadcrumbs;
     pane.items = result.items; pane.selectedPaths = []; pane.selectionAnchor = -1; pane.query = "";
@@ -283,8 +285,12 @@ async function navigate(pane: PaneState, path: string, pushHistory = true) {
       pane.history = nextHistory; pane.historyIndex = nextHistory.length - 1;
     }
     return true;
-  } catch (error) { pane.error = errorText(error, "读取文件夹失败"); return false; }
-  finally { pane.loading = false; }
+  } catch (error) {
+    if (seq === pane.requestSeq) pane.error = errorText(error, "读取文件夹失败");
+    return false;
+  } finally {
+    if (seq === pane.requestSeq) pane.loading = false;
+  }
 }
 
 async function goHistory(pane: PaneState, offset: number) {
@@ -355,6 +361,7 @@ async function performPendingTransfer(policy: LocalFileConflictPolicy) {
   try {
     const result = await transferLocalFiles(pending.sources, destination.path, pending.operation, policy);
     message.success(`${pending.operation === "move" ? "移动" : "复制"}完成：${result.completed} 项${result.skipped ? `，跳过 ${result.skipped} 项` : ""}`);
+    if (pending.operation === "move") clipboard.value = null;
     source.selectedPaths = []; await Promise.all([refresh(source), refresh(destination)]);
   } catch (error) { message.error(errorText(error, "文件操作失败")); }
   finally { busy.value = false; pendingTransfer.value = null; }
@@ -404,9 +411,9 @@ function handleKeydown(event: KeyboardEvent) {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") { event.preventDefault(); pane.selectedPaths = entries.map((item) => item.path); return; }
   if ((event.metaKey || event.ctrlKey) && event.key === "ArrowUp") { event.preventDefault(); void navigate(pane, pane.parentPath); return; }
   if ((event.metaKey || event.ctrlKey) && (event.key === "ArrowDown" || event.key === "Enter")) { event.preventDefault(); if (activeSelection.value.length === 1) openItem(pane, activeSelection.value[0]); return; }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") { if (pane.selectedPaths.length) clipboard.value = { paths: [...pane.selectedPaths], sourcePaneId: pane.id }; return; }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") { event.preventDefault(); if (clipboard.value) { const operation = event.altKey ? "move" : "copy"; const source = panes.find((item) => item.id === clipboard.value!.sourcePaneId)!; const paths = [...clipboard.value.paths]; pendingTransfer.value = { sources: paths, sourcePaneId: source.id, destinationPaneId: pane.id, operation }; const names = source.items.filter((item) => paths.includes(item.path)).map((item) => item.name); if (pane.items.some((item) => names.includes(item.name))) showConflictDialog.value = true; else void performPendingTransfer("error"); } return; }
-  if ((event.metaKey || event.ctrlKey) && event.key === "Backspace") { event.preventDefault(); void removeSelected(event.altKey); return; }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") { if (pane.selectedPaths.length) { const names = selectedItems(pane).map((item) => item.name); clipboard.value = { paths: [...pane.selectedPaths], names, sourcePaneId: pane.id }; } return; }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") { event.preventDefault(); if (busy.value) return; if (clipboard.value) { const operation = event.altKey ? "move" : "copy"; const source = panes.find((item) => item.id === clipboard.value!.sourcePaneId)!; const paths = [...clipboard.value.paths]; const names = clipboard.value.names; pendingTransfer.value = { sources: paths, sourcePaneId: source.id, destinationPaneId: pane.id, operation }; if (pane.items.some((item) => names.includes(item.name))) showConflictDialog.value = true; else void performPendingTransfer("error"); } return; }
+  if ((event.metaKey || event.ctrlKey) && event.key === "Backspace") { event.preventDefault(); if (busy.value) return; void removeSelected(event.altKey); return; }
   if (event.key === "Enter" && activeSelection.value.length === 1) { event.preventDefault(); openItem(pane, activeSelection.value[0]); return; }
   if ((event.key === "ArrowDown" || event.key === "ArrowUp") && entries.length) { event.preventDefault(); const next = current < 0 ? 0 : Math.max(0, Math.min(entries.length - 1, current + (event.key === "ArrowDown" ? 1 : -1))); pane.selectedPaths = [entries[next].path]; pane.selectionAnchor = next; }
 }

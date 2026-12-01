@@ -72,6 +72,25 @@ bool IsWithin(const std::filesystem::path& candidate, const std::filesystem::pat
     return true;
 }
 
+std::runtime_error FileSystemError(const std::string& action,
+                                   const std::filesystem::path& path,
+                                   const std::error_code& error)
+{
+    return std::runtime_error(action + "失败：" + path.string() + "（" + error.message() + "）");
+}
+
+bool EntryExists(const std::filesystem::path& path, const std::string& action, std::filesystem::file_status* out_status = nullptr)
+{
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(path, error);
+    if (error && error != std::errc::no_such_file_or_directory)
+    {
+        throw FileSystemError(action, path, error);
+    }
+    if (out_status) *out_status = status;
+    return status.type() != std::filesystem::file_type::not_found;
+}
+
 std::filesystem::path KeepBothPath(const std::filesystem::path& destination, bool directory)
 {
     const auto parent = destination.parent_path();
@@ -81,8 +100,7 @@ std::filesystem::path KeepBothPath(const std::filesystem::path& destination, boo
     {
         const auto suffix = index == 1 ? " copy" : " copy " + std::to_string(index);
         const auto candidate = parent / (stem + suffix + extension);
-        std::error_code error;
-        if (std::filesystem::symlink_status(candidate, error).type() == std::filesystem::file_type::not_found)
+        if (!EntryExists(candidate, "检查目标路径"))
         {
             return candidate;
         }
@@ -90,13 +108,82 @@ std::filesystem::path KeepBothPath(const std::filesystem::path& destination, boo
     throw std::runtime_error("无法为副本生成可用名称。");
 }
 
-std::runtime_error FileSystemError(const std::string& action,
-                                   const std::filesystem::path& path,
-                                   const std::error_code& error)
+std::filesystem::path UniqueTempSibling(const std::filesystem::path& target, const std::string& tag)
 {
-    return std::runtime_error(action + "失败：" + path.string() + "（" + error.message() + "）");
+    const auto parent = target.parent_path();
+    const auto base = ".space-station-" + tag + "-" + target.filename().string();
+    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+    for (std::size_t attempt = 0; attempt < 1000; ++attempt)
+    {
+        const auto candidate = parent / (base + "." + std::to_string(now) + "." + std::to_string(attempt));
+        if (!EntryExists(candidate, "检查临时路径"))
+        {
+            return candidate;
+        }
+    }
+    throw std::runtime_error("无法生成临时文件路径。");
+}
+
+std::filesystem::path StripTrailingSeparators(const std::filesystem::path& input)
+{
+    const auto root = input.root_path();
+    if (input == root) return input;
+    auto text = input.string();
+    const auto root_size = root.string().size();
+    while (text.size() > root_size && (text.back() == '/' || text.back() == '\\'))
+    {
+        text.pop_back();
+    }
+    return std::filesystem::path(text);
+}
+
+void ReplaceFileAtomic(const std::filesystem::path& source,
+                       const std::filesystem::path& destination,
+                       std::error_code& error)
+{
+#ifdef _WIN32
+    if (!MoveFileExW(source.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING))
+    {
+        error = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+        return;
+    }
+    error.clear();
+#else
+    std::filesystem::rename(source, destination, error);
+#endif
 }
 } // namespace
+
+std::shared_ptr<std::mutex> FileManagerService::UploadLock(const std::string& upload_id) const
+{
+    std::lock_guard<std::mutex> lock(upload_locks_mutex_);
+    if (upload_locks_.size() > 64)
+    {
+        for (auto it = upload_locks_.begin(); it != upload_locks_.end();)
+        {
+            if (it->second.expired()) it = upload_locks_.erase(it);
+            else ++it;
+        }
+    }
+    auto& weak = upload_locks_[upload_id];
+    auto shared = weak.lock();
+    if (!shared)
+    {
+        shared = std::make_shared<std::mutex>();
+        weak = shared;
+    }
+    return shared;
+}
+
+void FileManagerService::ReleaseUploadLock(const std::string& upload_id) const
+{
+    std::lock_guard<std::mutex> lock(upload_locks_mutex_);
+    const auto found = upload_locks_.find(upload_id);
+    if (found != upload_locks_.end() && found->second.expired())
+    {
+        upload_locks_.erase(found);
+    }
+}
 
 std::filesystem::path FileManagerService::HomePath()
 {
@@ -142,14 +229,16 @@ std::filesystem::path FileManagerService::ResolveDirectory(const std::string& pa
 
 std::filesystem::path FileManagerService::ResolveEntry(const std::string& path)
 {
-    const auto requested = std::filesystem::path(path);
-    if (!requested.is_absolute())
+    const auto raw = std::filesystem::path(path);
+    if (!raw.is_absolute())
     {
         throw std::invalid_argument("文件路径必须是绝对路径。");
     }
-    if (requested == requested.root_path())
+    const auto requested = StripTrailingSeparators(raw);
+    const auto name = requested.filename().string();
+    if (requested == requested.root_path() || name.empty() || name == "." || name == "..")
     {
-        return ResolveExisting(path);
+        return ResolveExisting(requested.string());
     }
     std::error_code error;
     const auto parent = std::filesystem::canonical(requested.parent_path(), error);
@@ -272,7 +361,21 @@ void FileManagerService::Rename(const std::string& path, const std::string& name
     const auto source = ResolveEntry(path);
     if (IsFileSystemRoot(source)) throw std::invalid_argument("不能重命名文件系统根目录。");
     const auto destination = source.parent_path() / ValidateName(name);
-    if (std::filesystem::exists(destination)) throw std::runtime_error("同名文件或文件夹已存在。");
+    if (source == destination) return;
+    std::filesystem::file_status destination_status{};
+    if (EntryExists(destination, "检查目标路径", &destination_status))
+    {
+        std::error_code source_status_error;
+        const auto source_status = std::filesystem::symlink_status(source, source_status_error);
+        std::error_code eq_error;
+        const bool same_entry = !source_status_error && !std::filesystem::is_symlink(source_status) &&
+                                !std::filesystem::is_symlink(destination_status) &&
+                                std::filesystem::equivalent(source, destination, eq_error) && !eq_error;
+        if (!same_entry)
+        {
+            throw std::runtime_error("同名文件或文件夹已存在。");
+        }
+    }
     std::error_code error;
     std::filesystem::rename(source, destination, error);
     if (error) throw FileSystemError("重命名", source, error);
@@ -324,9 +427,9 @@ Json FileManagerService::Transfer(const std::vector<std::string>& sources,
             throw std::invalid_argument("来源和目标位置相同。");
         }
 
-        std::error_code error;
-        const auto target_status = std::filesystem::symlink_status(target, error);
-        const bool target_exists = target_status.type() != std::filesystem::file_type::not_found;
+        std::filesystem::file_status target_status{};
+        const bool target_exists = EntryExists(target, "检查目标路径", &target_status);
+        std::filesystem::path backup_target;
         if (target_exists)
         {
             if (conflict_policy == "error")
@@ -345,12 +448,23 @@ Json FileManagerService::Transfer(const std::vector<std::string>& sources,
             }
             else
             {
-                std::filesystem::remove_all(target, error);
-                if (error) throw FileSystemError("替换同名项目", target, error);
+                backup_target = UniqueTempSibling(target, "replace");
+                std::error_code backup_error;
+                std::filesystem::rename(target, backup_target, backup_error);
+                if (backup_error) throw FileSystemError("替换同名项目", target, backup_error);
             }
         }
 
-        error.clear();
+        std::error_code error;
+        auto restore_backup = [&]() {
+            if (!backup_target.empty())
+            {
+                std::error_code cleanup_error;
+                std::filesystem::remove_all(target, cleanup_error);
+                std::error_code restore_error;
+                std::filesystem::rename(backup_target, target, restore_error);
+            }
+        };
         if (move)
         {
             std::filesystem::rename(source, target, error);
@@ -363,7 +477,11 @@ Json FileManagerService::Transfer(const std::vector<std::string>& sources,
                                       error);
                 if (!error) std::filesystem::remove_all(source, error);
             }
-            if (error) throw FileSystemError("移动", source, error);
+            if (error)
+            {
+                restore_backup();
+                throw FileSystemError("移动", source, error);
+            }
         }
         else
         {
@@ -371,7 +489,16 @@ Json FileManagerService::Transfer(const std::vector<std::string>& sources,
                                   std::filesystem::copy_options::recursive |
                                       std::filesystem::copy_options::copy_symlinks,
                                   error);
-            if (error) throw FileSystemError("复制", source, error);
+            if (error)
+            {
+                restore_backup();
+                throw FileSystemError("复制", source, error);
+            }
+        }
+        if (!backup_target.empty())
+        {
+            std::error_code remove_backup_error;
+            std::filesystem::remove_all(backup_target, remove_backup_error);
         }
         ++completed;
         results.push_back({{"source", source.string()}, {"target", target.string()}, {"status", "completed"}});
@@ -392,18 +519,24 @@ Json FileManagerService::MoveToTrash(const std::vector<std::string>& sources) co
 {
     if (!TrashSupported()) throw std::runtime_error("当前系统暂不支持移到废纸篓。");
     if (sources.empty()) throw std::invalid_argument("请选择要移到废纸篓的项目。");
-    const auto trash = HomePath() / ".Trash";
+    const auto trash_raw = HomePath() / ".Trash";
     std::error_code error;
-    std::filesystem::create_directories(trash, error);
-    if (error) throw FileSystemError("打开废纸篓", trash, error);
+    std::filesystem::create_directories(trash_raw, error);
+    if (error) throw FileSystemError("打开废纸篓", trash_raw, error);
+    const auto trash = std::filesystem::canonical(trash_raw, error);
+    if (error) throw FileSystemError("打开废纸篓", trash_raw, error);
     std::size_t completed = 0;
     for (const auto& source_text : sources)
     {
         const auto source = ResolveEntry(source_text);
         if (IsFileSystemRoot(source)) throw std::invalid_argument("不能将文件系统根目录移到废纸篓。");
         const auto status = std::filesystem::symlink_status(source);
+        if (std::filesystem::is_directory(status) && IsWithin(trash, source))
+        {
+            throw std::invalid_argument("不能将废纸篓或其父文件夹移到废纸篓。");
+        }
         auto target = trash / source.filename();
-        if (std::filesystem::symlink_status(target, error).type() != std::filesystem::file_type::not_found)
+        if (EntryExists(target, "检查废纸篓目标"))
         {
             target = KeepBothPath(target, std::filesystem::is_directory(status));
         }
@@ -432,6 +565,8 @@ Json FileManagerService::WriteUploadChunk(const std::string& upload_id,
                                           const std::string_view content) const
 {
     ValidateUploadId(upload_id);
+    const auto upload_lock = UploadLock(upload_id);
+    std::lock_guard<std::mutex> guard(*upload_lock);
     const auto parent = ResolveDirectory(directory);
     const auto destination = parent / ValidateName(file_name);
     const auto temporary = parent / (".space-station-upload-" + upload_id + ".part");
@@ -441,6 +576,12 @@ Json FileManagerService::WriteUploadChunk(const std::string& upload_id,
     }
     if (offset == 0)
     {
+        std::filesystem::file_status destination_status{};
+        if (EntryExists(destination, "检查目标文件", &destination_status) &&
+            std::filesystem::is_directory(destination_status))
+        {
+            throw std::runtime_error("同名文件夹已存在。");
+        }
         std::ofstream reset(temporary, std::ios::binary | std::ios::trunc);
         if (!reset) throw std::runtime_error("无法创建上传临时文件。");
     }
@@ -459,24 +600,22 @@ Json FileManagerService::WriteUploadChunk(const std::string& upload_id,
     const auto uploaded = offset + content.size();
     if (uploaded == total_size)
     {
+        std::filesystem::file_status destination_status{};
+        if (EntryExists(destination, "检查目标文件", &destination_status) &&
+            std::filesystem::is_directory(destination_status))
+        {
+            std::error_code cleanup_error;
+            std::filesystem::remove(temporary, cleanup_error);
+            throw std::runtime_error("同名文件夹已存在。");
+        }
         std::error_code error;
-        const auto destination_status = std::filesystem::symlink_status(destination, error);
-        if (error && error != std::errc::no_such_file_or_directory)
+        ReplaceFileAtomic(temporary, destination, error);
+        if (error)
         {
-            throw FileSystemError("检查目标文件", destination, error);
+            std::error_code cleanup_error;
+            std::filesystem::remove(temporary, cleanup_error);
+            throw FileSystemError("完成上传", destination, error);
         }
-        error.clear();
-        if (destination_status.type() != std::filesystem::file_type::not_found)
-        {
-            if (std::filesystem::is_directory(destination_status))
-            {
-                throw std::runtime_error("同名文件夹已存在。");
-            }
-            std::filesystem::remove(destination, error);
-            if (error) throw FileSystemError("覆盖原文件", destination, error);
-        }
-        std::filesystem::rename(temporary, destination, error);
-        if (error) throw FileSystemError("完成上传", destination, error);
     }
     return {{"ok", true}, {"uploadedBytes", uploaded}, {"totalBytes", total_size}, {"complete", uploaded == total_size}};
 }

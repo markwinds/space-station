@@ -369,7 +369,8 @@ class TemporaryFileGuard
 class Connection
 {
   public:
-    Connection(SocketHandle socket, SSL* ssl) : socket_(socket), ssl_(ssl)
+    Connection(SocketHandle socket, SSL* ssl, bool owns_socket = true)
+        : socket_(socket), ssl_(ssl), owns_socket_(owns_socket)
     {
     }
 
@@ -380,7 +381,10 @@ class Connection
             SSL_shutdown(ssl_);
             SSL_free(ssl_);
         }
-        CloseSocket(socket_);
+        if (owns_socket_)
+        {
+            CloseSocket(socket_);
+        }
     }
 
     Connection(const Connection&) = delete;
@@ -465,6 +469,7 @@ class Connection
   private:
     SocketHandle socket_;
     SSL* ssl_;
+    bool owns_socket_ = true;
 };
 
 SocketHandle ConnectSocket(const std::string& host, int port)
@@ -980,15 +985,6 @@ class Server::Impl
         for (const auto socket : listeners_)
         {
             ShutdownSocket(socket);
-            CloseSocket(socket);
-        }
-        listeners_.clear();
-        {
-            std::lock_guard lock(active_mutex_);
-            for (const auto socket : active_sockets_)
-            {
-                ShutdownSocket(socket);
-            }
         }
         for (auto& thread : accept_threads_)
         {
@@ -998,14 +994,31 @@ class Server::Impl
             }
         }
         accept_threads_.clear();
-        for (auto& thread : worker_threads_)
+        for (const auto socket : listeners_)
+        {
+            CloseSocket(socket);
+        }
+        listeners_.clear();
+        std::vector<std::thread> to_join;
+        {
+            std::lock_guard lock(active_mutex_);
+            for (const auto socket : active_sockets_)
+            {
+                ShutdownSocket(socket);
+            }
+            for (auto& worker : worker_threads_)
+            {
+                to_join.push_back(std::move(worker.thread));
+            }
+            worker_threads_.clear();
+        }
+        for (auto& thread : to_join)
         {
             if (thread.joinable())
             {
                 thread.join();
             }
         }
-        worker_threads_.clear();
         tls_context_.reset();
     }
 
@@ -1027,6 +1040,33 @@ class Server::Impl
         accept_threads_.emplace_back([this, listener, tls] { AcceptLoop(listener, tls); });
     }
 
+    void ReapCompletedWorkers()
+    {
+        std::vector<std::thread> finished;
+        {
+            std::lock_guard lock(active_mutex_);
+            for (auto it = worker_threads_.begin(); it != worker_threads_.end();)
+            {
+                if (it->done && it->done->load())
+                {
+                    finished.push_back(std::move(it->thread));
+                    it = worker_threads_.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        }
+        for (auto& thread : finished)
+        {
+            if (thread.joinable())
+            {
+                thread.join();
+            }
+        }
+    }
+
     void AcceptLoop(SocketHandle listener, bool tls)
     {
         while (running_)
@@ -1042,46 +1082,67 @@ class Server::Impl
                 }
                 continue;
             }
+            ReapCompletedWorkers();
+            try
             {
+                auto done = std::make_shared<std::atomic<bool>>(false);
                 std::lock_guard lock(active_mutex_);
                 active_sockets_.insert(socket);
-                worker_threads_.emplace_back([this, socket, tls] {
-                    bool connection_owned = false;
-                    try
-                    {
-                        SSL* ssl = nullptr;
-                        if (tls)
+                try
+                {
+                    worker_threads_.push_back({done, std::thread([this, socket, tls, done] {
+                        struct SocketCleanup
                         {
-                            ssl = SSL_new(tls_context_.get());
-                            if (!ssl)
+                            Impl* self;
+                            SocketHandle sock;
+                            std::shared_ptr<std::atomic<bool>> finished;
+                            ~SocketCleanup()
                             {
-                                throw std::runtime_error("无法创建服务端 TLS 会话");
+                                {
+                                    std::lock_guard lock(self->active_mutex_);
+                                    self->active_sockets_.erase(sock);
+                                }
+                                CloseSocket(sock);
+                                finished->store(true);
                             }
-                            SSL_set_fd(ssl, static_cast<int>(socket));
-                            if (SSL_accept(ssl) != 1)
-                            {
-                                SSL_free(ssl);
-                                ssl = nullptr;
-                                throw std::runtime_error("客户端 mTLS 校验失败");
-                            }
-                        }
-                        Connection connection(socket, ssl);
-                        connection_owned = true;
-                        HandleConnection(connection);
-                    }
-                    catch (const std::exception& error)
-                    {
-                        std::cerr << "transfer server: " << error.what() << '\n';
-                        // Connection owns successfully negotiated sockets. Handshake failures are closed below.
-                        std::lock_guard lock(active_mutex_);
-                        if (!connection_owned && active_sockets_.contains(socket))
+                        } cleanup{this, socket, done};
+                        try
                         {
-                            CloseSocket(socket);
+                            SSL* ssl = nullptr;
+                            if (tls)
+                            {
+                                ssl = SSL_new(tls_context_.get());
+                                if (!ssl)
+                                {
+                                    throw std::runtime_error("无法创建服务端 TLS 会话");
+                                }
+                                SSL_set_fd(ssl, static_cast<int>(socket));
+                                if (SSL_accept(ssl) != 1)
+                                {
+                                    SSL_free(ssl);
+                                    ssl = nullptr;
+                                    throw std::runtime_error("客户端 mTLS 校验失败");
+                                }
+                            }
+                            Connection connection(socket, ssl, false);
+                            HandleConnection(connection);
                         }
-                    }
-                    std::lock_guard lock(active_mutex_);
+                        catch (const std::exception& error)
+                        {
+                            std::cerr << "transfer server: " << error.what() << '\n';
+                        }
+                    })});
+                }
+                catch (...)
+                {
                     active_sockets_.erase(socket);
-                });
+                    throw;
+                }
+            }
+            catch (const std::exception& error)
+            {
+                CloseSocket(socket);
+                std::cerr << "transfer server worker spawn failed: " << error.what() << '\n';
             }
         }
     }
@@ -1157,11 +1218,13 @@ class Server::Impl
         }
         std::vector<Signature> signatures;
         signatures.reserve(signature_json.size());
-        for (const auto& item : signature_json)
+        for (std::size_t index = 0; index < signature_json.size(); ++index)
         {
+            const auto& item = signature_json[index];
+            const auto expected_length =
+                (index + 1 == expected_chunks) ? static_cast<std::size_t>(file_size - index * chunk_size) : chunk_size;
             signatures.push_back({item.value("weak", 0U), item.value("strong", ""), item.value("length", 0U)});
-            if (signatures.back().strong.size() != 64 || signatures.back().length == 0 ||
-                signatures.back().length > chunk_size)
+            if (signatures.back().strong.size() != 64 || signatures.back().length != expected_length)
             {
                 throw std::runtime_error("文件块签名无效");
             }
@@ -1490,12 +1553,18 @@ class Server::Impl
                              {"matchedBytes", matched_bytes}});
     }
 
+    struct WorkerEntry
+    {
+        std::shared_ptr<std::atomic<bool>> done;
+        std::thread thread;
+    };
+
     ServerConfig config_;
     std::atomic<bool> running_{false};
     std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> tls_context_{nullptr, SSL_CTX_free};
     std::vector<SocketHandle> listeners_;
     std::vector<std::thread> accept_threads_;
-    std::vector<std::thread> worker_threads_;
+    std::vector<WorkerEntry> worker_threads_;
     std::mutex active_mutex_;
     std::set<SocketHandle> active_sockets_;
     std::mutex destination_locks_mutex_;
@@ -1540,6 +1609,10 @@ std::vector<FileProgress> Client::Send(const ProgressCallback& callback)
     {
         throw std::runtime_error("Winsock 初始化失败");
     }
+    struct WsaGuard
+    {
+        ~WsaGuard() { WSACleanup(); }
+    } wsa_guard;
 #endif
 #ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
@@ -1840,9 +1913,6 @@ std::vector<FileProgress> Client::Send(const ProgressCallback& callback)
     catch (...)
     {
     }
-#ifdef _WIN32
-    WSACleanup();
-#endif
     return results;
 }
 } // namespace spacestation::transfer

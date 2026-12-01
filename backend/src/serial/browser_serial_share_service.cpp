@@ -94,6 +94,7 @@ void BrowserSerialShareService::Publish(const std::string& share_id,
     if (name.empty() || name.size() > 120) throw std::runtime_error("共享名称不能为空且不能超过 120 个字符。");
     std::string replaced_plugin_session;
     std::string plugin_session_id;
+    std::vector<drogon::WebSocketConnectionPtr> orphaned_subscribers;
     {
         std::lock_guard lock(mutex_);
         const auto found = shares_.find(share_id);
@@ -103,6 +104,14 @@ void BrowserSerialShareService::Publish(const std::string& share_id,
             if (current_owner && current_owner->connected() && current_owner != owner)
                 throw std::runtime_error("该浏览器串口共享标识已经被占用。");
             replaced_plugin_session = found->second.plugin_session_id;
+            for (const auto& [sub_id, weak_conn] : found->second.subscribers)
+            {
+                subscriptions_.erase(sub_id);
+                if (const auto conn = weak_conn.lock(); conn && conn->connected())
+                {
+                    orphaned_subscribers.push_back(conn);
+                }
+            }
         }
         Share share;
         share.id = share_id;
@@ -118,6 +127,14 @@ void BrowserSerialShareService::Publish(const std::string& share_id,
             share.plugin_session_id = plugin_session_id;
         }
         shares_[share_id] = std::move(share);
+    }
+    if (!orphaned_subscribers.empty())
+    {
+        const auto notice = nlohmann::json({{"type", "unavailable"}, {"message", "共享串口已重新发布，请重新订阅。"}}).dump();
+        for (const auto& subscriber : orphaned_subscribers)
+        {
+            subscriber->send(notice);
+        }
     }
     if (plugin_service_)
     {

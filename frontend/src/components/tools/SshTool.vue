@@ -505,7 +505,7 @@
       </template>
     </n-modal>
 
-    <n-modal v-model:show="showFingerprint" preset="card" title="确认主机身份" class="ssh-dialog" :style="dialogStyle">
+    <n-modal :show="showFingerprint" preset="card" title="确认主机身份" class="ssh-dialog" :style="dialogStyle" @update:show="(show) => { if (!show && fingerprintRequest) answerFingerprint(false); }">
       <n-alert type="warning" :show-icon="true">
         这是第一次连接该主机。请核对服务器上的主机密钥指纹后再信任。
       </n-alert>
@@ -1196,6 +1196,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleGlobalShortcut, true);
   window.removeEventListener("pointerdown", closeTabContextMenu);
   tabs.value.forEach(disposeTab);
+  tabs.value = [];
 });
 
 function emptyHost(): SshHost {
@@ -1342,6 +1343,9 @@ async function saveHost() {
     }
     await enqueueHostSave(next);
     hosts.value = next;
+    tabs.value.forEach((tab) => {
+      if (tab.host.id === value.id) tab.host = value;
+    });
     showHostEditor.value = false;
   } catch (error) {
     message.error(error instanceof Error ? error.message : "远程主机保存失败");
@@ -1352,10 +1356,14 @@ async function saveHost() {
 
 async function deleteHost() {
   if (!window.confirm(`确定删除远程主机“${hostDraft.name}”吗？保存的凭据也会一并删除。`)) return;
-  const next = hosts.value.filter((host) => host.id !== editingId.value);
-  await enqueueHostSave(next);
-  hosts.value = next;
-  showHostEditor.value = false;
+  try {
+    const next = hosts.value.filter((host) => host.id !== editingId.value);
+    await enqueueHostSave(next);
+    hosts.value = next;
+    showHostEditor.value = false;
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "远程主机删除失败");
+  }
 }
 
 async function forgetCredential() {
@@ -1925,9 +1933,12 @@ function scheduleAutomaticReconnect(tab: TerminalTab) {
     tab.persistCredential,
     tab.id,
   );
+  stopSocketHeartbeat(tab);
+  if (tab.reconnectTimer !== undefined) window.clearTimeout(tab.reconnectTimer);
   updateTab(tab, "connecting", "正在建立连接…");
-  window.setTimeout(() => {
-    if (!tabs.value.some((item) => item.id === tab.id) || tab.socket !== previousSocket) return;
+  tab.reconnectTimer = window.setTimeout(() => {
+    tab.reconnectTimer = undefined;
+    if (tab.intentionalClose || !tabs.value.some((item) => item.id === tab.id) || tab.socket !== previousSocket) return;
     const socket = createTerminalSocket(tab.host);
     tab.intentionalClose = false;
     tab.socket = socket;
@@ -2711,7 +2722,7 @@ function downloadText(filename: string, content: string, type: string) {
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function openPortForwards() {
@@ -2740,19 +2751,27 @@ async function startForward() {
 }
 
 async function stopForward(id: string) {
-  await stopSshPortForward(id);
-  await refreshForwards();
+  try {
+    await stopSshPortForward(id);
+    await refreshForwards();
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "端口转发停止失败");
+  }
 }
 
 function closeTab(id: string) {
   const index = tabs.value.findIndex((tab) => tab.id === id);
   if (index < 0) return;
+  const wasActive = activeTabId.value === id;
   const [tab] = tabs.value.splice(index, 1);
   openedSftpTabIds.value = openedSftpTabIds.value.filter((tabId) => tabId !== id);
   disposeTab(tab);
-  if (activeTabId.value === id) {
-    activeTabId.value = tabs.value[Math.min(index, tabs.value.length - 1)]?.id ?? "";
-    if (activePane.value === "sftp" && activeTabId.value && !openedSftpTabIds.value.includes(activeTabId.value)) {
+  if (wasActive) {
+    const nextTab = tabs.value[Math.min(index, tabs.value.length - 1)];
+    activeTabId.value = nextTab?.id ?? "";
+    if (nextTab && isTelnet(nextTab.host)) {
+      activePane.value = "terminal";
+    } else if (activePane.value === "sftp" && activeTabId.value && !openedSftpTabIds.value.includes(activeTabId.value)) {
       openedSftpTabIds.value.push(activeTabId.value);
     }
   }

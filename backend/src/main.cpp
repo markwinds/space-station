@@ -119,11 +119,11 @@ int main(int argc, char* argv[])
         {
             config.http_port = *options.http_port;
         }
-        if (config.http_port == config.port)
-        {
-            std::cerr << "错误: HTTP 端口不能与 HTTPS 端口相同: " << config.http_port << '\n';
-            return 2;
-        }
+    }
+    if (config.http_enabled && config.http_port == config.port)
+    {
+        std::cerr << "错误: HTTP 端口不能与 HTTPS 端口相同: " << config.http_port << '\n';
+        return 2;
     }
     const auto log_path = std::filesystem::path(config.data_path) / "logs" / "space-station.log";
     spacestation::Logger::Instance().Init(spacestation::ParseLogLevel(config.log_level), log_path);

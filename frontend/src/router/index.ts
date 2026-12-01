@@ -8,17 +8,41 @@ import ToolView from "@/views/ToolView.vue";
 import { findTool, isLocalAccess, tools } from "@/tools";
 import { recordRecentTool } from "@/toolPreferences";
 
-const TimeManagerTool = defineAsyncComponent(() => import("@/components/tools/TimeManagerTool.vue"));
-const HabitTool = defineAsyncComponent(() => import("@/components/tools/HabitTool.vue"));
-const TransferTool = defineAsyncComponent(() => import("@/components/tools/TransferTool.vue"));
-const NetworkScanTool = defineAsyncComponent(() => import("@/components/tools/NetworkScanTool.vue"));
-const SshTool = defineAsyncComponent(() => import("@/components/tools/SshTool.vue"));
-const SerialTool = defineAsyncComponent(() => import("@/components/tools/SerialTool.vue"));
-const AuthenticatorTool = defineAsyncComponent(() => import("@/components/tools/AuthenticatorTool.vue"));
-const TerminalPluginTool = defineAsyncComponent(() => import("@/components/tools/TerminalPluginTool.vue"));
-const TextCompareTool = defineAsyncComponent(() => import("@/components/tools/TextCompareTool.vue"));
-const ScreenshotTool = defineAsyncComponent(() => import("@/components/tools/ScreenshotTool.vue"));
-const FileManagerTool = defineAsyncComponent(() => import("@/components/tools/FileManagerTool.vue"));
+function reloadOnChunkError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(message)) {
+    return;
+  }
+
+  const reloadKey = "space-station:chunk-reload";
+  if (sessionStorage.getItem(reloadKey) === "1") {
+    return;
+  }
+  sessionStorage.setItem(reloadKey, "1");
+  window.location.reload();
+}
+
+function lazyTool(loader: () => Promise<any>) {
+  return defineAsyncComponent({
+    loader,
+    onError(error, _retry, fail) {
+      reloadOnChunkError(error);
+      fail();
+    },
+  });
+}
+
+const TimeManagerTool = lazyTool(() => import("@/components/tools/TimeManagerTool.vue"));
+const HabitTool = lazyTool(() => import("@/components/tools/HabitTool.vue"));
+const TransferTool = lazyTool(() => import("@/components/tools/TransferTool.vue"));
+const NetworkScanTool = lazyTool(() => import("@/components/tools/NetworkScanTool.vue"));
+const SshTool = lazyTool(() => import("@/components/tools/SshTool.vue"));
+const SerialTool = lazyTool(() => import("@/components/tools/SerialTool.vue"));
+const AuthenticatorTool = lazyTool(() => import("@/components/tools/AuthenticatorTool.vue"));
+const TerminalPluginTool = lazyTool(() => import("@/components/tools/TerminalPluginTool.vue"));
+const TextCompareTool = lazyTool(() => import("@/components/tools/TextCompareTool.vue"));
+const ScreenshotTool = lazyTool(() => import("@/components/tools/ScreenshotTool.vue"));
+const FileManagerTool = lazyTool(() => import("@/components/tools/FileManagerTool.vue"));
 
 const router = createRouter({
   history: createWebHistory("/web/"),
@@ -180,22 +204,19 @@ router.beforeEach((to) => {
 });
 
 router.onError((error) => {
-  const message = error instanceof Error ? error.message : String(error);
-  if (!/Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(message)) {
-    return;
-  }
-
-  const reloadKey = "space-station:chunk-reload";
-  if (sessionStorage.getItem(reloadKey) === "1") {
-    return;
-  }
-  sessionStorage.setItem(reloadKey, "1");
-  window.location.reload();
+  reloadOnChunkError(error);
 });
+
+if (typeof window !== "undefined") {
+  window.addEventListener("vite:preloadError", (event) => {
+    event.preventDefault();
+    reloadOnChunkError(new Error("Failed to fetch dynamically imported module"));
+  });
+}
 
 router.afterEach((to) => {
   sessionStorage.removeItem("space-station:chunk-reload");
-  const tool = tools.find((item) => item.path === to.path && item.id !== "runtime");
+  const tool = tools.find((item) => item.id !== "runtime" && to.matched.some((record) => record.path === item.path));
   if (tool && !tool.disabled) recordRecentTool(tool.id);
 });
 

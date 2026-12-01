@@ -17,6 +17,7 @@ export async function writeClipboard(text: string): Promise<boolean> {
 }
 
 function fallbackWriteClipboard(text: string): boolean {
+  const previousActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.setAttribute("readonly", "");
@@ -39,5 +40,8 @@ function fallbackWriteClipboard(text: string): boolean {
     return false;
   } finally {
     textarea.remove();
+    if (previousActive?.isConnected) {
+      previousActive.focus({ preventScroll: true });
+    }
   }
 }

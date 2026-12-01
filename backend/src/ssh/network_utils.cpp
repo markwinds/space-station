@@ -3,11 +3,15 @@
 #include <ares.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#ifndef _WIN32
+#include <poll.h>
+#endif
 
 namespace spacestation::ssh::network
 {
@@ -119,6 +123,7 @@ std::vector<ResolvedAddress> Resolve(const std::string& host,
         }
         else
         {
+#ifdef _WIN32
             fd_set reads;
             fd_set writes;
             FD_ZERO(&reads);
@@ -130,14 +135,41 @@ std::vector<ResolvedAddress> Resolve(const std::string& host,
                 if ((events & ARES_FD_EVENT_WRITE) != 0) FD_SET(socket_value, &writes);
                 maximum = std::max(maximum, static_cast<int>(socket_value));
             }
-            select(maximum + 1, &reads, &writes, nullptr, const_cast<timeval*>(selected_wait));
+            const auto selected = select(maximum + 1, &reads, &writes, nullptr, const_cast<timeval*>(selected_wait));
+            if (selected > 0)
+            {
+                for (const auto& [socket_value, events] : state.sockets)
+                {
+                    unsigned int occurred = ARES_FD_EVENT_NONE;
+                    if ((events & ARES_FD_EVENT_READ) != 0 && FD_ISSET(socket_value, &reads)) occurred |= ARES_FD_EVENT_READ;
+                    if ((events & ARES_FD_EVENT_WRITE) != 0 && FD_ISSET(socket_value, &writes)) occurred |= ARES_FD_EVENT_WRITE;
+                    if (occurred != ARES_FD_EVENT_NONE) ready.push_back({socket_value, occurred});
+                }
+            }
+#else
+            std::vector<pollfd> poll_fds;
+            poll_fds.reserve(state.sockets.size());
             for (const auto& [socket_value, events] : state.sockets)
             {
-                unsigned int occurred = ARES_FD_EVENT_NONE;
-                if ((events & ARES_FD_EVENT_READ) != 0 && FD_ISSET(socket_value, &reads)) occurred |= ARES_FD_EVENT_READ;
-                if ((events & ARES_FD_EVENT_WRITE) != 0 && FD_ISSET(socket_value, &writes)) occurred |= ARES_FD_EVENT_WRITE;
-                if (occurred != ARES_FD_EVENT_NONE) ready.push_back({socket_value, occurred});
+                short mask = 0;
+                if ((events & ARES_FD_EVENT_READ) != 0) mask |= POLLIN;
+                if ((events & ARES_FD_EVENT_WRITE) != 0) mask |= POLLOUT;
+                poll_fds.push_back({socket_value, mask, 0});
             }
+            const auto timeout_ms = static_cast<int>(
+                std::clamp<long long>(selected_wait->tv_sec * 1000LL + (selected_wait->tv_usec + 999LL) / 1000LL, 0LL, 1000LL));
+            const auto polled = poll(poll_fds.data(), static_cast<nfds_t>(poll_fds.size()), timeout_ms);
+            if (polled > 0)
+            {
+                for (const auto& entry : poll_fds)
+                {
+                    unsigned int occurred = ARES_FD_EVENT_NONE;
+                    if ((entry.revents & (POLLIN | POLLERR | POLLHUP)) != 0) occurred |= ARES_FD_EVENT_READ;
+                    if ((entry.revents & (POLLOUT | POLLERR | POLLHUP)) != 0) occurred |= ARES_FD_EVENT_WRITE;
+                    if (occurred != ARES_FD_EVENT_NONE) ready.push_back({entry.fd, occurred});
+                }
+            }
+#endif
         }
         ares_process_fds(channel.get(), ready.data(), ready.size(), ARES_PROCESS_FLAG_NONE);
     }

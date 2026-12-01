@@ -486,8 +486,11 @@ void AppendGeneralNamesToJson(GENERAL_NAMES* names, nlohmann::json& san)
         if (name->type == GEN_DNS || name->type == GEN_EMAIL || name->type == GEN_URI)
         {
             const ASN1_IA5STRING* data = name->d.ia5;
-            const std::string value(reinterpret_cast<const char*>(ASN1_STRING_get0_data(data)),
-                                    static_cast<std::size_t>(ASN1_STRING_length(data)));
+            const auto* raw = ASN1_STRING_get0_data(data);
+            const auto len = ASN1_STRING_length(data);
+            const std::string value = (raw && len > 0)
+                                          ? std::string(reinterpret_cast<const char*>(raw), static_cast<std::size_t>(len))
+                                          : std::string{};
             if (name->type == GEN_DNS)
             {
                 san["dns"].push_back(value);
@@ -956,20 +959,20 @@ void AddNameEntry(X509_NAME* name, const char* field, const std::string& value)
     }
 }
 
-X509_NAME* BuildSubjectName(const nlohmann::json& subject)
+OpenSslPtr<X509_NAME, X509_NAME_free> BuildSubjectName(const nlohmann::json& subject)
 {
-    X509_NAME* name = X509_NAME_new();
+    OpenSslPtr<X509_NAME, X509_NAME_free> name(X509_NAME_new(), X509_NAME_free);
     if (!name)
     {
         throw std::runtime_error("证书主题创建失败。");
     }
-    AddNameEntry(name, "C", StringValue(subject, "country"));
-    AddNameEntry(name, "ST", StringValue(subject, "state"));
-    AddNameEntry(name, "L", StringValue(subject, "locality"));
-    AddNameEntry(name, "O", StringValue(subject, "organization"));
-    AddNameEntry(name, "OU", StringValue(subject, "organizationalUnit"));
-    AddNameEntry(name, "CN", StringValue(subject, "commonName", "space-station.local"));
-    AddNameEntry(name, "emailAddress", StringValue(subject, "email"));
+    AddNameEntry(name.get(), "C", StringValue(subject, "country"));
+    AddNameEntry(name.get(), "ST", StringValue(subject, "state"));
+    AddNameEntry(name.get(), "L", StringValue(subject, "locality"));
+    AddNameEntry(name.get(), "O", StringValue(subject, "organization"));
+    AddNameEntry(name.get(), "OU", StringValue(subject, "organizationalUnit"));
+    AddNameEntry(name.get(), "CN", StringValue(subject, "commonName", "space-station.local"));
+    AddNameEntry(name.get(), "emailAddress", StringValue(subject, "email"));
     return name;
 }
 
@@ -1091,13 +1094,24 @@ void SetSerialNumber(X509* certificate, const nlohmann::json& request)
 
     if (!serial_text.empty())
     {
+        const bool all_digits = std::all_of(serial_text.begin(), serial_text.end(), [](unsigned char ch) {
+            return std::isdigit(ch) != 0;
+        });
+        if (!all_digits)
+        {
+            throw std::runtime_error("序列号必须是正十进制整数。");
+        }
         BnPtr number(nullptr, BN_free);
         BIGNUM* raw_number = nullptr;
         if (BN_dec2bn(&raw_number, serial_text.c_str()) == 0)
         {
-            throw std::runtime_error("序列号必须是十进制整数。");
+            throw std::runtime_error("序列号必须是正十进制整数。");
         }
         number.reset(raw_number);
+        if (BN_is_zero(number.get()) || BN_is_negative(number.get()))
+        {
+            throw std::runtime_error("序列号必须是正十进制整数。");
+        }
         if (BN_to_ASN1_INTEGER(number.get(), serial.get()) == nullptr)
         {
             throw std::runtime_error("序列号写入失败。");
@@ -1128,7 +1142,7 @@ void SetValidity(X509* certificate, int days, bool is_ca)
 {
     const auto safe_days = std::clamp(days, 1, is_ca ? 36500 : 825);
     if (X509_gmtime_adj(X509_getm_notBefore(certificate), 0) == nullptr ||
-        X509_gmtime_adj(X509_getm_notAfter(certificate), static_cast<long>(safe_days) * 24L * 60L * 60L) == nullptr)
+        X509_time_adj_ex(X509_getm_notAfter(certificate), safe_days, 0, nullptr) == nullptr)
     {
         throw std::runtime_error("证书有效期设置失败。");
     }
@@ -1149,7 +1163,7 @@ X509ReqPtr BuildCsr(EVP_PKEY* key, const nlohmann::json& source)
     }
 
     const auto subject_json = SubjectFromRequest(source);
-    OpenSslPtr<X509_NAME, X509_NAME_free> subject(BuildSubjectName(subject_json), X509_NAME_free);
+    auto subject = BuildSubjectName(subject_json);
     if (X509_REQ_set_subject_name(request.get(), subject.get()) != 1 || X509_REQ_set_pubkey(request.get(), key) != 1)
     {
         throw std::runtime_error("CSR 主题或公钥写入失败。");
@@ -1226,7 +1240,7 @@ nlohmann::json GenerateCertificateBundle(const nlohmann::json& request)
         auto csr = BuildCsr(key.get(), request);
         const bool is_ca = BoolValue(request, "isCa", false);
 
-        OpenSslPtr<X509_NAME, X509_NAME_free> subject(BuildSubjectName(subject_json), X509_NAME_free);
+        auto subject = BuildSubjectName(subject_json);
         auto certificate = BuildCertificate(key.get(), subject.get(), nullptr, key.get(), nullptr, request, is_ca);
 
         return {

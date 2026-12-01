@@ -17,6 +17,32 @@ namespace spacestation::authenticator
 {
 namespace
 {
+struct SecretCleaner
+{
+    std::vector<unsigned char>& buffer;
+    ~SecretCleaner()
+    {
+        if (!buffer.empty())
+        {
+            OPENSSL_cleanse(buffer.data(), buffer.size());
+        }
+    }
+};
+
+std::string JsonString(const nlohmann::json& object, const char* key, const std::string& fallback = "")
+{
+    const auto found = object.find(key);
+    if (found == object.end() || !found->is_string()) return fallback;
+    return found->get<std::string>();
+}
+
+int JsonInt(const nlohmann::json& object, const char* key, int fallback)
+{
+    const auto found = object.find(key);
+    if (found == object.end() || !found->is_number_integer()) return fallback;
+    return found->get<int>();
+}
+
 std::vector<unsigned char> DecodeBase32(const std::string& input)
 {
     std::vector<unsigned char> output;
@@ -59,25 +85,27 @@ std::string NormalizeSecret(const std::string& input)
         if (raw == ' ' || raw == '-' || raw == '=') continue;
         normalized.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(raw))));
     }
-    DecodeBase32(normalized);
+    auto decoded = DecodeBase32(normalized);
+    SecretCleaner cleaner{decoded};
     return normalized;
 }
 
 nlohmann::json PublicEntry(const nlohmann::json& entry, std::int64_t now)
 {
-    const auto period = std::clamp(entry.value("period", 30), 15, 120);
-    const auto digits = entry.value("digits", 6) == 8 ? 8 : 6;
-    const auto algorithm = entry.value("algorithm", "SHA1");
+    const auto period = std::clamp(JsonInt(entry, "period", 30), 15, 120);
+    const auto digits = JsonInt(entry, "digits", 6) == 8 ? 8 : 6;
+    const auto algorithm = JsonString(entry, "algorithm", "SHA1");
+    const auto safe_now = std::max<std::int64_t>(0, now);
     return {
-        {"id", entry.value("id", "")},
-        {"name", entry.value("name", "")},
-        {"issuer", entry.value("issuer", "")},
-        {"account", entry.value("account", "")},
+        {"id", JsonString(entry, "id")},
+        {"name", JsonString(entry, "name")},
+        {"issuer", JsonString(entry, "issuer")},
+        {"account", JsonString(entry, "account")},
         {"algorithm", algorithm},
         {"digits", digits},
         {"period", period},
-        {"code", GenerateTotp(entry.value("secret", ""), now, period, digits, algorithm)},
-        {"remaining", period - static_cast<int>(now % period)},
+        {"code", GenerateTotp(JsonString(entry, "secret"), safe_now, period, digits, algorithm)},
+        {"remaining", period - static_cast<int>(safe_now % period)},
     };
 }
 } // namespace
@@ -88,8 +116,13 @@ std::string GenerateTotp(const std::string& base32_secret,
                          int digits,
                          const std::string& algorithm)
 {
-    if (period < 1 || (digits != 6 && digits != 8)) throw std::invalid_argument("TOTP 参数无效。");
+    if (period < 1 || (digits != 6 && digits != 8) || unix_seconds < 0)
+    {
+        throw std::invalid_argument("TOTP 参数无效。");
+    }
+    const auto* md = DigestForAlgorithm(algorithm);
     auto secret = DecodeBase32(base32_secret);
+    SecretCleaner cleaner{secret};
     const auto counter = static_cast<std::uint64_t>(unix_seconds / period);
     std::array<unsigned char, 8> message{};
     for (std::size_t index = 0; index < message.size(); ++index)
@@ -98,15 +131,22 @@ std::string GenerateTotp(const std::string& base32_secret,
     }
     std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
     unsigned int digest_size = 0;
-    if (!HMAC(DigestForAlgorithm(algorithm), secret.data(), static_cast<int>(secret.size()),
+    if (!HMAC(md, secret.data(), static_cast<int>(secret.size()),
               message.data(), message.size(), digest.data(), &digest_size))
     {
-        OPENSSL_cleanse(secret.data(), secret.size());
         throw std::runtime_error("TOTP 计算失败。");
     }
-    OPENSSL_cleanse(secret.data(), secret.size());
+    if (digest_size < 4)
+    {
+        OPENSSL_cleanse(digest.data(), digest.size());
+        throw std::runtime_error("TOTP 摘要长度无效。");
+    }
     const auto offset = digest[digest_size - 1] & 0x0fU;
-    if (offset + 3 >= digest_size) throw std::runtime_error("TOTP 摘要长度无效。");
+    if (offset + 3 >= digest_size)
+    {
+        OPENSSL_cleanse(digest.data(), digest.size());
+        throw std::runtime_error("TOTP 摘要长度无效。");
+    }
     const auto binary = (static_cast<std::uint32_t>(digest[offset]) & 0x7fU) << 24U |
                         static_cast<std::uint32_t>(digest[offset + 1]) << 16U |
                         static_cast<std::uint32_t>(digest[offset + 2]) << 8U |
@@ -133,8 +173,8 @@ nlohmann::json AuthenticatorService::ListCodes()
         if (entry.is_object()) public_entries.push_back(PublicEntry(entry, now));
     }
     std::sort(public_entries.begin(), public_entries.end(), [](const auto& left, const auto& right) {
-        const auto left_label = left.value("issuer", "") + left.value("name", "");
-        const auto right_label = right.value("issuer", "") + right.value("name", "");
+        const auto left_label = JsonString(left, "issuer") + JsonString(left, "name");
+        const auto right_label = JsonString(right, "issuer") + JsonString(right, "name");
         return left_label < right_label;
     });
     return {{"entries", public_entries}, {"serverTime", now}};
@@ -142,50 +182,47 @@ nlohmann::json AuthenticatorService::ListCodes()
 
 nlohmann::json AuthenticatorService::SaveEntry(const nlohmann::json& input)
 {
-    const auto id = input.value("id", "");
-    const auto name = input.value("name", "");
+    if (!input.is_object()) throw std::invalid_argument("请求体必须是 JSON 对象。");
+    const auto id = JsonString(input, "id");
+    const auto name = JsonString(input, "name");
     if (id.empty() || name.empty()) throw std::invalid_argument("名称不能为空。");
-    const auto digits = input.value("digits", 6);
-    const auto period = input.value("period", 30);
-    auto algorithm = input.value("algorithm", "SHA1");
+    const auto digits = JsonInt(input, "digits", 6);
+    const auto period = JsonInt(input, "period", 30);
+    auto algorithm = JsonString(input, "algorithm", "SHA1");
     std::transform(algorithm.begin(), algorithm.end(), algorithm.begin(), [](unsigned char value) {
         return static_cast<char>(std::toupper(value));
     });
     if (digits != 6 && digits != 8) throw std::invalid_argument("验证码位数只能是 6 或 8。");
     if (period < 15 || period > 120) throw std::invalid_argument("刷新周期必须在 15 到 120 秒之间。");
     DigestForAlgorithm(algorithm);
-    auto secret_input = input.value("secret", "");
+    auto secret_input = JsonString(input, "secret");
     if (secret_input.empty())
     {
         for (const auto& existing : store_.LoadAuthenticatorEntries())
         {
-            if (existing.value("id", "") == id)
+            if (existing.is_object() && JsonString(existing, "id") == id)
             {
-                secret_input = existing.value("secret", "");
+                secret_input = JsonString(existing, "secret");
                 break;
             }
         }
     }
     if (secret_input.empty()) throw std::invalid_argument("密钥不能为空。");
     const auto secret = NormalizeSecret(secret_input);
-    store_.SaveAuthenticatorEntry({
+    const nlohmann::json record = {
         {"id", id},
         {"name", name},
-        {"issuer", input.value("issuer", "")},
-        {"account", input.value("account", "")},
+        {"issuer", JsonString(input, "issuer")},
+        {"account", JsonString(input, "account")},
         {"secret", secret},
         {"algorithm", algorithm},
         {"digits", digits},
         {"period", period},
-    });
+    };
+    store_.SaveAuthenticatorEntry(record);
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    auto saved = input;
-    saved["secret"] = secret;
-    saved["algorithm"] = algorithm;
-    saved["digits"] = digits;
-    saved["period"] = period;
-    return PublicEntry(saved, now);
+    return PublicEntry(record, now);
 }
 
 void AuthenticatorService::DeleteEntry(const std::string& id)

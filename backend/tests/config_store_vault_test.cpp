@@ -168,6 +168,25 @@ int main()
                 },
             }));
         }, "nested jump hosts were accepted");
+        ExpectThrows([&] {
+            store.SavePartial({{"httpEnabled", true}, {"port", 8443}, {"httpPort", 8443}});
+        }, "conflicting HTTP and HTTPS ports were accepted");
+
+        // Regression: UTF-8 multi-byte truncation in TCP serial targets must produce valid UTF-8 JSON
+        std::string long_chinese_note;
+        for (int i = 0; i < 120; ++i) long_chinese_note += "中文";
+        const auto saved_tcp = store.SaveTcpSerialTargets(nlohmann::json::array({{
+            {"id", "tcp-1"},
+            {"name", long_chinese_note},
+            {"host", "192.168.1.10"},
+            {"port", 8080},
+            {"note", long_chinese_note},
+        }}));
+        Expect(saved_tcp.size() == 1, "TCP serial target was not saved");
+        Expect(!saved_tcp.dump().empty(), "TCP serial target UTF-8 serialization failed");
+        const auto reloaded_tcp = store.LoadTcpSerialTargets();
+        Expect(reloaded_tcp.size() == 1 && !reloaded_tcp.dump().empty(), "TCP serial target UTF-8 reload failed");
+
         std::filesystem::remove_all(root);
         return 0;
     }
