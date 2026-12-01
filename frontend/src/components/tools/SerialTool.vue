@@ -3,7 +3,7 @@
     <aside class="serial-sidebar">
       <div class="serial-brand">
         <router-link to="/" aria-label="返回首页">SS</router-link>
-        <div><strong>串口终端</strong><small>本机 / 共享 / 服务器</small></div>
+        <div><strong>串口终端</strong><small>本机 / 共享 / 服务器 / TCP</small></div>
         <n-button class="serial-sidebar-collapse" quaternary circle size="small" aria-label="收起串口侧栏" title="收起串口侧栏" @click="collapseSidebar">
           <template #icon><n-icon><ChevronBackOutline /></n-icon></template>
         </n-button>
@@ -13,6 +13,7 @@
         <button type="button" :class="{ active: source === 'browser' }" @click="source = 'browser'">浏览器串口</button>
         <button type="button" :class="{ active: source === 'shared' }" @click="source = 'shared'">他人共享</button>
         <button type="button" :class="{ active: source === 'server' }" @click="source = 'server'">服务器串口</button>
+        <button type="button" :class="{ active: source === 'tcp' }" @click="source = 'tcp'">TCP 透传</button>
       </div>
 
       <n-alert v-if="source === 'browser' && !browserSupported" type="warning" :show-icon="false">
@@ -51,7 +52,7 @@
         </p>
         <p class="serial-hint">数据通过 Space Station 后端中继；只读共享不能从此客户端发送数据。</p>
       </template>
-      <template v-else>
+      <template v-else-if="source === 'server'">
         <div class="serial-field-heading">
           <span>后端主机设备</span>
           <n-button class="serial-refresh-button" size="tiny" secondary circle :loading="loadingServerPorts" aria-label="刷新后端主机设备" title="刷新后端主机设备" @click="refreshServerPorts">
@@ -61,17 +62,79 @@
         <n-select v-model:value="serverPortId" filterable :options="serverPortOptions" placeholder="选择服务器串口" />
         <p class="serial-hint">设备位于运行 Space Station 后端的主机，不一定是当前浏览器所在设备。</p>
       </template>
+      <template v-else>
+        <div class="serial-field-heading">
+          <span>TCP 透传模块</span>
+          <div class="serial-heading-actions">
+            <n-button class="serial-refresh-button" size="tiny" secondary circle aria-label="新增 TCP 模块" title="新增 TCP 模块" @click="startCreateTcpTarget">
+              <template #icon><n-icon><AddOutline /></n-icon></template>
+            </n-button>
+            <n-button class="serial-refresh-button" size="tiny" secondary circle :loading="loadingTcpTargets" aria-label="刷新 TCP 模块列表" title="刷新 TCP 模块列表" @click="refreshTcpTargets">
+              <template #icon><n-icon><RefreshOutline /></n-icon></template>
+            </n-button>
+          </div>
+        </div>
+        <div v-if="tcpEditorOpen" class="serial-tcp-editor">
+          <div class="serial-tcp-editor-title">{{ editingTcpTargetId ? "编辑 TCP 模块" : "新增 TCP 模块" }}</div>
+          <n-input v-model:value="tcpDraft.name" size="small" maxlength="120" placeholder="名称（选填），例如：客厅 ESP 模块" />
+          <n-input v-model:value="tcpDraft.host" size="small" maxlength="255" placeholder="主机 / IP，例如 192.168.1.100" @keyup.enter="saveTcpTarget(true)" />
+          <n-input-number v-model:value="tcpDraft.port" size="small" :min="1" :max="65535" :show-button="false" placeholder="端口，例如 8899" @keyup.enter="saveTcpTarget(true)" />
+          <n-input v-model:value="tcpDraft.note" size="small" maxlength="256" placeholder="备注（选填）" />
+          <div class="serial-tcp-editor-actions">
+            <n-button size="tiny" type="primary" :loading="savingTcpTargets" @click="saveTcpTarget(true)">保存并连接</n-button>
+            <n-button class="serial-tcp-btn-save" size="tiny" secondary :loading="savingTcpTargets" @click="saveTcpTarget(false)">保存</n-button>
+            <n-button class="serial-tcp-btn-cancel" size="tiny" quaternary @click="cancelTcpEditor">取消</n-button>
+          </div>
+        </div>
+        <div v-if="tcpTargets.length" class="serial-tcp-list">
+          <div
+            v-for="target in tcpTargets"
+            :key="target.id"
+            class="serial-tcp-item"
+            :class="{ active: target.id === selectedTcpTargetId }"
+          >
+            <button
+              type="button"
+              class="serial-tcp-item-main"
+              @click="selectedTcpTargetId = target.id"
+              @dblclick="openTcpTarget(target)"
+            >
+              <strong>{{ target.name }}</strong>
+              <span>{{ target.host }}:{{ target.port }}</span>
+              <small v-if="target.note">{{ target.note }}</small>
+            </button>
+            <div class="serial-tcp-item-actions">
+              <n-button quaternary size="tiny" title="编辑" aria-label="编辑" @click.stop="startEditTcpTarget(target)">
+                <template #icon><n-icon><CreateOutline /></n-icon></template>
+              </n-button>
+              <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="deleteTcpTarget(target)">
+                <template #trigger>
+                  <n-button quaternary size="tiny" type="error" title="删除" aria-label="删除" @click.stop>
+                    <template #icon><n-icon><TrashOutline /></n-icon></template>
+                  </n-button>
+                </template>
+                确定删除“{{ target.name }}”吗？
+              </n-popconfirm>
+            </div>
+          </div>
+        </div>
+        <div v-else-if="!tcpEditorOpen" class="serial-tcp-empty">
+          <p>还没有保存的 TCP 透传模块，点击右上角新增。</p>
+          <n-button size="small" secondary @click="startCreateTcpTarget">新增 TCP 模块</n-button>
+        </div>
+        <p class="serial-hint">由后端向 Wi-Fi 透传模块的 TCP Server 发起原始字节流连接；双击列表项可直接连接，波特率等串口参数请在模块侧配置。</p>
+      </template>
 
-      <div v-if="source !== 'shared'" class="serial-divider" />
-      <div v-if="source !== 'shared'" class="serial-grid">
+      <div v-if="source !== 'shared' && source !== 'tcp'" class="serial-divider" />
+      <div v-if="source !== 'shared' && source !== 'tcp'" class="serial-grid">
         <label><span>波特率</span><n-select v-model:value="settings.baudRate" filterable tag :options="baudOptions" /></label>
         <label><span>数据位</span><n-select v-model:value="settings.dataBits" :options="dataBitsOptions" /></label>
         <label><span>停止位</span><n-select v-model:value="settings.stopBits" :options="stopBitsOptions" /></label>
         <label><span>校验位</span><n-select v-model:value="settings.parity" :options="parityOptions" /></label>
       </div>
-      <label v-if="source !== 'shared'" class="serial-flow"><span>流控制</span><n-select v-model:value="settings.flowControl" :options="flowOptions" /></label>
+      <label v-if="source !== 'shared' && source !== 'tcp'" class="serial-flow"><span>流控制</span><n-select v-model:value="settings.flowControl" :options="flowOptions" /></label>
       <n-button class="serial-open" type="primary" :disabled="!selectedPortAvailable" @click="openSelectedPort">
-        打开串口
+        {{ source === "tcp" ? "连接 TCP 串口" : "打开串口" }}
       </n-button>
 
       <section v-if="views.length" class="serial-mobile-sessions" aria-label="已打开串口">
@@ -426,10 +489,10 @@
 </template>
 
 <script setup lang="ts">
-import { ChevronBackOutline, GridOutline, MenuOutline, RefreshOutline } from "@vicons/ionicons5";
+import { AddOutline, ChevronBackOutline, CreateOutline, GridOutline, MenuOutline, RefreshOutline, TrashOutline } from "@vicons/ionicons5";
 import { NAlert, NButton, NCheckbox, NDropdown, NForm, NFormItem, NIcon, NInput, NInputNumber, NModal, NPopconfirm, NSelect, NTabPane, NTabs, NTooltip, useMessage } from "naive-ui";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { fetchBackendSerialPorts, fetchBrowserSerialShares, type BackendSerialPort, type BrowserSerialShare, type SharedCommandSnippet } from "@/api";
+import { fetchBackendSerialPorts, fetchBrowserSerialShares, fetchTcpSerialTargets, saveTcpSerialTargets, type BackendSerialPort, type BrowserSerialShare, type SharedCommandSnippet, type TcpSerialTarget } from "@/api";
 import { writeClipboard } from "@/utils/clipboard";
 import WebTerminal from "../terminal/WebTerminal.vue";
 import TerminalActionBar from "../terminal/TerminalActionBar.vue";
@@ -455,7 +518,7 @@ import {
   type SnippetAction,
 } from "@/utils/commandSnippets";
 
-type Location = "browser" | "shared" | "server";
+type Location = "browser" | "shared" | "server" | "tcp";
 type SessionStatus = "connecting" | "open" | "closed" | "error";
 type SendMode = "text" | "hex";
 
@@ -546,6 +609,8 @@ interface SerialSession {
   location: Location;
   portId: string;
   name: string;
+  tcpHost?: string;
+  tcpPort?: number;
   settings: SerialSettings;
   status: SessionStatus;
   error: string;
@@ -621,6 +686,18 @@ const loadingServerPorts = ref(false);
 const sharedPorts = ref<BrowserSerialShare[]>([]);
 const sharedPortId = ref<string | null>(null);
 const loadingSharedPorts = ref(false);
+const tcpTargets = ref<TcpSerialTarget[]>([]);
+const selectedTcpTargetId = ref<string | null>(null);
+const loadingTcpTargets = ref(false);
+const savingTcpTargets = ref(false);
+const tcpEditorOpen = ref(false);
+const editingTcpTargetId = ref("");
+const tcpDraft = reactive<{ name: string; host: string; port: number | null; note: string }>({
+  name: "",
+  host: "",
+  port: 8899,
+  note: "",
+});
 const sessions = reactive(new Map<string, SerialSession>());
 const views = reactive<SerialView[]>([]);
 const activeViewId = ref("");
@@ -779,9 +856,14 @@ const browserShareStatus = computed<{ kind: "online" | "pending" | "offline"; te
   }
   return { kind: "pending", text: "请先打开浏览器串口，共享才会发布" };
 });
+const selectedTcpTarget = computed(() => tcpTargets.value.find((item) => item.id === selectedTcpTargetId.value));
 const selectedPortAvailable = computed(() => source.value === "browser"
   ? Boolean(browserPortId.value)
-  : source.value === "shared" ? Boolean(sharedPortId.value) : Boolean(serverPortId.value));
+  : source.value === "shared"
+    ? Boolean(sharedPortId.value)
+    : source.value === "tcp"
+      ? Boolean(selectedTcpTarget.value)
+      : Boolean(serverPortId.value));
 const activeView = computed(() => views.find((view) => view.id === activeViewId.value));
 const activeSession = computed(() => activeView.value ? sessions.get(activeView.value.sessionKey) : undefined);
 const terminalSplitOptions = computed(() => terminalSplitMenuOptions(
@@ -791,7 +873,7 @@ const terminalSplitOptions = computed(() => terminalSplitMenuOptions(
 const activePluginContext = computed(() => {
   const session = activeSession.value;
   if (!session) return { transport: undefined, target: undefined, hint: "当前没有打开终端。" };
-  if (session.location === "server") return { transport: "serial", target: session.portId, hint: "" };
+  if (session.location === "server" || session.location === "tcp") return { transport: "serial", target: session.portId, hint: "" };
   if (session.location === "shared") return { transport: "browser-serial", target: session.pluginTarget || session.portId, hint: "" };
   if (session.shareId && session.bridgeConnected) {
     return { transport: "browser-serial", target: session.pluginTarget || session.shareId, hint: "" };
@@ -874,11 +956,164 @@ function refreshSharedPortsWhenVisible() {
   if (source.value === "shared" && document.visibilityState === "visible") void refreshSharedPorts();
 }
 
+function formatTcpEndpoint(host: string, port: number) {
+  const normalizedHost = host.trim();
+  const bracketed = normalizedHost.includes(":") && !normalizedHost.startsWith("[") ? `[${normalizedHost}]` : normalizedHost;
+  return `tcp://${bracketed}:${port}`;
+}
+
+async function refreshTcpTargets() {
+  loadingTcpTargets.value = true;
+  try {
+    const result = await fetchTcpSerialTargets();
+    tcpTargets.value = Array.isArray(result.targets) ? result.targets : [];
+    if (!tcpTargets.value.some((item) => item.id === selectedTcpTargetId.value)) {
+      selectedTcpTargetId.value = tcpTargets.value[0]?.id ?? null;
+    }
+  } catch (error) {
+    message.error(`读取 TCP 串口列表失败：${errorMessage(error)}`);
+  } finally {
+    loadingTcpTargets.value = false;
+  }
+}
+
+function startCreateTcpTarget() {
+  editingTcpTargetId.value = "";
+  tcpDraft.name = "";
+  tcpDraft.host = "";
+  tcpDraft.port = 8899;
+  tcpDraft.note = "";
+  tcpEditorOpen.value = true;
+}
+
+function startEditTcpTarget(target: TcpSerialTarget) {
+  editingTcpTargetId.value = target.id;
+  tcpDraft.name = target.name;
+  tcpDraft.host = target.host;
+  tcpDraft.port = target.port;
+  tcpDraft.note = target.note ?? "";
+  tcpEditorOpen.value = true;
+}
+
+function cancelTcpEditor() {
+  tcpEditorOpen.value = false;
+  editingTcpTargetId.value = "";
+}
+
+async function saveTcpTarget(connectAfterSave: boolean) {
+  const host = tcpDraft.host.trim();
+  const port = Math.trunc(Number(tcpDraft.port));
+  if (!host) {
+    message.warning("请填写 TCP 透传模块的主机或 IP 地址。");
+    return;
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    message.warning("端口必须是 1 到 65535 之间的整数。");
+    return;
+  }
+  const now = new Date().toISOString();
+  const existing = editingTcpTargetId.value ? tcpTargets.value.find((item) => item.id === editingTcpTargetId.value) : undefined;
+  const target: TcpSerialTarget = {
+    id: existing?.id ?? (window.crypto.randomUUID ? window.crypto.randomUUID() : `tcp-${Date.now()}-${Math.random().toString(16).slice(2)}`),
+    name: tcpDraft.name.trim() || `${host}:${port}`,
+    host,
+    port,
+    note: tcpDraft.note.trim(),
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+  };
+  const nextList = existing
+    ? tcpTargets.value.map((item) => (item.id === target.id ? target : item))
+    : [...tcpTargets.value, target];
+  savingTcpTargets.value = true;
+  try {
+    const result = await saveTcpSerialTargets(nextList);
+    tcpTargets.value = result.targets;
+    selectedTcpTargetId.value = target.id;
+    cancelTcpEditor();
+    message.success(existing ? "已更新 TCP 模块配置" : "已保存 TCP 模块配置");
+    if (connectAfterSave) {
+      const savedTarget = tcpTargets.value.find((item) => item.id === target.id) ?? target;
+      await openTcpTarget(savedTarget);
+    }
+  } catch (error) {
+    message.error(`保存 TCP 模块失败：${errorMessage(error)}`);
+  } finally {
+    savingTcpTargets.value = false;
+  }
+}
+
+async function deleteTcpTarget(target: TcpSerialTarget) {
+  savingTcpTargets.value = true;
+  try {
+    const nextList = tcpTargets.value.filter((item) => item.id !== target.id);
+    const result = await saveTcpSerialTargets(nextList);
+    tcpTargets.value = result.targets;
+    if (selectedTcpTargetId.value === target.id) {
+      selectedTcpTargetId.value = tcpTargets.value[0]?.id ?? null;
+    }
+    if (editingTcpTargetId.value === target.id) {
+      cancelTcpEditor();
+    }
+    message.success("已删除 TCP 模块配置");
+  } catch (error) {
+    message.error(`删除 TCP 模块失败：${errorMessage(error)}`);
+  } finally {
+    savingTcpTargets.value = false;
+  }
+}
+
+async function openTcpTarget(target: TcpSerialTarget) {
+  const endpoint = formatTcpEndpoint(target.host, target.port);
+  const key = `tcp:${endpoint}`;
+  const existing = sessions.get(key);
+  if (existing) {
+    const existingView = views.find((view) => view.sessionKey === existing.key);
+    if (existingView) activateView(existingView.id);
+    return;
+  }
+  const session = reactive<SerialSession>({
+    key,
+    location: "tcp",
+    portId: endpoint,
+    name: target.name || `${target.host}:${target.port}`,
+    tcpHost: target.host,
+    tcpPort: target.port,
+    settings: { ...settings },
+    status: "connecting",
+    error: "",
+    closing: false,
+    reconnecting: false,
+    history: markRaw(new BoundedByteRing(serialHistoryBytes)),
+    renderQueue: markRaw({
+      buffer: new BoundedByteRing(serialRenderQueueBytes),
+      frame: 0,
+      writing: false,
+      droppedBytes: 0,
+    }),
+    socketOpened: false,
+    viewers: 0,
+    writeEnabled: true,
+    bridgeConnected: false,
+    sharing: false,
+    relayBackpressured: false,
+    readOnlyHintShown: false,
+    writeChain: Promise.resolve(),
+  });
+  sessions.set(key, session);
+  await addView(session);
+  void startSession(session);
+}
+
 function settingsMatch(left: SerialSettings, right: SerialSettings) {
   return left.baudRate === right.baudRate && left.dataBits === right.dataBits && left.stopBits === right.stopBits && left.parity === right.parity && left.flowControl === right.flowControl;
 }
 
 async function openSelectedPort() {
+  if (source.value === "tcp") {
+    if (selectedTcpTarget.value) await openTcpTarget(selectedTcpTarget.value);
+    return;
+  }
   const portId = source.value === "browser" ? browserPortId.value : source.value === "shared" ? sharedPortId.value : serverPortId.value;
   if (!portId) return;
   const key = `${source.value}:${portId}`;
@@ -1144,13 +1379,17 @@ function openServerSession(session: SerialSession, attempt = 0) {
   session.retryTimer = undefined;
   socket.onopen = () => {
     session.socketOpened = true;
-    socket.send(JSON.stringify({ type: "open", port: session.portId, options: {
-      baudRate: session.settings.baudRate,
-      dataBits: session.settings.dataBits,
-      stopBits: session.settings.stopBits,
-      parity: session.settings.parity,
-      flowControl: session.settings.flowControl,
-    } }));
+    if (session.location === "tcp") {
+      socket.send(JSON.stringify({ type: "open-tcp", host: session.tcpHost, port: session.tcpPort }));
+    } else {
+      socket.send(JSON.stringify({ type: "open", port: session.portId, options: {
+        baudRate: session.settings.baudRate,
+        dataBits: session.settings.dataBits,
+        stopBits: session.settings.stopBits,
+        parity: session.settings.parity,
+        flowControl: session.settings.flowControl,
+      } }));
+    }
     window.clearInterval(session.keepaliveTimer);
     session.keepaliveTimer = window.setInterval(() => {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping", at: Date.now() }));
@@ -1161,14 +1400,15 @@ function openServerSession(session: SerialSession, attempt = 0) {
     if (event.data instanceof Blob) { void event.data.arrayBuffer().then((data) => receiveData(session, new Uint8Array(data))); return; }
     try {
       const payload = JSON.parse(String(event.data));
+      const transportLabel = session.location === "tcp" ? "TCP 串口" : "服务器串口";
       if (payload.type === "opened") {
         session.status = "open";
         session.viewers = Number(payload.viewers) || 1;
-        broadcastNotice(session, `\r\n\x1b[36m[已连接服务器串口 ${session.name} · ${payload.viewers ?? 1} 个订阅]\x1b[0m\r\n`);
+        broadcastNotice(session, `\r\n\x1b[36m[已连接${transportLabel} ${session.name} · ${payload.viewers ?? 1} 个订阅]\x1b[0m\r\n`);
       } else if (payload.type === "state" && payload.status) {
         session.status = payload.status === "open" ? "open" : "closed";
         session.viewers = Number(payload.viewers) || session.viewers;
-      } else if (payload.type === "error") failSession(session, payload.message || "服务器串口连接失败");
+      } else if (payload.type === "error") failSession(session, payload.message || `${transportLabel}连接失败`);
     } catch { /* Ignore non-protocol text. */ }
   };
   socket.onerror = () => {
@@ -1196,7 +1436,8 @@ function openServerSession(session: SerialSession, attempt = 0) {
     if (!session.closing && session.status !== "error") {
       session.status = "closed";
       const detail = event.reason ? `：${event.reason}` : event.code !== 1000 ? `（代码 ${event.code}）` : "";
-      broadcastNotice(session, `\r\n\x1b[33m[服务器串口连接已关闭${detail}，按任意键重连]\x1b[0m\r\n`);
+      const transportLabel = session.location === "tcp" ? "TCP 串口" : "服务器串口";
+      broadcastNotice(session, `\r\n\x1b[33m[${transportLabel}连接已关闭${detail}，按任意键重连]\x1b[0m\r\n`);
     }
   };
 }
@@ -1269,8 +1510,8 @@ function broadcastNotice(session: SerialSession, text: string) {
 async function writeSession(session: SerialSession, data: Uint8Array) {
   if (session.status !== "open") throw new Error("串口尚未连接。");
   session.writeChain = session.writeChain.then(async () => {
-    if (session.location === "server" || session.location === "shared") {
-      if (session.socket?.readyState !== WebSocket.OPEN) throw new Error("服务器串口连接已断开。");
+    if (session.location === "server" || session.location === "shared" || session.location === "tcp") {
+      if (session.socket?.readyState !== WebSocket.OPEN) throw new Error(session.location === "tcp" ? "TCP 串口连接已断开。" : "服务器串口连接已断开。");
       if (session.location === "shared" && !session.writeEnabled) throw new Error("该浏览器共享串口为只读，拥有者未允许远程写入。");
       session.socket.send(data);
       return;
@@ -1444,13 +1685,13 @@ async function closeView(viewId: string) {
 async function closeSession(session: SerialSession) {
   session.closing = true;
   session.status = "closed";
-  if (session.location === "server" || session.location === "shared") {
+  if (session.location === "server" || session.location === "shared" || session.location === "tcp") {
     window.clearInterval(session.keepaliveTimer);
     session.keepaliveTimer = undefined;
     window.clearTimeout(session.retryTimer);
     session.retryTimer = undefined;
     const socket = session.socket;
-    if (session.location === "server" && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "close" }));
+    if ((session.location === "server" || session.location === "tcp") && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "close" }));
     if (socket) {
       socket.onopen = null;
       socket.onmessage = null;
@@ -1514,13 +1755,13 @@ function statusText(session: SerialSession) {
   if (session.status === "connecting") return "连接中";
   if (session.status === "error") return "连接失败";
   if (session.status === "closed") return "已断开";
-  if (session.location === "server") return `已连接 · ${session.viewers || 1} 个客户端`;
+  if (session.location === "server" || session.location === "tcp") return `已连接 · ${session.viewers || 1} 个客户端`;
   if (session.location === "shared") return `已连接 · ${session.viewers || 1} 个订阅`;
   return session.sharing ? `已连接 · 已共享 · ${session.viewers} 个远程客户端` : "已连接";
 }
 
 function locationText(location: Location) {
-  return location === "browser" ? "本机浏览器" : location === "shared" ? "浏览器共享" : "服务器";
+  return location === "browser" ? "本机浏览器" : location === "shared" ? "浏览器共享" : location === "tcp" ? "TCP 透传" : "服务器";
 }
 
 function canWrite(view: SerialView) {
@@ -1964,6 +2205,7 @@ onMounted(() => {
   void refreshServerPorts();
   void refreshBrowserPorts();
   void refreshSharedPorts();
+  void refreshTcpTargets();
   void refreshClipboardPermission();
   window.addEventListener("keydown", handleGlobalShortcut, true);
   window.addEventListener("focus", refreshSharedPortsWhenVisible);
@@ -1999,11 +2241,37 @@ onBeforeUnmount(() => {
 .serial-sidebar-collapse { flex: 0 0 auto; background: transparent !important; color: #b9c6ce !important; font-size: 18px; }
 .serial-sidebar-collapse:hover, .serial-sidebar-collapse:active { background: #30434e !important; color: #f4f9fb !important; }
 .serial-sidebar-collapse:focus-visible { outline: 2px solid #9bc7c4; outline-offset: 1px; }
-.serial-source-switch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 3px; border-radius: 8px; background: #0e151a; }
+.serial-source-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 8px; background: #0e151a; }
 .serial-source-switch button { min-height: 34px; border: 0; border-radius: 6px; background: transparent; color: #9caab4; cursor: pointer; }
 .serial-source-switch button:hover, .serial-source-switch button:focus { background: #202d35; color: #f4f9fb; outline: none; }
 .serial-source-switch button:focus-visible { box-shadow: inset 0 0 0 2px #9bc7c4; }
 .serial-source-switch button.active { background: #283842; color: #e9f0f4; font-weight: 700; }
+.serial-heading-actions { display: flex; align-items: center; gap: 6px; }
+.serial-tcp-editor { padding: 10px; display: grid; gap: 8px; border: 1px solid #354a56; border-radius: 8px; background: #10181e; }
+.serial-tcp-editor-title { color: #dce6ec; font-size: 12px; font-weight: 700; }
+.serial-tcp-editor :deep(.n-input-number) { width: 100%; }
+.serial-tcp-editor-actions { display: flex; align-items: center; gap: 6px; }
+.serial-tcp-editor-actions :deep(.serial-tcp-btn-save),
+.serial-tcp-empty :deep(.n-button) { color: #eaf2f6 !important; background: #2a3a44 !important; border: 1px solid #526671 !important; }
+.serial-tcp-editor-actions :deep(.serial-tcp-btn-save:hover),
+.serial-tcp-empty :deep(.n-button:hover) { color: #102027 !important; background: #91bfbd !important; border-color: #91bfbd !important; }
+.serial-tcp-editor-actions :deep(.serial-tcp-btn-cancel) { color: #cbd7df !important; background: #1a252d !important; border: 1px solid #3c505c !important; }
+.serial-tcp-editor-actions :deep(.serial-tcp-btn-cancel:hover) { color: #ffffff !important; background: #293944 !important; border-color: #637c8a !important; }
+.serial-tcp-list { display: grid; gap: 6px; max-height: 240px; overflow-y: auto; padding-right: 2px; }
+.serial-tcp-item { display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 10px; border: 1px solid #2b3b45; border-radius: 8px; background: #11191f; transition: border-color .15s ease, background .15s ease; }
+.serial-tcp-item:hover { border-color: #46606e; background: #18232b; }
+.serial-tcp-item.active { border-color: #7fb5b2; background: #1c2c35; }
+.serial-tcp-item-main { min-width: 0; flex: 1; padding: 0; display: grid; gap: 2px; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.serial-tcp-item-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e8f0f4; font-size: 13px; }
+.serial-tcp-item-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9bc7c4; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
+.serial-tcp-item-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8fa0ad; font-size: 11px; }
+.serial-tcp-item-actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.serial-tcp-item-actions :deep(.n-button) { color: #c7d4dc; }
+.serial-tcp-item-actions :deep(.n-button:hover) { color: #ffffff; background: #2b3d48; }
+.serial-tcp-item-actions :deep(.n-button--error-type) { color: #f09595; }
+.serial-tcp-item-actions :deep(.n-button--error-type:hover) { color: #ffd4d4; background: rgba(226, 105, 105, .2); }
+.serial-tcp-empty { padding: 12px; display: grid; gap: 8px; justify-items: start; border: 1px dashed #324450; border-radius: 8px; background: #11191f; }
+.serial-tcp-empty p { margin: 0; color: #8fa0ad; font-size: 12px; line-height: 1.5; }
 .serial-share-settings { padding: 10px; display: grid; gap: 9px; border: 1px solid #30414b; border-radius: 8px; background: #11191f; }
 .serial-share-settings :deep(.n-checkbox__label) { color: #e2ebf0 !important; font-weight: 600; }
 .serial-share-settings :deep(.n-checkbox-box__border) { border-color: #718692 !important; }

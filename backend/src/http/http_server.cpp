@@ -476,6 +476,41 @@ void HttpServer::RegisterRoutes()
         {drogon::Get});
 
     drogon::app().registerHandler(
+        "/api/tools/serial/tcp-targets",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            auto response = JsonResponse({{"targets", config_store_.LoadTcpSerialTargets()}});
+            response->addHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+            callback(response);
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/serial/tcp-targets",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            const auto targets = body.value("targets", nlohmann::json::array());
+            if (!targets.is_array())
+            {
+                callback(JsonResponse({{"code", "invalid_targets"}, {"message", "TCP 串口配置必须是数组。"}},
+                                      drogon::k400BadRequest));
+                return;
+            }
+            try
+            {
+                const auto saved = config_store_.SaveTcpSerialTargets(targets);
+                callback(JsonResponse({{"ok", true}, {"targets", saved}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Put});
+
+    drogon::app().registerHandler(
         "/api/tools/terminal/plugins",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback)) return;

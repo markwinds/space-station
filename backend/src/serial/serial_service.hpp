@@ -38,6 +38,9 @@ class SerialService
     std::string Attach(const std::string& port,
                        const SerialOptions& options,
                        const drogon::WebSocketConnectionPtr& connection);
+    std::string AttachTcp(const std::string& host,
+                          int port,
+                          const drogon::WebSocketConnectionPtr& connection);
     void Detach(const std::string& subscription_id);
     void Write(const std::string& subscription_id, std::string data);
 

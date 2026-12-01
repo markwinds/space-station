@@ -119,7 +119,7 @@ export const tools: ToolDefinition[] = [
   {
     id: "serial",
     title: "串口终端",
-    description: "连接浏览器或服务器所在主机的串口",
+    description: "连接浏览器、服务器串口或局域网 TCP 透传模块",
     category: "Device",
     icon: HardwareChipOutline,
     path: "/tools/serial",
