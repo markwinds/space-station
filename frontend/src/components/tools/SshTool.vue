@@ -743,6 +743,7 @@ import {
   deleteSshCredential,
   fetchSshHosts,
   fetchSshPortForwards,
+  prewarmSftp,
   saveSshHosts,
   startSshPortForward,
   stopSshPortForward,
@@ -1837,6 +1838,9 @@ function handleSocketMessage(tab: TerminalTab, event: MessageEvent) {
       if (tab.persistCredential) {
         const host = hosts.value.find((item) => item.id === tab.host.id);
         if (host) host.hasCredential = true;
+      }
+      if (!isTelnet(tab.host) && (tab.host.hasCredential || tab.host.useAgent || tab.persistCredential)) {
+        void prewarmSftp(tab.host.id);
       }
       tab.terminal?.focus();
     } else if (payload.status === "closed") {

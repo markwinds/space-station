@@ -750,55 +750,145 @@ export function localFileDownloadUrl(path: string) {
   return `/api/tools/files/download?${new URLSearchParams({ path }).toString()}`;
 }
 
-export async function listSftp(hostId: string, path = "/"): Promise<SftpListResponse> {
+export async function prewarmSftp(hostId: string): Promise<void> {
+  try {
+    await api.post("/tools/ssh/sftp/prewarm", { hostId }, { timeout: 10000 });
+  } catch {
+    // 预热失败不影响后续按需建连。
+  }
+}
+
+export async function listSftp(hostId: string, path = "/", signal?: AbortSignal): Promise<SftpListResponse> {
   const { data } = await api.get<SftpListResponse>("/tools/ssh/sftp/list", {
     params: { hostId, path },
-    timeout: 30000,
+    timeout: 45000,
+    signal,
   });
   return data;
 }
 
 export async function createSftpFolder(hostId: string, path: string): Promise<void> {
-  await api.post("/tools/ssh/sftp/folder", { hostId, path }, { timeout: 30000 });
+  await api.post("/tools/ssh/sftp/folder", { hostId, path }, { timeout: 45000 });
 }
 
 export async function deleteSftpItem(hostId: string, path: string, directory: boolean): Promise<void> {
-  await api.delete("/tools/ssh/sftp/item", { data: { hostId, path, directory }, timeout: 30000 });
+  await api.delete("/tools/ssh/sftp/item", { data: { hostId, path, directory }, timeout: 45000 });
 }
 
 export async function renameSftpItem(hostId: string, from: string, to: string): Promise<void> {
-  await api.put("/tools/ssh/sftp/rename", { hostId, from, to }, { timeout: 30000 });
+  await api.put("/tools/ssh/sftp/rename", { hostId, from, to }, { timeout: 45000 });
+}
+
+export interface SftpUploadStatus {
+  found: boolean;
+  id?: string;
+  status?: "queued" | "connecting" | "uploading" | "retrying" | "finalizing" | "success" | "error" | "cancelled";
+  writtenBytes?: number;
+  acceptedBytes?: number;
+  totalBytes?: number;
+  speedBytesPerSec?: number;
+  retryCount?: number;
+  message?: string;
+}
+
+export async function fetchSftpUploadStatus(uploadId: string): Promise<SftpUploadStatus> {
+  const { data } = await api.get<SftpUploadStatus>("/tools/ssh/sftp/upload/status", {
+    params: { uploadId },
+    timeout: 15000,
+  });
+  return data;
+}
+
+export async function dismissSftpUpload(uploadId: string, cancel = false): Promise<void> {
+  await api.delete("/tools/ssh/sftp/upload/status", {
+    params: cancel ? { uploadId, cancel: "1" } : { uploadId },
+    timeout: 30000,
+  });
+}
+
+export interface UploadSftpOptions {
+  uploadId?: string;
+  signal?: AbortSignal;
+  onStatus?: (status: SftpUploadStatus) => void;
 }
 
 export async function uploadSftpFile(
   hostId: string,
   path: string,
   file: File,
-  onProgress?: (loaded: number) => void,
+  options: UploadSftpOptions = {},
 ): Promise<void> {
   const maximumFileSize = 2 * 1024 * 1024 * 1024;
-  const chunkSize = 8 * 1024 * 1024;
+  const chunkSize = 2 * 1024 * 1024;
   if (file.size > maximumFileSize) throw new Error(`“${file.name}”超过 2 GiB 上传限制`);
-  const uploadId = crypto.randomUUID();
-  let offset = 0;
-  do {
-    const end = Math.min(file.size, offset + chunkSize);
-    const chunk = file.slice(offset, end);
-    const formData = new FormData();
-    formData.append("uploadId", uploadId);
-    formData.append("hostId", hostId);
-    formData.append("path", path);
-    formData.append("offset", String(offset));
-    formData.append("totalSize", String(file.size));
-    formData.append("files", chunk, file.name);
-    const chunkStart = offset;
-    await api.post("/tools/ssh/sftp/upload", formData, {
-      timeout: 300000,
-      onUploadProgress: (event) => onProgress?.(Math.min(file.size, chunkStart + Math.min(chunk.size, event.loaded))),
+  const uploadId = options.uploadId ?? crypto.randomUUID();
+  let pollTimer: number | undefined;
+  let pollInFlight = false;
+  let stopped = false;
+
+  const pollStatus = async () => {
+    if (stopped || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const status = await fetchSftpUploadStatus(uploadId);
+      if (!stopped && status.found) options.onStatus?.(status);
+    } catch {
+      // 忽略单次进度轮询抖动，由分片请求决定最终成功或失败。
+    } finally {
+      pollInFlight = false;
+    }
+  };
+
+  const handleAbort = () => {
+    void dismissSftpUpload(uploadId, true).catch(() => undefined);
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      throw new Error("上传已取消");
+    }
+    options.signal.addEventListener("abort", handleAbort, { once: true });
+  }
+
+  pollTimer = window.setInterval(() => void pollStatus(), 350);
+  try {
+    let offset = 0;
+    do {
+      if (options.signal?.aborted) throw new Error("上传已取消");
+      const end = Math.min(file.size, offset + chunkSize);
+      const chunk = file.slice(offset, end);
+      const formData = new FormData();
+      formData.append("uploadId", uploadId);
+      formData.append("hostId", hostId);
+      formData.append("path", path);
+      formData.append("offset", String(offset));
+      formData.append("totalSize", String(file.size));
+      formData.append("files", chunk, file.name);
+      await api.post("/tools/ssh/sftp/upload", formData, {
+        timeout: 600000,
+        signal: options.signal,
+      });
+      offset = end;
+      if (offset === chunkSize) void pollStatus();
+    } while (offset < file.size);
+    options.onStatus?.({
+      found: true,
+      id: uploadId,
+      status: "success",
+      writtenBytes: file.size,
+      acceptedBytes: file.size,
+      totalBytes: file.size,
+      speedBytesPerSec: 0,
     });
-    offset = end;
-    onProgress?.(offset);
-  } while (offset < file.size);
+  } catch (error) {
+    if (options.signal?.aborted || (axios.isAxiosError(error) && error.code === "ERR_CANCELED")) {
+      throw new Error("上传已取消");
+    }
+    throw error;
+  } finally {
+    stopped = true;
+    if (pollTimer !== undefined) window.clearInterval(pollTimer);
+    options.signal?.removeEventListener("abort", handleAbort);
+  }
 }
 
 export interface SftpDownloadStatus {
@@ -807,6 +897,7 @@ export interface SftpDownloadStatus {
   status?: "queued" | "downloading" | "success" | "error";
   downloadedBytes?: number;
   totalBytes?: number;
+  speedBytesPerSec?: number;
   message?: string;
 }
 
@@ -821,10 +912,12 @@ export async function streamSftpDownload(
   downloadId: string,
   filename: string,
   onProgress?: (loaded: number) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const response = await fetch(sftpDownloadUrl(hostId, path, downloadId), {
     cache: "no-store",
     credentials: "same-origin",
+    signal,
   });
   if (!response.ok) {
     let detail = `下载请求失败（HTTP ${response.status}）`;
@@ -886,8 +979,10 @@ export async function streamSftpDownload(
     }
     blob = temporaryFile ? await temporaryFile.getFile() : new Blob(chunks, { type: "application/octet-stream" });
   } catch (error) {
+    await reader.cancel().catch(() => undefined);
     await writer?.abort().catch(() => undefined);
     if (directory) await directory.removeEntry(temporaryName).catch(() => undefined);
+    if (signal?.aborted) throw new Error("下载已取消");
     throw error;
   }
 
@@ -913,8 +1008,11 @@ export async function fetchSftpDownloadStatus(downloadId: string): Promise<SftpD
   return data;
 }
 
-export async function dismissSftpDownload(downloadId: string): Promise<void> {
-  await api.delete("/tools/ssh/sftp/download/status", { params: { downloadId }, timeout: 30000 });
+export async function dismissSftpDownload(downloadId: string, cancel = false): Promise<void> {
+  await api.delete("/tools/ssh/sftp/download/status", {
+    params: cancel ? { downloadId, cancel: "1" } : { downloadId },
+    timeout: 30000,
+  });
 }
 
 export async function fetchSshPortForwards(): Promise<{ forwards: SshPortForward[] }> {
