@@ -1231,6 +1231,7 @@ void ConfigStore::SaveSshHosts(const nlohmann::json& json)
         if (vault.size() != previous_size)
             SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
     }
+    ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool ConfigStore::SaveSshHostFingerprint(const std::string& id, const std::string& fingerprint)
@@ -1247,6 +1248,7 @@ bool ConfigStore::SaveSshHostFingerprint(const std::string& id, const std::strin
         {
             host["hostKeySha256"] = fingerprint;
             SaveBusinessJsonUnlocked("sshHosts", hosts);
+            ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
     }
@@ -1300,6 +1302,7 @@ void ConfigStore::SaveSshCredential(const std::string& host_id, const nlohmann::
         {"passphrase", JsonString(credential, "passphrase")},
     });
     SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
+    ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void ConfigStore::DeleteSshCredential(const std::string& host_id)
@@ -1311,6 +1314,12 @@ void ConfigStore::DeleteSshCredential(const std::string& host_id)
         return;
     }
     SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
+    ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::uint64_t ConfigStore::SshConfigRevision() const noexcept
+{
+    return ssh_config_revision_.load(std::memory_order_relaxed);
 }
 
 nlohmann::json ConfigStore::LoadAuthenticatorEntries()

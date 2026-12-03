@@ -7,14 +7,14 @@
           <button
             type="button"
             :class="{ current: index === currentBreadcrumbIndex, future: index > currentBreadcrumbIndex }"
-            :disabled="loading || index === currentBreadcrumbIndex"
+            :disabled="index === currentBreadcrumbIndex"
             @click="navigate(crumb.path)"
           >{{ crumb.label }}</button>
         </template>
       </nav>
       <n-button quaternary size="small" :loading="loading" @click="refresh">刷新</n-button>
       <n-button size="small" :disabled="!canAuthenticate || busy" @click="openCreateFolder">新建文件夹</n-button>
-      <n-button type="primary" size="small" :disabled="!canAuthenticate || busy || hasPendingUploads" @click="chooseFiles">上传</n-button>
+      <n-button type="primary" size="small" :disabled="!canAuthenticate || busy" @click="chooseFiles">上传</n-button>
       <input ref="fileInput" class="sftp-file-input" type="file" multiple @change="uploadSelectedFiles" />
     </div>
 
@@ -27,16 +27,39 @@
       <div class="sftp-transfer-header"><strong>上传任务</strong><span>{{ activeUploads.length }} 个</span></div>
       <div v-for="upload in activeUploads" :key="upload.path" class="sftp-upload-progress" :class="`is-${upload.status}`">
         <div class="sftp-download-summary">
-          <strong>{{ transferStatusLabel(upload.status, "上传") }}：{{ upload.name }}</strong>
-          <span class="sftp-download-size">{{ formatSize(upload.loaded) }} / {{ formatSize(upload.total) }}</span>
+          <strong>{{ uploadStatusLabel(upload) }}：{{ upload.name }}</strong>
+          <span class="sftp-download-size">
+            {{ formatSize(upload.loaded) }} / {{ formatSize(upload.total) }}
+            <template v-if="upload.speedBps > 0 && !isFinished(upload.status)"> · {{ formatSpeed(upload.speedBps) }}</template>
+          </span>
           <span class="sftp-upload-percent">{{ transferPercentage(upload) }}%</span>
-          <button v-if="isFinished(upload.status)" class="sftp-transfer-close" type="button" aria-label="移除上传记录" @click="dismissUpload(upload.path)">×</button>
+          <span class="sftp-transfer-controls">
+            <button
+              v-if="!isFinished(upload.status)"
+              class="sftp-transfer-action"
+              type="button"
+              @click="cancelUpload(upload)"
+            >取消</button>
+            <button
+              v-else-if="(upload.status === 'error' || upload.status === 'cancelled') && upload.file"
+              class="sftp-transfer-action"
+              type="button"
+              @click="retryUpload(upload)"
+            >重试</button>
+            <button
+              v-if="isFinished(upload.status)"
+              class="sftp-transfer-close"
+              type="button"
+              aria-label="移除上传记录"
+              @click="dismissUpload(upload)"
+            >×</button>
+          </span>
         </div>
         <div v-if="upload.error" class="sftp-transfer-error">{{ upload.error }}</div>
         <n-progress
           type="line"
           :percentage="transferPercentage(upload)"
-          :processing="false"
+          :processing="upload.status === 'connecting' || upload.status === 'retrying' || upload.status === 'finalizing'"
           :show-indicator="false"
           :height="10"
           :border-radius="5"
@@ -49,9 +72,26 @@
       <div v-for="download in activeDownloads" :key="download.path" class="sftp-download-progress" :class="`is-${download.status}`">
         <div class="sftp-download-summary">
           <strong>{{ transferStatusLabel(download.status, "下载") }}：{{ download.name }}</strong>
-          <span class="sftp-download-size">{{ formatSize(download.loaded) }} / {{ download.total > 0 ? formatSize(download.total) : '未知大小' }}</span>
+          <span class="sftp-download-size">
+            {{ formatSize(download.loaded) }} / {{ download.total > 0 ? formatSize(download.total) : '未知大小' }}
+            <template v-if="download.speedBps > 0 && !isFinished(download.status)"> · {{ formatSpeed(download.speedBps) }}</template>
+          </span>
           <span class="sftp-download-percent">{{ downloadPercentage(download) }}%</span>
-          <button v-if="isFinished(download.status)" class="sftp-transfer-close" type="button" aria-label="移除下载记录" @click="dismissDownload(download)">×</button>
+          <span class="sftp-transfer-controls">
+            <button
+              v-if="!isFinished(download.status)"
+              class="sftp-transfer-action"
+              type="button"
+              @click="cancelDownload(download)"
+            >取消</button>
+            <button
+              v-if="isFinished(download.status)"
+              class="sftp-transfer-close"
+              type="button"
+              aria-label="移除下载记录"
+              @click="dismissDownload(download)"
+            >×</button>
+          </span>
         </div>
         <div v-if="download.error" class="sftp-transfer-error">{{ download.error }}</div>
         <n-progress
@@ -87,7 +127,12 @@
         :class="{ 'sftp-row--directory': item.type === 'directory' }"
         @dblclick.stop="item.type === 'directory' && navigate(item.path)"
       >
-        <button class="sftp-name" type="button" @click="item.type === 'directory' && navigate(item.path)">
+        <button
+          class="sftp-name"
+          type="button"
+          @click.stop="item.type === 'directory' && navigate(item.path)"
+          @dblclick.stop
+        >
           <span class="sftp-kind">{{ item.type === 'directory' ? '▸' : item.type === 'symlink' ? '↗' : '·' }}</span>
           <span>{{ item.name }}</span>
         </button>
@@ -130,6 +175,7 @@ import {
   createSftpFolder,
   deleteSftpItem,
   dismissSftpDownload,
+  dismissSftpUpload,
   fetchSftpDownloadStatus,
   listSftp,
   renameSftpItem,
@@ -156,21 +202,70 @@ const showNameDialog = ref(false);
 const dialogMode = ref<"folder" | "rename">("folder");
 const nameDraft = ref("");
 const editingItem = ref<SftpItem | null>(null);
-type TransferStatus = "queued" | "uploading" | "downloading" | "success" | "error";
-type UploadState = { path: string; name: string; loaded: number; total: number; status: TransferStatus; error: string };
-type DownloadState = { id: string; path: string; name: string; loaded: number; total: number; status: TransferStatus; error: string; missingPolls: number };
+
+type TransferStatus =
+  | "queued"
+  | "connecting"
+  | "uploading"
+  | "retrying"
+  | "finalizing"
+  | "downloading"
+  | "success"
+  | "error"
+  | "cancelled";
+
+type UploadState = {
+  id: string;
+  path: string;
+  targetDirectory: string;
+  name: string;
+  file?: File;
+  loaded: number;
+  total: number;
+  speedBps: number;
+  retryCount: number;
+  status: TransferStatus;
+  error: string;
+};
+
+type DownloadState = {
+  id: string;
+  path: string;
+  name: string;
+  loaded: number;
+  total: number;
+  speedBps: number;
+  status: TransferStatus;
+  error: string;
+  missingPolls: number;
+};
+
 const maximumConcurrentUploads = 2;
 const maximumConcurrentDownloads = 2;
+const directoryCacheFreshTtlMs = 5000;
 const uploadStates = reactive(new Map<string, UploadState>());
 const downloadStates = reactive(new Map<string, DownloadState>());
+const uploadControllers = new Map<string, AbortController>();
+const downloadControllers = new Map<string, AbortController>();
 const activeUploads = computed(() => Array.from(uploadStates.values()));
 const activeDownloads = computed(() => Array.from(downloadStates.values()));
-const hasPendingUploads = computed(() => activeUploads.value.some((upload) => !isFinished(upload.status)));
 let downloadPollTimer: number | undefined;
 const breadcrumbTrail = ref<Array<{ label: string; path: string }>>([{ label: "/", path: "/" }]);
-const directoryCache = new Map<string, SftpListResponse>();
+const directoryCache = new Map<string, { data: SftpListResponse; fetchedAt: number }>();
 const maximumCachedDirectories = 64;
 let directoryRequestSequence = 0;
+let inFlightDirectoryPath: string | null = null;
+let directoryAbortController: AbortController | null = null;
+const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
 function downloadPercentage(state: DownloadState) {
   if (state.status === "success") return 100;
   if (state.total <= 0) return 0;
@@ -179,7 +274,7 @@ function downloadPercentage(state: DownloadState) {
 
 function transferPercentage(state: UploadState) {
   if (state.status === "success") return 100;
-  if (state.total <= 0) return 100;
+  if (state.total <= 0) return state.status === "queued" ? 0 : 100;
   return Math.min(100, Math.round((state.loaded / state.total) * 100));
 }
 
@@ -188,12 +283,28 @@ function downloadStateFor(path: string) {
 }
 
 function isFinished(status: TransferStatus) {
-  return status === "success" || status === "error";
+  return status === "success" || status === "error" || status === "cancelled";
+}
+
+function isActiveUpload(status: TransferStatus) {
+  return status === "connecting" || status === "uploading" || status === "retrying" || status === "finalizing";
+}
+
+function uploadStatusLabel(upload: UploadState) {
+  if (upload.status === "queued") return "排队中";
+  if (upload.status === "connecting") return "连接中";
+  if (upload.status === "retrying") return upload.retryCount > 0 ? `重连续传 (${upload.retryCount})` : "重连续传";
+  if (upload.status === "finalizing") return "校验中";
+  if (upload.status === "success") return "已完成";
+  if (upload.status === "cancelled") return "已取消";
+  if (upload.status === "error") return "失败";
+  return "正在上传";
 }
 
 function transferStatusLabel(status: TransferStatus, action: "上传" | "下载") {
   if (status === "queued") return "等待";
   if (status === "success") return "已完成";
+  if (status === "cancelled") return "已取消";
   if (status === "error") return "失败";
   return `正在${action}`;
 }
@@ -202,9 +313,11 @@ function downloadActionLabel(state?: DownloadState) {
   if (!state) return "下载";
   if (state.status === "queued") return "等待中";
   if (state.status === "success") return "已完成";
+  if (state.status === "cancelled") return "已取消";
   if (state.status === "error") return "失败";
   return `${downloadPercentage(state)}%`;
 }
+
 const breadcrumbs = computed(() => breadcrumbTrail.value);
 const currentBreadcrumbIndex = computed(() => {
   const index = breadcrumbTrail.value.findIndex((crumb) => crumb.path === currentPath.value);
@@ -237,12 +350,22 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   unmounted = true;
+  directoryAbortController?.abort();
+  directoryAbortController = null;
+  for (const controller of uploadControllers.values()) controller.abort();
+  uploadControllers.clear();
+  for (const controller of downloadControllers.values()) controller.abort();
+  downloadControllers.clear();
   if (downloadPollTimer) {
     window.clearInterval(downloadPollTimer);
     downloadPollTimer = undefined;
   }
 });
+
 watch(() => props.host.id, () => {
+  directoryAbortController?.abort();
+  directoryAbortController = null;
+  inFlightDirectoryPath = null;
   directoryRequestSequence += 1;
   directoryCache.clear();
   loading.value = false;
@@ -258,7 +381,7 @@ watch(() => props.host.hasCredential, (hasCredential) => {
 });
 
 async function refresh() {
-  await loadDirectory(currentPath.value, true);
+  await loadDirectory(currentPath.value, true, true);
 }
 
 function applyDirectory(result: SftpListResponse) {
@@ -269,7 +392,7 @@ function applyDirectory(result: SftpListResponse) {
 
 function cacheDirectory(result: SftpListResponse) {
   directoryCache.delete(result.path);
-  directoryCache.set(result.path, result);
+  directoryCache.set(result.path, { data: result, fetchedAt: Date.now() });
   while (directoryCache.size > maximumCachedDirectories) {
     const oldest = directoryCache.keys().next().value;
     if (typeof oldest !== "string") break;
@@ -277,32 +400,52 @@ function cacheDirectory(result: SftpListResponse) {
   }
 }
 
-async function loadDirectory(path: string, preserveItems: boolean) {
+async function loadDirectory(path: string, preserveItems: boolean, force = false) {
   if (!canAuthenticate.value) return;
+  if (!force && inFlightDirectoryPath === path && loading.value) return;
+  directoryAbortController?.abort();
+  const controller = new AbortController();
+  directoryAbortController = controller;
+  inFlightDirectoryPath = path;
+
   const requestSequence = ++directoryRequestSequence;
   if (!preserveItems) items.value = [];
   loading.value = true;
   errorMessage.value = "";
   try {
-    const result = await listSftp(props.host.id, path);
-    if (requestSequence !== directoryRequestSequence || currentPath.value !== path) return;
+    const result = await listSftp(props.host.id, path, controller.signal);
+    if (unmounted || requestSequence !== directoryRequestSequence || currentPath.value !== path) return;
     cacheDirectory(result);
     applyDirectory(result);
   } catch (error) {
-    if (requestSequence !== directoryRequestSequence || currentPath.value !== path) return;
+    if (axios.isAxiosError(error) && error.code === "ERR_CANCELED") return;
+    if (unmounted || requestSequence !== directoryRequestSequence || currentPath.value !== path) return;
     errorMessage.value = errorText(error, "远程目录读取失败");
   } finally {
-    if (requestSequence === directoryRequestSequence) loading.value = false;
+    if (requestSequence === directoryRequestSequence) {
+      loading.value = false;
+      inFlightDirectoryPath = null;
+      if (directoryAbortController === controller) directoryAbortController = null;
+    }
   }
 }
 
 async function navigate(path: string) {
+  if (path === currentPath.value && inFlightDirectoryPath === path && loading.value) return;
   rememberPath(path);
   const cached = directoryCache.get(path);
   if (cached) {
     directoryCache.delete(path);
     directoryCache.set(path, cached);
-    applyDirectory(cached);
+    applyDirectory(cached.data);
+    errorMessage.value = "";
+    if (Date.now() - cached.fetchedAt < directoryCacheFreshTtlMs) {
+      directoryAbortController?.abort();
+      directoryAbortController = null;
+      inFlightDirectoryPath = null;
+      loading.value = false;
+      return;
+    }
   }
   await loadDirectory(path, Boolean(cached));
 }
@@ -372,13 +515,12 @@ function chooseFiles() {
   fileInput.value?.click();
 }
 
-async function uploadSelectedFiles(event: Event) {
+function uploadSelectedFiles(event: Event) {
   const input = event.target as HTMLInputElement;
   if (!input.files?.length) return;
   const selectedFiles = Array.from(input.files);
   input.value = "";
   const targetDirectory = currentPath.value;
-  const accepted: Array<{ file: File; path: string }> = [];
   for (const file of selectedFiles) {
     if (file.size > 2 * 1024 * 1024 * 1024) {
       message.error(`“${file.name}”超过 2 GiB 上传限制`);
@@ -391,50 +533,106 @@ async function uploadSelectedFiles(event: Event) {
       continue;
     }
     if (existing) uploadStates.delete(destination);
-    uploadStates.set(destination, { path: destination, name: file.name, loaded: 0, total: file.size, status: "queued", error: "" });
-    accepted.push({ file, path: destination });
+    uploadStates.set(destination, {
+      id: crypto.randomUUID(),
+      path: destination,
+      targetDirectory,
+      name: file.name,
+      file,
+      loaded: 0,
+      total: file.size,
+      speedBps: 0,
+      retryCount: 0,
+      status: "queued",
+      error: "",
+    });
   }
-  let nextUpload = 0;
-  const workers = Array.from(
-    { length: Math.min(maximumConcurrentUploads, accepted.length) },
-    async () => {
-      while (nextUpload < accepted.length) {
-        const { file, path } = accepted[nextUpload++];
-        await uploadOneFile(file, path, targetDirectory);
-      }
-    },
-  );
-  await Promise.all(workers);
-  invalidateDirectoryCache();
-  if (currentPath.value === targetDirectory) await refresh();
+  pumpUploadQueue();
 }
 
-async function uploadOneFile(file: File, destination: string, targetDirectory: string) {
-  const transfer = uploadStates.get(destination);
-  if (transfer) transfer.status = "uploading";
+function pumpUploadQueue() {
+  let running = activeUploads.value.filter((upload) => isActiveUpload(upload.status)).length;
+  for (const upload of activeUploads.value) {
+    if (running >= maximumConcurrentUploads || upload.status !== "queued") continue;
+    upload.status = "connecting";
+    void runUpload(upload);
+    running += 1;
+  }
+}
+
+async function runUpload(transfer: UploadState) {
+  if (!transfer.file) return;
+  const controller = new AbortController();
+  uploadControllers.set(transfer.path, controller);
   try {
-    await uploadSftpFile(props.host.id, targetDirectory, file, (loaded) => {
-      const state = uploadStates.get(destination);
-      if (state) state.loaded = loaded;
+    await uploadSftpFile(props.host.id, transfer.targetDirectory, transfer.file, {
+      uploadId: transfer.id,
+      signal: controller.signal,
+      onStatus: (status) => {
+        if (isFinished(transfer.status)) return;
+        if (typeof status.writtenBytes === "number") transfer.loaded = Math.min(transfer.total, status.writtenBytes);
+        if (typeof status.speedBytesPerSec === "number") transfer.speedBps = status.speedBytesPerSec;
+        if (typeof status.retryCount === "number") transfer.retryCount = status.retryCount;
+        if (status.status && !isFinished(status.status)) transfer.status = status.status;
+      },
     });
-    if (transfer) {
-      transfer.loaded = file.size;
-      transfer.status = "success";
-    }
-    message.success(`已上传 ${file.name}`);
+    transfer.loaded = transfer.total;
+    transfer.speedBps = 0;
+    transfer.status = "success";
+    transfer.error = "";
+    transfer.file = undefined;
+    message.success(`已上传 ${transfer.name}`);
+    invalidateDirectoryCache();
+    if (!unmounted && currentPath.value === transfer.targetDirectory) void refresh();
   } catch (error) {
-    const detail = errorText(error, "上传失败");
-    if (transfer) {
+    transfer.speedBps = 0;
+    if (controller.signal.aborted) {
+      transfer.status = "cancelled";
+      transfer.error = "已取消上传";
+    } else {
+      const detail = errorText(error, "上传失败");
       transfer.status = "error";
       transfer.error = detail;
+      message.error(`${transfer.name}：${detail}`);
     }
-    message.error(`${file.name}：${detail}`);
+  } finally {
+    if (uploadControllers.get(transfer.path) === controller) uploadControllers.delete(transfer.path);
+    if (!unmounted) pumpUploadQueue();
   }
 }
 
-function dismissUpload(path: string) {
-  const state = uploadStates.get(path);
-  if (state && isFinished(state.status)) uploadStates.delete(path);
+function cancelUpload(transfer: UploadState) {
+  if (isFinished(transfer.status)) return;
+  if (transfer.status === "queued") {
+    transfer.status = "cancelled";
+    transfer.error = "已取消上传";
+    transfer.speedBps = 0;
+    return;
+  }
+  const controller = uploadControllers.get(transfer.path);
+  controller?.abort();
+  void dismissSftpUpload(transfer.id, true).catch(() => undefined);
+}
+
+function retryUpload(transfer: UploadState) {
+  if (!transfer.file || !isFinished(transfer.status)) return;
+  transfer.id = crypto.randomUUID();
+  transfer.loaded = 0;
+  transfer.speedBps = 0;
+  transfer.retryCount = 0;
+  transfer.error = "";
+  transfer.status = "queued";
+  pumpUploadQueue();
+}
+
+async function dismissUpload(transfer: UploadState) {
+  if (!isFinished(transfer.status)) return;
+  try {
+    await dismissSftpUpload(transfer.id, false);
+  } catch {
+    // 后端可能已清理状态；本地记录仍允许移除。
+  }
+  uploadStates.delete(transfer.path);
 }
 
 function downloadItem(item: SftpItem) {
@@ -445,6 +643,7 @@ function downloadItem(item: SftpItem) {
     name: item.name,
     loaded: 0,
     total: item.type === "file" ? item.size : 0,
+    speedBps: 0,
     status: "queued",
     error: "",
     missingPolls: 0,
@@ -465,13 +664,39 @@ function pumpDownloadQueue() {
 }
 
 async function runDownload(download: DownloadState) {
+  const controller = new AbortController();
+  downloadControllers.set(download.path, controller);
   try {
-    await streamSftpDownload(props.host.id, download.path, download.id, download.name, (loaded) => {
-      if (!isFinished(download.status)) download.loaded = loaded;
-    });
+    await streamSftpDownload(
+      props.host.id,
+      download.path,
+      download.id,
+      download.name,
+      (loaded) => {
+        if (!isFinished(download.status)) download.loaded = loaded;
+      },
+      controller.signal,
+    );
   } catch (error) {
-    finishDownload(download, "error", errorText(error, "下载失败"));
+    if (controller.signal.aborted) {
+      finishDownload(download, "cancelled", "已取消下载");
+    } else {
+      finishDownload(download, "error", errorText(error, "下载失败"));
+    }
+  } finally {
+    if (downloadControllers.get(download.path) === controller) downloadControllers.delete(download.path);
   }
+}
+
+function cancelDownload(download: DownloadState) {
+  if (isFinished(download.status)) return;
+  if (download.status === "queued") {
+    finishDownload(download, "cancelled", "已取消下载");
+    return;
+  }
+  downloadControllers.get(download.path)?.abort();
+  void dismissSftpDownload(download.id, true).catch(() => undefined);
+  finishDownload(download, "cancelled", "已取消下载");
 }
 
 function ensureDownloadPolling() {
@@ -488,7 +713,7 @@ async function pollDownloads() {
     await Promise.all(running.map(async (download) => {
       try {
         const result = await fetchSftpDownloadStatus(download.id);
-        if (unmounted) return;
+        if (unmounted || isFinished(download.status)) return;
         if (!result.found) {
           download.missingPolls += 1;
           if (download.missingPolls >= 20) finishDownload(download, "error", "浏览器未启动下载，请检查多文件下载权限");
@@ -497,10 +722,11 @@ async function pollDownloads() {
         download.missingPolls = 0;
         download.loaded = result.downloadedBytes ?? download.loaded;
         download.total = result.totalBytes || download.total;
+        download.speedBps = result.speedBytesPerSec ?? download.speedBps;
         if (result.status === "success") finishDownload(download, "success", "");
         else if (result.status === "error") finishDownload(download, "error", result.message || "下载失败");
       } catch {
-        if (unmounted) return;
+        if (unmounted || isFinished(download.status)) return;
         download.missingPolls += 1;
         if (download.missingPolls >= 20) finishDownload(download, "error", "无法读取下载进度，请检查连接状态");
       }
@@ -516,14 +742,15 @@ async function pollDownloads() {
   }
 }
 
-function finishDownload(download: DownloadState, status: "success" | "error", detail: string) {
+function finishDownload(download: DownloadState, status: "success" | "error" | "cancelled", detail: string) {
   if (isFinished(download.status)) return;
   download.status = status;
   download.error = detail;
+  download.speedBps = 0;
   if (status === "success") {
     download.loaded = download.total;
     message.success(`已下载 ${download.name}`);
-  } else {
+  } else if (status === "error") {
     message.error(`${download.name}：${detail}`);
   }
 }
@@ -531,7 +758,7 @@ function finishDownload(download: DownloadState, status: "success" | "error", de
 async function dismissDownload(download: DownloadState) {
   if (!isFinished(download.status)) return;
   try {
-    await dismissSftpDownload(download.id);
+    await dismissSftpDownload(download.id, false);
   } catch {
     // 后端可能已清理状态；本地历史仍允许用户主动移除。
   }
@@ -549,8 +776,12 @@ function formatSize(size: number) {
   return `${(size / 1024 ** 3).toFixed(1)} GiB`;
 }
 
+function formatSpeed(bytesPerSec: number) {
+  return `${formatSize(bytesPerSec)}/s`;
+}
+
 function formatTime(seconds: number) {
-  return seconds ? new Date(seconds * 1000).toLocaleString() : "—";
+  return seconds ? dateTimeFormatter.format(new Date(seconds * 1000)) : "—";
 }
 
 function errorText(error: unknown, fallback: string) {
@@ -590,14 +821,18 @@ function errorText(error: unknown, fallback: string) {
 .sftp-downloads { max-height: min(360px, 42vh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #202a31; scrollbar-width: thin; scrollbar-color: #527c7a #171e24; }
 .sftp-download-progress { padding: 11px 14px 12px; border-bottom: 1px solid #34434c; }
 .sftp-download-progress:last-child { border-bottom: 0; }
-.sftp-download-summary { margin-bottom: 9px; display: grid; grid-template-columns: minmax(0, 1fr) auto auto 24px; align-items: center; gap: 12px; font-size: 13px; }
+.sftp-download-summary { margin-bottom: 9px; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px; font-size: 13px; }
 .sftp-download-summary strong { min-width: 0; overflow: hidden; color: #f0f5f6; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .sftp-download-size { color: #d2dde2; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sftp-download-percent { min-width: 52px; padding: 3px 8px; border: 1px solid #91c5c1; border-radius: 999px; background: #9fd0cc; color: #101719; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; }
+.sftp-transfer-controls { display: inline-flex; align-items: center; gap: 6px; }
+.sftp-transfer-action { padding: 2px 8px; border: 1px solid #60717c; border-radius: 4px; background: #26323a; color: #d8e1e6; font-size: 12px; cursor: pointer; }
+.sftp-transfer-action:hover { border-color: #a9c6c3; background: #34454e; color: #fff; }
 .sftp-transfer-close { width: 24px; height: 24px; padding: 0; border: 1px solid #60717c; border-radius: 50%; background: #26323a; color: #d8e1e6; font: 18px/20px sans-serif; cursor: pointer; }
 .sftp-transfer-close:hover { border-color: #a9c6c3; background: #34454e; color: #fff; }
 .sftp-transfer-error { margin: -3px 0 8px; color: #f0a5aa; font-size: 12px; }
 .sftp-upload-progress.is-error, .sftp-download-progress.is-error { background: rgb(113 39 47 / 18%); }
+.sftp-upload-progress.is-cancelled, .sftp-download-progress.is-cancelled { background: rgb(110 92 48 / 16%); }
 .sftp-upload-progress.is-success, .sftp-download-progress.is-success { background: rgb(43 105 75 / 14%); }
 .sftp-download-progress :deep(.n-progress-graph-line-rail) { background: #0d1215; }
 .sftp-download-progress :deep(.n-progress-graph-line-fill) { background: #9fd0cc; box-shadow: 0 0 8px rgb(159 208 204 / 45%); }
@@ -629,10 +864,10 @@ function errorText(error: unknown, fallback: string) {
 @media (max-width: 720px) {
   .sftp-toolbar { padding: 7px; flex-wrap: wrap; }
   .sftp-breadcrumb { order: -1; flex-basis: 100%; }
-  .sftp-download-summary { grid-template-columns: minmax(0, 1fr) auto 24px; gap: 7px 10px; }
+  .sftp-download-summary { grid-template-columns: minmax(0, 1fr) auto auto; gap: 7px 10px; }
   .sftp-download-size { grid-column: 1 / -1; grid-row: 2; }
   .sftp-download-percent { grid-column: 2; grid-row: 1; }
-  .sftp-transfer-close { grid-column: 3; grid-row: 1; }
+  .sftp-transfer-controls { grid-column: 3; grid-row: 1; }
   .sftp-alert { margin: 8px; }
   :global(.sftp-dialog) { width: 100vw; max-width: 100vw; margin: 0; border-radius: 0; }
 }

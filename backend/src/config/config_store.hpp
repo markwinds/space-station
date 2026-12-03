@@ -2,6 +2,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -46,6 +48,7 @@ class ConfigStore
     std::optional<nlohmann::json> LoadSshCredential(const std::string& host_id);
     void SaveSshCredential(const std::string& host_id, const nlohmann::json& credential);
     void DeleteSshCredential(const std::string& host_id);
+    std::uint64_t SshConfigRevision() const noexcept;
     nlohmann::json LoadAuthenticatorEntries();
     void SaveAuthenticatorEntry(const nlohmann::json& entry);
     void DeleteAuthenticatorEntry(const std::string& id);
@@ -70,5 +73,6 @@ class ConfigStore
 
     std::filesystem::path config_path_;
     mutable std::mutex mutex_;
+    std::atomic<std::uint64_t> ssh_config_revision_{1};
 };
 } // namespace spacestation

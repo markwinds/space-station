@@ -1096,17 +1096,39 @@ void HttpServer::RegisterRoutes()
         {drogon::Delete});
 
     drogon::app().registerHandler(
+        "/api/tools/ssh/sftp/prewarm",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            const auto host_id = body.value("hostId", "");
+            if (!host_id.empty())
+            {
+                sftp_service_.Prewarm(host_id);
+            }
+            callback(JsonResponse({{"ok", true}}));
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
         "/api/tools/ssh/sftp/list",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback)) return;
-            try
-            {
-                callback(JsonResponse(sftp_service_.List(req->getParameter("hostId"), req->getParameter("path"))));
-            }
-            catch (const std::exception& error)
-            {
-                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
-            }
+            const auto host_id = req->getParameter("hostId");
+            const auto path = req->getParameter("path");
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, host_id, path, response_callback] {
+                try
+                {
+                    (*response_callback)(JsonResponse(sftp_service_.List(host_id, path)));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
         },
         {drogon::Get});
 
@@ -1116,15 +1138,22 @@ void HttpServer::RegisterRoutes()
             if (!RequireSecureRequest(req, callback)) return;
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback)) return;
-            try
-            {
-                sftp_service_.CreateDirectory(body.value("hostId", ""), body.value("path", ""));
-                callback(JsonResponse({{"ok", true}}));
-            }
-            catch (const std::exception& error)
-            {
-                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
-            }
+            const auto host_id = body.value("hostId", "");
+            const auto path = body.value("path", "");
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, host_id, path, response_callback] {
+                try
+                {
+                    sftp_service_.CreateDirectory(host_id, path);
+                    (*response_callback)(JsonResponse({{"ok", true}}));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
         },
         {drogon::Post});
 
@@ -1134,16 +1163,23 @@ void HttpServer::RegisterRoutes()
             if (!RequireSecureRequest(req, callback)) return;
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback)) return;
-            try
-            {
-                sftp_service_.Remove(body.value("hostId", ""), body.value("path", ""),
-                                     body.value("directory", false));
-                callback(JsonResponse({{"ok", true}}));
-            }
-            catch (const std::exception& error)
-            {
-                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
-            }
+            const auto host_id = body.value("hostId", "");
+            const auto path = body.value("path", "");
+            const auto directory = body.value("directory", false);
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, host_id, path, directory, response_callback] {
+                try
+                {
+                    sftp_service_.Remove(host_id, path, directory);
+                    (*response_callback)(JsonResponse({{"ok", true}}));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
         },
         {drogon::Delete});
 
@@ -1153,15 +1189,23 @@ void HttpServer::RegisterRoutes()
             if (!RequireSecureRequest(req, callback)) return;
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback)) return;
-            try
-            {
-                sftp_service_.Rename(body.value("hostId", ""), body.value("from", ""), body.value("to", ""));
-                callback(JsonResponse({{"ok", true}}));
-            }
-            catch (const std::exception& error)
-            {
-                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
-            }
+            const auto host_id = body.value("hostId", "");
+            const auto from = body.value("from", "");
+            const auto to = body.value("to", "");
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, host_id, from, to, response_callback] {
+                try
+                {
+                    sftp_service_.Rename(host_id, from, to);
+                    (*response_callback)(JsonResponse({{"ok", true}}));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
         },
         {drogon::Put});
 
@@ -1184,7 +1228,17 @@ void HttpServer::RegisterRoutes()
                 callback(JsonResponse({{"code", "missing_host_or_file"}}, drogon::k400BadRequest));
                 return;
             }
-            std::shared_ptr<std::function<void(const drogon::HttpResponsePtr&)>> response_callback;
+            struct GuardedCallback
+            {
+                std::atomic<bool> replied{false};
+                std::function<void(const drogon::HttpResponsePtr&)> fn;
+                void Send(const drogon::HttpResponsePtr& response)
+                {
+                    if (!replied.exchange(true)) fn(response);
+                }
+            };
+            auto guarded = std::make_shared<GuardedCallback>();
+            guarded->fn = std::move(callback);
             try
             {
                 const auto& file = files.front();
@@ -1202,7 +1256,6 @@ void HttpServer::RegisterRoutes()
                 {
                     throw std::invalid_argument("上传分块范围无效。");
                 }
-                response_callback = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
                 sftp_service_.StartUploadChunk(
                     upload_id,
                     host_id,
@@ -1210,25 +1263,56 @@ void HttpServer::RegisterRoutes()
                     offset,
                     total_size,
                     std::move(content),
-                    [response_callback, offset, total_size, uploaded_size](const std::string& error) {
+                    [guarded, offset, total_size, uploaded_size](const std::string& error) {
                         if (!error.empty())
                         {
-                            (*response_callback)(JsonResponse({{"ok", false}, {"message", error}}, drogon::k400BadRequest));
+                            guarded->Send(JsonResponse({{"ok", false}, {"message", error}}, drogon::k400BadRequest));
                             return;
                         }
-                        (*response_callback)(JsonResponse({{"ok", true},
-                                                          {"uploadedBytes", offset + uploaded_size},
-                                                          {"totalBytes", total_size}}));
+                        guarded->Send(JsonResponse({{"ok", true},
+                                                    {"acceptedBytes", offset + uploaded_size},
+                                                    {"uploadedBytes", offset + uploaded_size},
+                                                    {"totalBytes", total_size}}));
                     });
             }
             catch (const std::exception& error)
             {
-                auto response = JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest);
-                if (response_callback) (*response_callback)(response);
-                else callback(response);
+                guarded->Send(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
             }
         },
         {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/sftp/upload/status",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            callback(JsonResponse(sftp_service_.UploadState(req->getParameter("uploadId"))));
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/sftp/upload/status",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            const auto upload_id = req->getParameter("uploadId");
+            const auto cancel_param = req->getParameter("cancel");
+            const bool cancel = cancel_param == "1" || cancel_param == "true";
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, upload_id, cancel, response_callback] {
+                try
+                {
+                    sftp_service_.RemoveUpload(upload_id, cancel);
+                    (*response_callback)(JsonResponse({{"ok", true}}));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
+        },
+        {drogon::Delete});
 
     drogon::app().registerHandler(
         "/api/tools/ssh/sftp/download",
@@ -1292,15 +1376,23 @@ void HttpServer::RegisterRoutes()
         "/api/tools/ssh/sftp/download/status",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback)) return;
-            try
-            {
-                sftp_service_.RemoveDownload(req->getParameter("downloadId"));
-                callback(JsonResponse({{"ok", true}}));
-            }
-            catch (const std::exception& error)
-            {
-                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
-            }
+            const auto download_id = req->getParameter("downloadId");
+            const auto cancel_param = req->getParameter("cancel");
+            const bool cancel = cancel_param == "1" || cancel_param == "true";
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, download_id, cancel, response_callback] {
+                try
+                {
+                    sftp_service_.RemoveDownload(download_id, cancel);
+                    (*response_callback)(JsonResponse({{"ok", true}}));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
         },
         {drogon::Delete});
 
