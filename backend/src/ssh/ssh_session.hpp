@@ -1,13 +1,14 @@
 #pragma once
 
 #include "config/config_store.hpp"
+#include "ssh/network_utils.hpp"
 
 #include <drogon/WebSocketConnection.h>
 #include <nlohmann/json.hpp>
 
 #include <atomic>
-#include <condition_variable>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -67,7 +68,8 @@ class SshSession : public std::enable_shared_from_this<SshSession>
     void ConfirmHostKey(bool trusted);
     ResumeResult Attach(drogon::WebSocketConnectionPtr connection,
                         std::string connection_id,
-                        std::uint64_t last_sequence);
+                        std::uint64_t last_sequence,
+                        const nlohmann::json& resumed_event);
     bool Detach(const std::string& connection_id);
     bool IsAttachedTo(const std::string& connection_id) const;
     bool DetachedFor(std::chrono::steady_clock::duration duration) const;
@@ -113,11 +115,14 @@ class SshSession : public std::enable_shared_from_this<SshSession>
     std::deque<BufferedMessage> output_buffer_;
     std::uint64_t next_output_sequence_ = 1;
     std::size_t output_buffer_bytes_ = 0;
+    network::WakeupPipe wakeup_;
     std::jthread worker_;
     std::stop_source stop_source_;
     mutable std::mutex mutex_;
+    std::mutex send_mutex_;
     std::condition_variable condition_;
     std::deque<Command> commands_;
+    std::size_t pending_command_bytes_ = 0;
     bool trust_answered_ = false;
     bool host_trusted_ = false;
 };

@@ -445,6 +445,8 @@ void HttpServer::Stop()
     ssh_websocket_controller_->StopAll();
     if (telnet_websocket_controller_) telnet_websocket_controller_->StopAll();
     if (network_scan_websocket_controller_) network_scan_websocket_controller_->StopAll();
+    serial_service_.StopAll();
+    browser_serial_share_service_.StopAll();
     terminal_plugin_service_.Stop();
 }
 

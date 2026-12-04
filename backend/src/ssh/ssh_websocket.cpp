@@ -106,6 +106,7 @@ void SshWebSocketController::CleanupSessions(std::stop_token token)
 
 void SshWebSocketController::StopAll()
 {
+    alive_->store(false);
     if (!cleanup_worker_.joinable()) return;
     {
         std::lock_guard lock(sessions_mutex_);
@@ -248,13 +249,35 @@ void SshWebSocketController::handleConnectionClosed(const drogon::WebSocketConne
                              " clientPingAgeMs=" + std::to_string(ping_age) +
                              " action=" + (state->terminate_requested ? "terminate" : "detach");
     logI(log_message.c_str());
-    if (!state->terminate_requested && state->session && state->session->Detach(state->connection_id))
+    if (!state->terminate_requested && state->session)
     {
         const auto session = state->session;
         const auto resume_token = state->resume_token;
-        drogon::app().getLoop()->runAfter(kResumeWindow.count(), [this, resume_token, session] {
-            ExpireDetachedSession(resume_token, session);
-        });
+        if (session->IsFinished())
+        {
+            {
+                std::lock_guard lock(sessions_mutex_);
+                const auto found = resumable_sessions_.find(resume_token);
+                if (found != resumable_sessions_.end() && found->second == session)
+                {
+                    resumable_sessions_.erase(found);
+                }
+            }
+            session->Detach(state->connection_id);
+            QueueStop(session);
+        }
+        else if (session->Detach(state->connection_id))
+        {
+            std::weak_ptr<SshSession> weak_session = session;
+            auto alive = alive_;
+            drogon::app().getLoop()->runAfter(kResumeWindow.count(), [this, alive, resume_token, weak_session] {
+                if (!alive->load()) return;
+                if (const auto locked = weak_session.lock())
+                {
+                    ExpireDetachedSession(resume_token, locked);
+                }
+            });
+        }
     }
     connection->clearContext();
 }
@@ -300,7 +323,7 @@ void SshWebSocketController::HandleConnect(const drogon::WebSocketConnectionPtr&
     options.private_key = message.value("privateKey", "");
     options.passphrase = message.value("passphrase", "");
     options.save_credential = message.value("saveCredential", false);
-    options.use_agent = message.value("useAgent", false);
+    options.use_agent = message.value("useAgent", selected.value("useAgent", false));
     if (!options.use_agent && options.password.empty() && options.private_key.empty())
     {
         try
@@ -329,17 +352,25 @@ void SshWebSocketController::HandleConnect(const drogon::WebSocketConnectionPtr&
     }
     const auto resume_token = RandomHex(32);
     auto session = std::make_shared<SshSession>(config_store_, connection, state->connection_id, &plugin_service_);
+    try
     {
         std::lock_guard lock(sessions_mutex_);
+        session->Start(std::move(options));
         resumable_sessions_[resume_token] = session;
         state->session = session;
         state->resume_token = resume_token;
-        connection->send(nlohmann::json({{"type", "session"},
-                                         {"resumeToken", resume_token},
-                                         {"resumeWindowSeconds", kResumeWindow.count()}}).dump());
-        // An HTTP terminate request must not reach this session until Start
-        // has initialized the worker and its cancellation source.
-        session->Start(std::move(options));
+        if (connection->connected())
+        {
+            connection->send(nlohmann::json({{"type", "session"},
+                                             {"resumeToken", resume_token},
+                                             {"resumeWindowSeconds", kResumeWindow.count()}})
+                                 .dump());
+        }
+    }
+    catch (const std::exception& error)
+    {
+        QueueStop(std::move(session));
+        SendError(connection, error.what());
     }
 }
 
@@ -380,16 +411,10 @@ void SshWebSocketController::HandleResume(const drogon::WebSocketConnectionPtr& 
 
     state->session = session;
     state->resume_token = next_resume_token;
-    connection->send(nlohmann::json({{"type", "resumed"},
-                                     {"resumeToken", next_resume_token},
-                                     {"resumeWindowSeconds", kResumeWindow.count()}}).dump());
-    const auto result = session->Attach(connection, state->connection_id, last_sequence);
-    if (result.gap)
-    {
-        connection->send(nlohmann::json({{"type", "resume-gap"},
-                                         {"earliestSequence", result.earliest_sequence},
-                                         {"latestSequence", result.latest_sequence}}).dump());
-    }
+    const auto resumed_event = nlohmann::json{{"type", "resumed"},
+                                              {"resumeToken", next_resume_token},
+                                              {"resumeWindowSeconds", kResumeWindow.count()}};
+    const auto result = session->Attach(connection, state->connection_id, last_sequence, resumed_event);
     const auto log_message = "SSH session resumed: connection=" + state->connection_id +
                              " tab=" + state->tab_id +
                              " lastSequence=" + std::to_string(last_sequence) +

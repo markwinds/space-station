@@ -3,6 +3,8 @@
 #include <drogon/WebSocketConnection.h>
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -20,6 +22,7 @@ class BrowserSerialShareService
     explicit BrowserSerialShareService(plugins::TerminalPluginService* plugin_service = nullptr);
     ~BrowserSerialShareService();
 
+    void StopAll();
     nlohmann::json ListShares();
     void Publish(const std::string& share_id,
                  const std::string& name,
@@ -34,6 +37,7 @@ class BrowserSerialShareService
                 bool discoverable,
                 const drogon::WebSocketConnectionPtr& owner);
     std::string Subscribe(const std::string& share_id, const drogon::WebSocketConnectionPtr& connection);
+    bool IsSubscriptionActive(const std::string& subscription_id);
     void OwnerData(const std::string& share_id,
                    const drogon::WebSocketConnectionPtr& owner,
                    std::string data);
@@ -53,14 +57,17 @@ class BrowserSerialShareService
         bool discoverable = false;
         std::weak_ptr<drogon::WebSocketConnection> owner;
         std::unordered_map<std::string, std::weak_ptr<drogon::WebSocketConnection>> subscribers;
-        std::string backlog;
+        std::deque<std::string> backlog_chunks;
+        std::size_t backlog_bytes = 0;
     };
 
     void BroadcastState(const std::string& share_id);
+    void BroadcastStateUnlockedSend(const std::string& share_id);
     void PluginWrite(const std::string& share_id, std::string data);
 
     plugins::TerminalPluginService* plugin_service_ = nullptr;
     std::mutex mutex_;
+    std::mutex send_mutex_;
     std::unordered_map<std::string, Share> shares_;
     std::unordered_map<std::string, std::string> subscriptions_;
 };

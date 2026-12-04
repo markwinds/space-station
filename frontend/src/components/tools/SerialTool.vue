@@ -542,6 +542,7 @@ interface ByteRing {
   append(input: Uint8Array): number;
   take(maximumBytes: number): Uint8Array;
   snapshot(): Uint8Array;
+  clear(): void;
 }
 
 class BoundedByteRing implements ByteRing {
@@ -595,6 +596,15 @@ class BoundedByteRing implements ByteRing {
     this.append(output);
     return output;
   }
+
+  clear() {
+    this.start = 0;
+    this.length = 0;
+  }
+}
+
+function createClientId(): string {
+  return window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 interface SerialRenderQueue {
@@ -1155,7 +1165,7 @@ async function openSelectedPort() {
     sharing: false,
     relayBackpressured: false,
     readOnlyHintShown: false,
-    shareId: source.value === "browser" ? crypto.randomUUID() : sharedItem?.id,
+    shareId: source.value === "browser" ? createClientId() : sharedItem?.id,
     pluginTarget: browserItem?.pluginTarget ?? sharedItem?.pluginTarget,
     browserPort: browserItem ? markRaw(browserItem.port) : undefined,
     writeChain: Promise.resolve(),
@@ -1268,6 +1278,7 @@ function openBrowserPluginBridge(session: SerialSession) {
   socket.binaryType = "arraybuffer";
   session.relaySocket = socket;
   socket.onopen = () => {
+    if (session.relaySocket !== socket || session.closing) return;
     socket.send(JSON.stringify({
       type: "publish",
       shareId: session.shareId,
@@ -1279,10 +1290,13 @@ function openBrowserPluginBridge(session: SerialSession) {
     }));
     window.clearInterval(session.relayKeepaliveTimer);
     session.relayKeepaliveTimer = window.setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping", at: Date.now() }));
+      if (session.relaySocket === socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "ping", at: Date.now() }));
+      }
     }, 15000);
   };
   socket.onmessage = (event) => {
+    if (session.relaySocket !== socket || session.closing) return;
     if (event.data instanceof ArrayBuffer) {
       void writeSession(session, new Uint8Array(event.data)).catch((error) => broadcastNotice(session, `\r\n\x1b[31m[插件或远程写入失败：${errorMessage(error)}]\x1b[0m\r\n`));
       return;
@@ -1315,11 +1329,16 @@ function openBrowserPluginBridge(session: SerialSession) {
       }
     } catch { /* Ignore non-protocol text. */ }
   };
-  socket.onerror = () => { session.bridgeConnected = false; session.sharing = false; };
+  socket.onerror = () => {
+    if (session.relaySocket !== socket) return;
+    session.bridgeConnected = false;
+    session.sharing = false;
+  };
   socket.onclose = () => {
+    if (session.relaySocket !== socket) return;
     window.clearInterval(session.relayKeepaliveTimer);
     session.relayKeepaliveTimer = undefined;
-    if (session.relaySocket === socket) session.relaySocket = undefined;
+    session.relaySocket = undefined;
     const wasSharing = session.sharing;
     session.bridgeConnected = false;
     if (wasSharing && !session.closing) broadcastNotice(session, "\r\n\x1b[33m[浏览器串口共享通道已断开，本地串口仍可使用]\x1b[0m\r\n");
@@ -1342,16 +1361,20 @@ function openSharedSession(session: SerialSession) {
   session.socket = socket;
   session.socketOpened = false;
   socket.onopen = () => {
+    if (session.socket !== socket || session.closing) return;
     session.socketOpened = true;
     socket.send(JSON.stringify({ type: "subscribe", shareId: session.portId }));
     window.clearInterval(session.keepaliveTimer);
     session.keepaliveTimer = window.setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping", at: Date.now() }));
+      if (session.socket === socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "ping", at: Date.now() }));
+      }
     }, 15000);
   };
   socket.onmessage = (event) => {
+    if (session.socket !== socket || session.closing) return;
     if (event.data instanceof ArrayBuffer) { receiveData(session, new Uint8Array(event.data)); return; }
-    if (event.data instanceof Blob) { void event.data.arrayBuffer().then((data) => receiveData(session, new Uint8Array(data))); return; }
+    if (event.data instanceof Blob) { void event.data.arrayBuffer().then((data) => { if (session.socket === socket && !session.closing) receiveData(session, new Uint8Array(data)); }); return; }
     try {
       const payload = JSON.parse(String(event.data));
       if (payload.type === "subscribed") {
@@ -1371,9 +1394,11 @@ function openSharedSession(session: SerialSession) {
     } catch { /* Ignore non-protocol text. */ }
   };
   socket.onerror = () => {
+    if (session.socket !== socket || session.closing) return;
     if (!session.error) failSession(session, session.socketOpened ? "浏览器串口共享连接异常中断。" : "浏览器串口共享 WebSocket 握手失败。");
   };
   socket.onclose = () => {
+    if (session.socket !== socket) return;
     window.clearInterval(session.keepaliveTimer);
     session.keepaliveTimer = undefined;
     if (!session.closing && session.status !== "error") {
@@ -1392,6 +1417,7 @@ function openServerSession(session: SerialSession, attempt = 0) {
   window.clearTimeout(session.retryTimer);
   session.retryTimer = undefined;
   socket.onopen = () => {
+    if (session.socket !== socket || session.closing) return;
     session.socketOpened = true;
     if (session.location === "tcp") {
       socket.send(JSON.stringify({ type: "open-tcp", host: session.tcpHost, port: session.tcpPort }));
@@ -1406,12 +1432,15 @@ function openServerSession(session: SerialSession, attempt = 0) {
     }
     window.clearInterval(session.keepaliveTimer);
     session.keepaliveTimer = window.setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping", at: Date.now() }));
+      if (session.socket === socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "ping", at: Date.now() }));
+      }
     }, 15000);
   };
   socket.onmessage = (event) => {
+    if (session.socket !== socket || session.closing) return;
     if (event.data instanceof ArrayBuffer) { receiveData(session, new Uint8Array(event.data)); return; }
-    if (event.data instanceof Blob) { void event.data.arrayBuffer().then((data) => receiveData(session, new Uint8Array(data))); return; }
+    if (event.data instanceof Blob) { void event.data.arrayBuffer().then((data) => { if (session.socket === socket && !session.closing) receiveData(session, new Uint8Array(data)); }); return; }
     try {
       const payload = JSON.parse(String(event.data));
       const transportLabel = session.location === "tcp" ? "TCP 串口" : "服务器串口";
@@ -1426,6 +1455,7 @@ function openServerSession(session: SerialSession, attempt = 0) {
     } catch { /* Ignore non-protocol text. */ }
   };
   socket.onerror = () => {
+    if (session.socket !== socket || session.closing) return;
     transportError = true;
     if (session.socketOpened && !session.error) failSession(session, "串口 WebSocket 连接异常中断，请检查网络或后端日志。");
   };
@@ -1523,7 +1553,8 @@ function broadcastNotice(session: SerialSession, text: string) {
 
 async function writeSession(session: SerialSession, data: Uint8Array) {
   if (session.status !== "open") throw new Error("串口尚未连接。");
-  session.writeChain = session.writeChain.then(async () => {
+  const task = session.writeChain.catch(() => undefined).then(async () => {
+    if (session.status !== "open") throw new Error("串口尚未连接。");
     if (session.location === "server" || session.location === "shared" || session.location === "tcp") {
       if (session.socket?.readyState !== WebSocket.OPEN) throw new Error(session.location === "tcp" ? "TCP 串口连接已断开。" : "服务器串口连接已断开。");
       if (session.location === "shared" && !session.writeEnabled) throw new Error("该浏览器共享串口为只读，拥有者未允许远程写入。");
@@ -1535,15 +1566,13 @@ async function writeSession(session: SerialSession, data: Uint8Array) {
     try { await writer.write(data); }
     finally { writer.releaseLock(); }
   });
-  await session.writeChain.catch((error) => {
-    session.writeChain = Promise.resolve();
-    throw error;
-  });
+  session.writeChain = task.catch(() => undefined);
+  await task;
 }
 
 async function addView(session: SerialSession) {
   const view = reactive<SerialView>({
-    id: crypto.randomUUID(),
+    id: createClientId(),
     sessionKey: session.key,
     title: session.name,
     command: "",
@@ -1701,6 +1730,14 @@ async function closeView(viewId: string) {
 async function closeSession(session: SerialSession) {
   session.closing = true;
   session.status = "closed";
+  if (session.renderQueue.frame) {
+    window.cancelAnimationFrame(session.renderQueue.frame);
+    session.renderQueue.frame = 0;
+  }
+  session.renderQueue.writing = false;
+  session.renderQueue.droppedBytes = 0;
+  session.renderQueue.buffer.clear();
+  session.history.clear();
   if (session.location === "server" || session.location === "shared" || session.location === "tcp") {
     window.clearInterval(session.keepaliveTimer);
     session.keepaliveTimer = undefined;
@@ -2050,7 +2087,7 @@ function resetSnippetDraft() {
 function saveSnippet() {
   if (!snippetDraft.name.trim() || !snippetDraft.command.trim()) { message.warning("名称和内容不能为空"); return; }
   const value: CommandSnippet = {
-    id: editingSnippetId.value || crypto.randomUUID(),
+    id: editingSnippetId.value || createClientId(),
     name: snippetDraft.name.trim(),
     command: snippetDraft.command,
     pinned: snippetDraft.pinned,
@@ -2096,8 +2133,11 @@ function appendRecording(view: SerialView, data: Uint8Array) {
     return;
   }
   const decoded = view.recordingDecoder?.decode(data, { stream: true }) ?? new TextDecoder().decode(data);
-  view.recordingContent += decoded;
-  view.recordingEntries.push({ at: new Date(), data: decoded });
+  if (view.recordingTimestamps) {
+    view.recordingEntries.push({ at: new Date(), data: decoded });
+  } else {
+    view.recordingContent += decoded;
+  }
   view.recordingSizeBytes += data.byteLength;
 }
 
@@ -2140,14 +2180,37 @@ function startRecording() {
   focusTerminalAfterUi(view);
 }
 
+function formatTimestampedRecording(entries: Array<{ at: Date; data: string }>, filterAnsi: boolean) {
+  let output = "";
+  let pending = "";
+  let pendingTime = "";
+  for (const entry of entries) {
+    const value = normalizeRecordingText(filterAnsi ? stripAnsi(entry.data) : entry.data);
+    const parts = value.split("\n");
+    for (let index = 0; index < parts.length; ++index) {
+      if (!pendingTime && parts[index]) pendingTime = formatLogTime(entry.at);
+      pending += parts[index];
+      if (index < parts.length - 1) {
+        output += `${pendingTime ? `[${pendingTime}] ` : ""}${pending}\n`;
+        pending = "";
+        pendingTime = "";
+      }
+    }
+  }
+  if (pending) output += `${pendingTime ? `[${pendingTime}] ` : ""}${pending}`;
+  return output;
+}
+
 function stopRecording(view: SerialView) {
   view.recording = false;
   const tail = view.recordingDecoder?.decode() ?? "";
-  if (tail) { view.recordingContent += tail; view.recordingEntries.push({ at: new Date(), data: tail }); }
-  const clean = (value: string) => normalizeRecordingText(view.recordingStripAnsi ? stripAnsi(value) : value);
+  if (tail) {
+    if (view.recordingTimestamps) view.recordingEntries.push({ at: new Date(), data: tail });
+    else view.recordingContent += tail;
+  }
   const body = view.recordingTimestamps
-    ? view.recordingEntries.map((entry) => `[${formatLogTime(entry.at)}] ${clean(entry.data)}`).join("")
-    : clean(view.recordingContent);
+    ? formatTimestampedRecording(view.recordingEntries, view.recordingStripAnsi)
+    : normalizeRecordingText(view.recordingStripAnsi ? stripAnsi(view.recordingContent) : view.recordingContent);
   const startedAt = view.recordingStartedAt ? new Date(view.recordingStartedAt) : new Date();
   downloadText(`${safeFilename(view.title)}-${formatFilenameTime(startedAt)}.log`, body);
   view.recordingContent = "";
@@ -2200,7 +2263,7 @@ watch(browserShareSettings, (value) => {
           discoverable: browserShareSettings.enabled,
         }));
       } else {
-        session.shareId ||= crypto.randomUUID();
+        session.shareId ||= createClientId();
         openBrowserPluginBridge(session);
       }
     });
@@ -2228,6 +2291,10 @@ watch([searchQuery, searchCaseSensitive, searchWholeWord, searchRegex], ([value]
   searchInputTimer = window.setTimeout(() => searchTerminal(true, true), 200);
 });
 
+function handleBrowserSerialHotplug() {
+  void refreshBrowserPorts();
+}
+
 onMounted(() => {
   void refreshServerPorts();
   void refreshBrowserPorts();
@@ -2237,6 +2304,8 @@ onMounted(() => {
   window.addEventListener("keydown", handleGlobalShortcut, true);
   window.addEventListener("focus", refreshSharedPortsWhenVisible);
   document.addEventListener("visibilitychange", refreshSharedPortsWhenVisible);
+  navigator.serial?.addEventListener?.("connect", handleBrowserSerialHotplug);
+  navigator.serial?.addEventListener?.("disconnect", handleBrowserSerialHotplug);
 });
 
 onBeforeUnmount(() => {
@@ -2247,6 +2316,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleGlobalShortcut, true);
   window.removeEventListener("focus", refreshSharedPortsWhenVisible);
   document.removeEventListener("visibilitychange", refreshSharedPortsWhenVisible);
+  navigator.serial?.removeEventListener?.("connect", handleBrowserSerialHotplug);
+  navigator.serial?.removeEventListener?.("disconnect", handleBrowserSerialHotplug);
   views.forEach((view) => view.clipboardCleanup?.());
   sessions.forEach((session) => void closeSession(session));
 });

@@ -28,7 +28,9 @@ let regex = false;
 let regularExpression: RegExp | undefined;
 let count = 0;
 let logicalLine = "";
-let logicalLineOrigins: Array<[row: number, offset: number]> = [];
+// Store only segment boundaries per wrapped line instead of one tuple per character.
+let segmentStarts: number[] = [];
+let segmentRows: number[] = [];
 // Packed numeric arrays avoid allocating one object per match for large buffers.
 let matchRows: number[] = [];
 let matchOffsets: number[] = [];
@@ -40,10 +42,21 @@ function isWholeWord(text: string, index: number, length: number) {
 }
 
 function recordMatch(index: number, length: number) {
-  const origin = logicalLineOrigins[index];
-  if (!origin || length <= 0) return;
-  matchRows.push(origin[0]);
-  matchOffsets.push(origin[1]);
+  if (length <= 0 || segmentStarts.length === 0) return;
+  let low = 0;
+  let high = segmentStarts.length - 1;
+  let segIndex = 0;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (segmentStarts[mid] <= index) {
+      segIndex = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  matchRows.push(segmentRows[segIndex]);
+  matchOffsets.push(index - segmentStarts[segIndex]);
   matchLengths.push(length);
   count += 1;
 }
@@ -61,8 +74,6 @@ function processLogicalLine() {
       if (length > 0 && (!wholeWord || isWholeWord(logicalLine, match.index, length))) {
         recordMatch(match.index, length);
       }
-      // SearchAddon resumes one column after the previous match start, which
-      // allows overlapping literal and regular-expression matches.
       offset = match.index + 1;
     }
     return;
@@ -80,7 +91,8 @@ function processLogicalLine() {
 
 function resetLogicalLine() {
   logicalLine = "";
-  logicalLineOrigins = [];
+  segmentStarts = [];
+  segmentRows = [];
 }
 
 workerScope.onmessage = (event: MessageEvent<SearchWorkerRequest>) => {
@@ -97,8 +109,7 @@ workerScope.onmessage = (event: MessageEvent<SearchWorkerRequest>) => {
       try {
         regularExpression = new RegExp(query, caseSensitive ? "g" : "gi");
       } catch {
-        // Invalid expressions intentionally produce zero results instead of
-        // terminating the worker or blocking the terminal UI.
+        // Invalid expressions intentionally produce zero results.
       }
     }
     count = 0;
@@ -111,9 +122,10 @@ workerScope.onmessage = (event: MessageEvent<SearchWorkerRequest>) => {
   if (message.id !== activeId) return;
   if (message.type === "chunk") {
     for (const [row, text, wrapsToNext] of message.segments) {
-      logicalLine += text;
-      for (let offset = 0; offset < text.length; offset += 1) {
-        logicalLineOrigins.push([row, offset]);
+      if (text.length > 0 || segmentStarts.length === 0) {
+        segmentStarts.push(logicalLine.length);
+        segmentRows.push(row);
+        logicalLine += text;
       }
       if (!wrapsToNext) {
         processLogicalLine();

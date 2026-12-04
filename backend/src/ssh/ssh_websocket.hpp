@@ -3,7 +3,9 @@
 #include "config/config_store.hpp"
 #include "ssh/ssh_session.hpp"
 
+#include <atomic>
 #include <drogon/WebSocketController.h>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -45,6 +47,7 @@ class SshWebSocketController : public drogon::WebSocketController<SshWebSocketCo
     std::mutex cleanup_mutex_;
     std::condition_variable cleanup_condition_;
     std::deque<std::shared_ptr<SshSession>> cleanup_queue_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     std::jthread cleanup_worker_;
 };
 } // namespace spacestation::ssh
