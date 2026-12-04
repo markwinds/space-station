@@ -346,6 +346,13 @@ class ScopedSftpHandle
     LIBSSH2_SFTP_HANDLE* handle_ = nullptr;
 };
 
+ssize_t MapChannelTransportError(ssize_t result) noexcept
+{
+    if (result == LIBSSH2_ERROR_EAGAIN || result == LIBSSH2_ERROR_TIMEOUT) return -EAGAIN;
+    if (result == LIBSSH2_ERROR_SOCKET_DISCONNECT || result == LIBSSH2_ERROR_CHANNEL_CLOSED) return -ECONNRESET;
+    return -EIO;
+}
+
 LIBSSH2_RECV_FUNC(ChannelReceive)
 {
     const auto transport = static_cast<JumpTransport*>(*abstract);
@@ -363,7 +370,7 @@ LIBSSH2_RECV_FUNC(ChannelReceive)
         return static_cast<ssize_t>(copied);
     }
     const auto result = libssh2_channel_read(transport->channel, static_cast<char*>(buffer), length);
-    if (result == LIBSSH2_ERROR_EAGAIN) return -EAGAIN;
+    if (result < 0) return MapChannelTransportError(result);
     return result;
 }
 
@@ -371,18 +378,29 @@ LIBSSH2_SEND_FUNC(ChannelSend)
 {
     const auto transport = static_cast<JumpTransport*>(*abstract);
     auto result = libssh2_channel_write(transport->channel, static_cast<const char*>(buffer), length);
-    if (result != LIBSSH2_ERROR_EAGAIN) return result;
+    if (result >= 0) return result;
+    if (result != LIBSSH2_ERROR_EAGAIN && result != LIBSSH2_ERROR_TIMEOUT)
+    {
+        return MapChannelTransportError(result);
+    }
 
     // A direct-tcpip channel can be write-blocked until the outer SSH session
     // receives a window-adjust/control packet. Pump it here and retain any
     // tunneled target payload for the inner receive callback.
-    std::array<char, 32768> incoming{};
-    const auto received = libssh2_channel_read(transport->channel, incoming.data(), incoming.size());
-    if (received > 0)
+    if (transport->pending_input.size() - transport->pending_offset < 4ULL * 1024ULL * 1024ULL)
     {
-        transport->pending_input.insert(transport->pending_input.end(), incoming.data(), incoming.data() + received);
-        result = libssh2_channel_write(transport->channel, static_cast<const char*>(buffer), length);
-        if (result != LIBSSH2_ERROR_EAGAIN) return result;
+        std::array<char, 32768> incoming{};
+        const auto received = libssh2_channel_read(transport->channel, incoming.data(), incoming.size());
+        if (received > 0)
+        {
+            transport->pending_input.insert(transport->pending_input.end(), incoming.data(), incoming.data() + received);
+            result = libssh2_channel_write(transport->channel, static_cast<const char*>(buffer), length);
+            if (result >= 0) return result;
+            if (result != LIBSSH2_ERROR_EAGAIN && result != LIBSSH2_ERROR_TIMEOUT)
+            {
+                return MapChannelTransportError(result);
+            }
+        }
     }
     return -EAGAIN;
 }
@@ -401,96 +419,29 @@ void EnsureLibssh2Initialized()
 
 void SetSocketBlocking(libssh2_socket_t socket_value, bool blocking)
 {
-#ifdef _WIN32
-    u_long enabled = blocking ? 0 : 1;
-    ioctlsocket(socket_value, FIONBIO, &enabled);
-#else
-    const auto flags = fcntl(socket_value, F_GETFL, 0);
-    if (flags >= 0)
-    {
-        const auto updated = blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK;
-        fcntl(socket_value, F_SETFL, updated);
-    }
-#endif
+    network::SetSocketBlocking(socket_value, blocking);
 }
 
 void TuneSocketOptions(libssh2_socket_t socket_value)
 {
-    int enabled = 1;
-    setsockopt(socket_value, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&enabled), sizeof(enabled));
-    setsockopt(socket_value, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&enabled), sizeof(enabled));
-}
-
-bool ConnectInProgress()
-{
-#ifdef _WIN32
-    const auto error = WSAGetLastError();
-    return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS || error == WSAEALREADY;
-#else
-    return errno == EINPROGRESS || errno == EWOULDBLOCK || errno == EALREADY;
-#endif
-}
-
-bool WaitForSocketConnection(libssh2_socket_t socket_value, std::stop_token stop_token,
-                             TimePoint deadline, const char* timeout_message)
-{
-    while (true)
-    {
-        CheckDeadline(stop_token, deadline, timeout_message);
-#ifdef _WIN32
-        fd_set writes;
-        fd_set errors;
-        FD_ZERO(&writes);
-        FD_ZERO(&errors);
-        FD_SET(socket_value, &writes);
-        FD_SET(socket_value, &errors);
-        timeval timeout{0, 100000};
-        const auto selected = select(static_cast<int>(socket_value + 1), nullptr, &writes, &errors, &timeout);
-        if (selected == 0) continue;
-        if (selected < 0) return false;
-#else
-        pollfd descriptor{socket_value, POLLOUT, 0};
-        const auto polled = poll(&descriptor, 1, 100);
-        if (polled == 0) continue;
-        if (polled < 0)
-        {
-            if (errno == EINTR) continue;
-            return false;
-        }
-#endif
-        int socket_error = 0;
-#ifdef _WIN32
-        int error_length = sizeof(socket_error);
-#else
-        socklen_t error_length = sizeof(socket_error);
-#endif
-        if (getsockopt(socket_value, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&socket_error), &error_length) != 0)
-            return false;
-        return socket_error == 0;
-    }
+    network::TuneTcpSocket(socket_value);
 }
 
 SocketHandle ConnectSocket(const std::string& host, int port, std::stop_token stop_token, TimePoint deadline)
 {
-    const auto addresses = network::Resolve(host, port, stop_token, deadline, "SSH 连接已取消。",
-                                            "SSH DNS 解析超时。", "无法解析 SFTP 主机地址。");
-    for (const auto& address : addresses)
+    try
     {
-        SocketHandle socket_handle;
-        socket_handle.value = socket(address.family, address.socket_type, address.protocol);
-        if (socket_handle.value == LIBSSH2_INVALID_SOCKET) continue;
-        TuneSocketOptions(socket_handle.value);
-        SetSocketBlocking(socket_handle.value, false);
-        if (connect(socket_handle.value, reinterpret_cast<const sockaddr*>(&address.address),
-                    static_cast<int>(address.length)) == 0)
-        {
-            return socket_handle;
-        }
-        if (ConnectInProgress() && WaitForSocketConnection(socket_handle.value, stop_token, deadline, "SSH TCP 连接超时。"))
-            return socket_handle;
-        CheckDeadline(stop_token, deadline, "SSH TCP 连接超时。");
+        SocketHandle handle;
+        handle.value = network::ConnectTcp(host, port, stop_token, deadline, "SSH 连接已取消。",
+                                           "SSH DNS 解析超时。", "无法解析 SFTP 主机地址。",
+                                           "SSH TCP 连接超时。", "无法连接 SFTP 主机。");
+        return handle;
     }
-    throw TransportFailure("无法连接 SFTP 主机。", LIBSSH2_ERROR_SOCKET_NONE, true);
+    catch (const std::exception& error)
+    {
+        if (stop_token.stop_requested()) throw;
+        throw TransportFailure(error.what(), LIBSSH2_ERROR_SOCKET_NONE, true);
+    }
 }
 
 void WaitRawSocket(libssh2_socket_t socket_value, LIBSSH2_SESSION* session, int timeout_ms)
@@ -698,6 +649,32 @@ nlohmann::json FindHost(ConfigStore& store, const std::string& host_id)
     throw std::runtime_error("找不到 SFTP 主机。");
 }
 
+thread_local const std::string* g_sftp_kbdint_password = nullptr;
+thread_local bool g_sftp_kbdint_attempted = false;
+
+void SftpKeyboardInteractiveCallback(const char* /*name*/,
+                                     int /*name_len*/,
+                                     const char* /*instruction*/,
+                                     int /*instruction_len*/,
+                                     int num_prompts,
+                                     const LIBSSH2_USERAUTH_KBDINT_PROMPT* /*prompts*/,
+                                     LIBSSH2_USERAUTH_KBDINT_RESPONSE* responses,
+                                     void** /*abstract*/)
+{
+    if (!g_sftp_kbdint_password || num_prompts <= 0 || !responses || g_sftp_kbdint_attempted) return;
+    g_sftp_kbdint_attempted = true;
+    for (int index = 0; index < num_prompts; ++index)
+    {
+        const auto size = g_sftp_kbdint_password->size();
+        auto* copy = static_cast<char*>(std::malloc(size + 1));
+        if (!copy) continue;
+        std::memcpy(copy, g_sftp_kbdint_password->data(), size);
+        copy[size] = '\0';
+        responses[index].text = copy;
+        responses[index].length = static_cast<unsigned int>(size);
+    }
+}
+
 void AuthenticateNonBlocking(Connection& connection,
                              LIBSSH2_SESSION* target_session,
                              const std::string& username,
@@ -721,7 +698,9 @@ void AuthenticateNonBlocking(Connection& connection,
     if (use_agent)
     {
         AgentPtr agent(libssh2_agent_init(target_session));
-        if (!agent || libssh2_agent_connect(agent.get()) != 0 || libssh2_agent_list_identities(agent.get()) != 0)
+        if (!agent ||
+            run_auth_step([&] { return libssh2_agent_connect(agent.get()); }) != 0 ||
+            run_auth_step([&] { return libssh2_agent_list_identities(agent.get()); }) != 0)
             throw std::runtime_error("无法连接 SSH Agent，请检查 SSH_AUTH_SOCK。");
         libssh2_agent_publickey* identity = nullptr;
         libssh2_agent_publickey* previous = nullptr;
@@ -751,6 +730,27 @@ void AuthenticateNonBlocking(Connection& connection,
             return libssh2_userauth_password_ex(target_session, username.c_str(), username.size(), password.c_str(),
                                                 password.size(), nullptr);
         });
+        if (result != 0 && !password.empty() && !stop_token.stop_requested())
+        {
+            struct Scope
+            {
+                explicit Scope(const std::string& pw)
+                {
+                    g_sftp_kbdint_password = &pw;
+                    g_sftp_kbdint_attempted = false;
+                }
+                ~Scope()
+                {
+                    g_sftp_kbdint_password = nullptr;
+                    g_sftp_kbdint_attempted = false;
+                }
+            } scope(password);
+            result = run_auth_step([&] {
+                return libssh2_userauth_keyboard_interactive_ex(target_session, username.c_str(),
+                                                                static_cast<unsigned int>(username.size()),
+                                                                SftpKeyboardInteractiveCallback);
+            });
+        }
     }
     if (result != 0) throw std::runtime_error(SessionError(target_session, fallback));
 }

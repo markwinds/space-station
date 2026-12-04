@@ -2,7 +2,9 @@
 
 #include "logging/logger.hpp"
 
+#include <chrono>
 #include <stdexcept>
+#include <utility>
 
 namespace spacestation::serial
 {
@@ -34,6 +36,7 @@ void BrowserSerialShareWebSocketController::handleNewConnection(const drogon::Ht
         connection->shutdown(drogon::CloseCode::kViolation, "Browser serial sharing requires HTTPS");
         return;
     }
+    connection->setPingMessage("space-station", std::chrono::seconds(20));
     connection->setContext(std::make_shared<ConnectionState>());
     connection->send(nlohmann::json({{"type", "ready"}}).dump());
 }
@@ -53,7 +56,7 @@ void BrowserSerialShareWebSocketController::handleNewMessage(const drogon::WebSo
             else throw std::runtime_error("共享串口角色尚未建立。");
             return;
         }
-        if (type != drogon::WebSocketMessageType::Text) return;
+        if (type != drogon::WebSocketMessageType::Text || message.size() > 2 * 1024 * 1024) return;
         const auto payload = nlohmann::json::parse(message, nullptr, false);
         if (!payload.is_object()) throw std::runtime_error("共享串口消息格式无效。");
         const auto action = payload.value("type", "");
@@ -77,6 +80,12 @@ void BrowserSerialShareWebSocketController::handleNewMessage(const drogon::WebSo
         }
         else if (action == "subscribe")
         {
+            if (state->role == "subscriber" && !service_.IsSubscriptionActive(state->subscription_id))
+            {
+                state->role.clear();
+                state->share_id.clear();
+                state->subscription_id.clear();
+            }
             if (!state->role.empty()) throw std::runtime_error("当前连接已经绑定共享串口。");
             const auto share_id = payload.value("shareId", "");
             const auto subscription_id = service_.Subscribe(share_id, connection);

@@ -977,6 +977,16 @@ const showFingerprint = ref(false);
 const editingId = ref("");
 const selectedHost = ref<SshHost | null>(null);
 const fingerprintRequest = ref<FingerprintRequest | null>(null);
+const fingerprintQueue: FingerprintRequest[] = [];
+const noticeEncoder = new TextEncoder();
+
+function writeTabLine(tab: TerminalTab, line: string) {
+  if (tab.terminal) {
+    tab.terminal.writeln(line);
+  } else {
+    tab.pendingOutput.push(noticeEncoder.encode(`${line}\r\n`));
+  }
+}
 const hostDraft = reactive<SshHost>(emptyHost());
 const credentialDraft = reactive({
   method: "password",
@@ -1198,6 +1208,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("pointerdown", closeTabContextMenu);
   tabs.value.forEach(disposeTab);
   tabs.value = [];
+  credentialCache.clear();
 });
 
 function emptyHost(): SshHost {
@@ -1358,9 +1369,11 @@ async function saveHost() {
 async function deleteHost() {
   if (!window.confirm(`确定删除远程主机“${hostDraft.name}”吗？保存的凭据也会一并删除。`)) return;
   try {
-    const next = hosts.value.filter((host) => host.id !== editingId.value);
+    const removedId = editingId.value;
+    const next = hosts.value.filter((host) => host.id !== removedId);
     await enqueueHostSave(next);
     hosts.value = next;
+    if (removedId) credentialCache.delete(removedId);
     showHostEditor.value = false;
   } catch (error) {
     message.error(error instanceof Error ? error.message : "远程主机删除失败");
@@ -1521,11 +1534,10 @@ async function openTerminal(
     ctrlModifier: false,
     altModifier: false,
   };
-  // The backend sends `ready` immediately after the WebSocket handshake. Bind
-  // handlers before rendering the terminal so a fast first connection cannot
-  // lose that event while `nextTick` is pending.
-  bindTerminalSocket(tab, socket);
+  // Push before binding so socket handlers always mutate the reactive proxy.
   tabs.value.push(tab);
+  const reactiveTab = tabs.value[tabs.value.length - 1];
+  bindTerminalSocket(reactiveTab, socket);
   activeTabId.value = id;
   activePane.value = "terminal";
   await nextTick();
@@ -1585,8 +1597,15 @@ function bindTerminalSocket(tab: TerminalTab, socket: WebSocket) {
 
 function startSocketHeartbeat(tab: TerminalTab, socket: WebSocket) {
   stopSocketHeartbeat(tab);
+  tab.lastClientPongAt = Date.now();
   tab.heartbeatTimer = window.setInterval(() => {
     if (tab.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+    if (tab.lastClientPongAt && Date.now() - tab.lastClientPongAt > 35_000) {
+      console.warn("Remote terminal heartbeat timed out", { tabId: tab.id, connectionId: tab.connectionId });
+      stopSocketHeartbeat(tab);
+      socket.close(4000, "Heartbeat timeout");
+      return;
+    }
     socket.send(JSON.stringify({ type: "client-ping", at: Date.now(), tabId: tab.id }));
   }, 10_000);
 }
@@ -1847,13 +1866,18 @@ function handleSocketMessage(tab: TerminalTab, event: MessageEvent) {
       terminateServerSession(tab);
     }
   } else if (payload.type === "host-key") {
-    fingerprintRequest.value = {
+    const request: FingerprintRequest = {
       tabId: tab.id,
       host: String(payload.host),
       port: Number(payload.port),
       fingerprint: String(payload.fingerprint),
     };
-    showFingerprint.value = true;
+    if (showFingerprint.value && fingerprintRequest.value) {
+      fingerprintQueue.push(request);
+    } else {
+      fingerprintRequest.value = request;
+      showFingerprint.value = true;
+    }
   } else if (payload.type === "warning") {
     message.warning(String(payload.message ?? "SSH 操作未完全成功"));
   } else if (payload.type === "host-key-mismatch" || payload.type === "error") {
@@ -1867,7 +1891,7 @@ function handleSocketMessage(tab: TerminalTab, event: MessageEvent) {
       });
     }
     updateTab(tab, "error", errorText);
-    tab.terminal?.writeln(`\r\n\x1b[31m${errorText}\x1b[0m`);
+    writeTabLine(tab, `\r\n\x1b[31m${errorText}\x1b[0m`);
     terminateServerSession(tab);
     showReconnectHint(tab);
   }
@@ -1883,8 +1907,11 @@ function applyTerminalOutput(tab: TerminalTab, bytes: Uint8Array) {
   if (!tab.recording || tab.recordingSizeBytes >= recordingLimit) return;
   if (tab.recordingSizeBytes + bytes.byteLength <= recordingLimit) {
     const decoded = tab.recordingDecoder?.decode(bytes, { stream: true }) ?? new TextDecoder().decode(bytes);
-    tab.recordingContent += decoded;
-    tab.recordingEntries.push({ at: new Date(), data: decoded });
+    if (tab.recordingTimestamps) {
+      tab.recordingEntries.push({ at: new Date(), data: decoded });
+    } else {
+      tab.recordingContent += decoded;
+    }
     tab.recordingSizeBytes += bytes.byteLength;
   } else if (!tab.recordingLimitReached) {
     tab.recordingLimitReached = true;
@@ -1970,7 +1997,7 @@ function terminateServerSession(tab: TerminalTab, socket = tab.socket) {
 function showReconnectHint(tab: TerminalTab) {
   if (tab.reconnectHintShown) return;
   tab.reconnectHintShown = true;
-  tab.terminal?.writeln("\r\n\x1b[33m连接已中断，按任意键重连…\x1b[0m");
+  writeTabLine(tab, "\r\n\x1b[33m连接已中断，按任意键重连…\x1b[0m");
 }
 
 function answerFingerprint(trusted: boolean) {
@@ -1981,8 +2008,9 @@ function answerFingerprint(trusted: boolean) {
     const host = hosts.value.find((item) => item.id === tab.host.id);
     if (host && request) host.hostKeySha256 = request.fingerprint;
   }
-  showFingerprint.value = false;
-  fingerprintRequest.value = null;
+  const nextRequest = fingerprintQueue.shift() ?? null;
+  fingerprintRequest.value = nextRequest;
+  showFingerprint.value = Boolean(nextRequest);
 }
 
 function sendResize(tab: TerminalTab) {
@@ -2217,6 +2245,11 @@ function showSftpPane() {
 }
 
 function reconnectTab(tab: TerminalTab) {
+  if (tab.reconnectTimer !== undefined) {
+    window.clearTimeout(tab.reconnectTimer);
+    tab.reconnectTimer = undefined;
+  }
+  stopSocketHeartbeat(tab);
   const credential = tab.pendingCredential ? { ...tab.pendingCredential } : { method: "stored", password: "", privateKey: "", passphrase: "" };
   const previousSocket = tab.socket;
   previousSocket.onopen = null;
@@ -2364,8 +2397,8 @@ function toggleRecording(tab: TerminalTab) {
   tab.recording = false;
   const decoderTail = tab.recordingDecoder?.decode() ?? "";
   if (decoderTail) {
-    tab.recordingContent += decoderTail;
-    tab.recordingEntries.push({ at: new Date(), data: decoderTail });
+    if (tab.recordingTimestamps) tab.recordingEntries.push({ at: new Date(), data: decoderTail });
+    else tab.recordingContent += decoderTail;
   }
   const body = tab.recordingTimestamps
     ? formatTimestampedRecording(tab.recordingEntries, tab.recordingStripAnsi)
@@ -2793,6 +2826,11 @@ function disposeTab(tab: TerminalTab) {
     tab.pendingCredential.password = "";
     tab.pendingCredential.privateKey = "";
     tab.pendingCredential.passphrase = "";
+  }
+  if (tab.connectPayload) {
+    tab.connectPayload.password = "";
+    tab.connectPayload.privateKey = "";
+    tab.connectPayload.passphrase = "";
   }
 }
 </script>

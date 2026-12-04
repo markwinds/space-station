@@ -43,6 +43,10 @@ function parseStoredSnippets(key: string): CommandSnippet[] {
   }
 }
 
+function createSnippetId(): string {
+  return window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
 function loadSharedSnippets(): CommandSnippet[] {
   if (localStorage.getItem(sharedStorageKey) !== null) return parseStoredSnippets(sharedStorageKey);
 
@@ -51,7 +55,7 @@ function loadSharedSnippets(): CommandSnippet[] {
   for (const key of legacyStorageKeys) {
     for (const snippet of parseStoredSnippets(key)) {
       let id = snippet.id;
-      if (usedIds.has(id)) id = crypto.randomUUID();
+      if (usedIds.has(id)) id = createSnippetId();
       usedIds.add(id);
       merged.push({ ...snippet, id });
     }

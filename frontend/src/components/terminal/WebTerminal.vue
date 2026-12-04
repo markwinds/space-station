@@ -84,7 +84,6 @@
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type IDisposable, type IMarker, type ITheme } from "@xterm/xterm";
@@ -185,8 +184,8 @@ const gotoLineInput = ref<HTMLInputElement>();
 let terminal: Terminal | undefined;
 let fitAddon: FitAddon | undefined;
 let searchAddon: SearchAddon | undefined;
-let serializeAddon: SerializeAddon | undefined;
 let webglAddon: WebglAddon | undefined;
+let webglContextLost = false;
 let resizeObserver: ResizeObserver | undefined;
 let fitFrame = 0;
 let fitStabilizeFrame = 0;
@@ -289,8 +288,9 @@ let reportedRows = 0;
 const scrollbackReferenceColumns = 120;
 
 function scrollbackForColumns(columns: number) {
-  const safeColumns = Math.max(1, Math.trunc(columns));
-  return Math.ceil(props.scrollback * Math.max(1, scrollbackReferenceColumns / safeColumns));
+  const safeColumns = Math.max(20, Math.trunc(columns));
+  const multiplier = Math.min(3, Math.max(1, scrollbackReferenceColumns / safeColumns));
+  return Math.min(500000, Math.ceil(props.scrollback * multiplier));
 }
 
 function preserveScrollbackForColumns(columns: number) {
@@ -349,19 +349,45 @@ function addLineTimestamp(instance = terminal) {
   if (!instance || !props.showLineTimestamps) return;
   const type = instance.buffer.active.type as BufferType;
   const entries = lineTimestamps[type];
-  while (entries[entries.length - 1]?.marker.isDisposed) entries.pop();
+  while (entries.length > 0 && entries[entries.length - 1].marker.isDisposed) entries.pop();
   const previous = entries[entries.length - 1];
   const targetLine = instance.buffer.active.baseY + instance.buffer.active.cursorY;
   const formatted = formatLineTimestamp();
-  if (previous && !previous.marker.isDisposed && previous.marker.line === targetLine) {
-    previous.value = formatted;
-    return;
+
+  if (previous && !previous.marker.isDisposed) {
+    const prevLine = previous.marker.line;
+    if (prevLine === targetLine) {
+      previous.value = formatted;
+      return;
+    }
+    // Common streaming case: monotonic line growth -> O(1) append without scanning.
+    if (targetLine > prevLine && !timestampOrderDirty[type]) {
+      const marker = instance.registerMarker(0);
+      if (marker.line < prevLine) timestampOrderDirty[type] = true;
+      entries.push({ marker, value: formatted });
+      return;
+    }
+    // Cursor moved upward on a sorted list -> O(log N) binary search.
+    if (!timestampOrderDirty[type]) {
+      let low = 0;
+      let high = entries.length - 1;
+      while (low <= high) {
+        const mid = (low + high) >> 1;
+        const candidate = entries[mid];
+        if (candidate.marker.isDisposed || candidate.marker.line < 0) {
+          timestampOrderDirty[type] = true;
+          break;
+        }
+        if (candidate.marker.line === targetLine) {
+          candidate.value = formatted;
+          return;
+        }
+        if (candidate.marker.line < targetLine) low = mid + 1;
+        else high = mid - 1;
+      }
+    }
   }
-  const existingIndex = entries.findIndex(({ marker }) => !marker.isDisposed && marker.line === targetLine);
-  if (existingIndex >= 0) {
-    entries[existingIndex].value = formatted;
-    return;
-  }
+
   const marker = instance.registerMarker(0);
   if (previous && !previous.marker.isDisposed && marker.line < previous.marker.line) {
     timestampOrderDirty[type] = true;
@@ -379,10 +405,14 @@ function clearLineTimestamps(types: readonly BufferType[] = ["normal", "alternat
 
 function activeLineTimestamps(type: BufferType) {
   const entries = lineTimestamps[type];
-  while (entries[0]?.marker.isDisposed) entries.shift();
-  const needsCompact = timestampOrderDirty[type]
-    || entries.some(({ marker }) => marker.isDisposed || marker.line < 0);
-  if (needsCompact) {
+  let disposedHead = 0;
+  while (disposedHead < entries.length && entries[disposedHead].marker.isDisposed) {
+    disposedHead += 1;
+  }
+  if (disposedHead > 0) {
+    entries.splice(0, disposedHead);
+  }
+  if (timestampOrderDirty[type]) {
     const valid = entries
       .filter(({ marker }) => !marker.isDisposed && marker.line >= 0)
       .sort((left, right) => left.marker.line - right.marker.line);
@@ -402,13 +432,18 @@ function activeLineTimestamps(type: BufferType) {
   return lineTimestamps[type];
 }
 
-function timestampForBufferRow(entries: LineTimestamp[], row: number, wrapped: boolean) {
+function timestampForBufferRow(entries: LineTimestamp[], row: number, wrapped: boolean, type: BufferType) {
   let low = 0;
   let high = entries.length - 1;
   let found: LineTimestamp | undefined;
   while (low <= high) {
     const middle = (low + high) >> 1;
     const candidate = entries[middle];
+    if (candidate.marker.isDisposed || candidate.marker.line < 0) {
+      timestampOrderDirty[type] = true;
+      low = middle + 1;
+      continue;
+    }
     if (candidate.marker.line <= row) {
       found = candidate;
       low = middle + 1;
@@ -436,7 +471,8 @@ function updateGutter() {
     : props.fontSize * props.lineHeight;
 
   const buffer = instance.buffer.active;
-  const timestamps = props.showLineTimestamps ? activeLineTimestamps(buffer.type as BufferType) : [];
+  const bufferType = buffer.type as BufferType;
+  const timestamps = props.showLineTimestamps ? activeLineTimestamps(bufferType) : [];
   const lastCursorRow = buffer.baseY + buffer.cursorY;
   const rows = [];
   for (let viewportRow = 0; viewportRow < instance.rows; viewportRow += 1) {
@@ -447,7 +483,7 @@ function updateGutter() {
     rows.push({
       key: `${buffer.type}:${bufferRow}`,
       number: bufferRow + 1,
-      timestamp: props.showLineTimestamps ? timestampForBufferRow(timestamps, bufferRow, wrapped) : "",
+      timestamp: props.showLineTimestamps ? timestampForBufferRow(timestamps, bufferRow, wrapped, bufferType) : "",
       wrapped,
       visible,
     });
@@ -456,12 +492,16 @@ function updateGutter() {
 }
 
 function scheduleGutterUpdate() {
-  if (gutterFrame || !gutterVisible.value) return;
+  if (gutterFrame || !gutterVisible.value || !props.visible) return;
   gutterFrame = window.requestAnimationFrame(updateGutter);
 }
 
 function write(data: string | Uint8Array, callback?: () => void) {
-  terminal?.write(typeof data === "string" ? translateText(data) : data, callback);
+  if (!terminal) {
+    callback?.();
+    return;
+  }
+  terminal.write(typeof data === "string" ? translateText(data) : data, callback);
 }
 
 function writeln(data: string) {
@@ -982,10 +1022,88 @@ function nextMainThreadSlice() {
   return new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 }
 
+function ensureSearchWorker() {
+  if (searchWorker) return searchWorker;
+  const worker = new Worker(new URL("./terminalSearch.worker.ts", import.meta.url), { type: "module" });
+  worker.onmessage = (event: MessageEvent<SearchWorkerResponse>) => {
+    const response = event.data;
+    if (response.id !== searchCountRequestId) return;
+    if (response.type === "result") {
+      searchSnapshotReadyId = response.id;
+      exactSearchCount = response.count;
+      if (exactSearchCount <= 0) currentSearchIndex = -1;
+      else if (currentSearchIndex < 0) currentSearchIndex = Math.max(0, addonSearchIndex);
+      else currentSearchIndex %= exactSearchCount;
+      emitSearchResult();
+      if (pendingJumpIndex !== undefined) {
+        if (exactSearchCount <= 0 || pendingJumpIndex >= exactSearchCount) {
+          pendingJumpIndex = undefined;
+          requestNearbyHighlights();
+        } else {
+          searchWorker?.postMessage({ type: "locate", id: response.id, index: pendingJumpIndex });
+        }
+      } else requestNearbyHighlights();
+      return;
+    }
+    if (response.type === "location") {
+      if (pendingJumpIndex === undefined || response.index !== pendingJumpIndex) return;
+      pendingJumpIndex = undefined;
+      currentSearchIndex = response.index;
+      searchAddon?.clearActiveDecoration();
+      disposeDecorations(jumpDecorations);
+      decorateMatch(response.row, response.offset, response.length, true, jumpDecorations);
+      emitSearchResult();
+      requestNearbyHighlights();
+      return;
+    }
+    disposeDecorations(nearbyDecorations);
+    for (const [index, row, offset, length] of response.locations) {
+      if (index !== currentSearchIndex) decorateMatch(row, offset, length, false, nearbyDecorations);
+    }
+  };
+  searchWorker = worker;
+  return worker;
+}
+
+function attachWebglRenderer() {
+  if (!terminal || !props.enableWebgl || !props.visible || webglContextLost) {
+    detachWebglRenderer();
+    return;
+  }
+  if (webglAddon) return;
+  try {
+    const addon = new WebglAddon();
+    addon.onContextLoss(() => {
+      webglContextLost = true;
+      addon.dispose();
+      if (webglAddon === addon) webglAddon = undefined;
+      emit("renderer", "canvas");
+    });
+    terminal.loadAddon(addon);
+    webglAddon = addon;
+    emit("renderer", "webgl");
+  } catch {
+    webglAddon = undefined;
+    emit("renderer", "canvas");
+  }
+}
+
+function detachWebglRenderer() {
+  if (webglAddon) {
+    try {
+      webglAddon.dispose();
+    } catch {
+      // Ignore disposal errors when switching visibility or unmounting.
+    }
+    webglAddon = undefined;
+  }
+  emit("renderer", "canvas");
+}
+
 async function buildSearchSnapshot(requestId: number, term: string) {
   const instance = terminal;
-  const worker = searchWorker;
-  if (!instance || !worker || requestId !== searchCountRequestId || term !== currentSearchTerm) return;
+  if (!instance || !props.visible || requestId !== searchCountRequestId || term !== currentSearchTerm) return;
+  const worker = ensureSearchWorker();
   worker.postMessage({
     type: "start",
     id: requestId,
@@ -998,7 +1116,7 @@ async function buildSearchSnapshot(requestId: number, term: string) {
   let segments: Array<[row: number, text: string, wrapsToNext: boolean]> = [];
   let sliceStartedAt = performance.now();
   for (let row = 0; row < buffer.length; row += 1) {
-    if (requestId !== searchCountRequestId || term !== currentSearchTerm) return;
+    if (!props.visible || requestId !== searchCountRequestId || term !== currentSearchTerm) return;
     const line = buffer.getLine(row);
     if (line) {
       const nextLine = buffer.getLine(row + 1);
@@ -1099,11 +1217,12 @@ function search(
 function jumpToSearchIndex(index: number) {
   const target = Math.trunc(index);
   const count = exactSearchCount ?? (addonSearchCount < props.searchHighlightLimit ? addonSearchCount : undefined);
-  if (userSelectionPointerActive || !currentSearchTerm || !Number.isFinite(target) || target < 0 || (count !== undefined && target >= count) || !searchWorker) return false;
+  if (userSelectionPointerActive || !currentSearchTerm || !Number.isFinite(target) || target < 0 || (count !== undefined && target >= count)) return false;
   allowSearchSelection();
   pendingJumpIndex = target;
+  const worker = ensureSearchWorker();
   if (searchSnapshotReadyId === searchCountRequestId) {
-    searchWorker.postMessage({ type: "locate", id: searchCountRequestId, index: target });
+    worker.postMessage({ type: "locate", id: searchCountRequestId, index: target });
   } else {
     scheduleExactSearchCount(currentSearchTerm, 0);
   }
@@ -1555,48 +1674,9 @@ onMounted(() => {
   fitAddon = new FitAddon();
   searchAddon = new SearchAddon({ highlightLimit: props.searchHighlightLimit });
   guardAutomaticSearchRefresh(searchAddon);
-  searchWorker = new Worker(new URL("./terminalSearch.worker.ts", import.meta.url), { type: "module" });
-  searchWorker.onmessage = (event: MessageEvent<SearchWorkerResponse>) => {
-    const response = event.data;
-    if (response.id !== searchCountRequestId) return;
-    if (response.type === "result") {
-      searchSnapshotReadyId = response.id;
-      exactSearchCount = response.count;
-      if (exactSearchCount <= 0) currentSearchIndex = -1;
-      else if (currentSearchIndex < 0) currentSearchIndex = Math.max(0, addonSearchIndex);
-      else currentSearchIndex %= exactSearchCount;
-      emitSearchResult();
-      if (pendingJumpIndex !== undefined) {
-        if (exactSearchCount <= 0 || pendingJumpIndex >= exactSearchCount) {
-          pendingJumpIndex = undefined;
-          requestNearbyHighlights();
-        } else {
-          searchWorker?.postMessage({ type: "locate", id: response.id, index: pendingJumpIndex });
-        }
-      } else requestNearbyHighlights();
-      return;
-    }
-    if (response.type === "location") {
-      if (pendingJumpIndex === undefined || response.index !== pendingJumpIndex) return;
-      pendingJumpIndex = undefined;
-      currentSearchIndex = response.index;
-      searchAddon?.clearActiveDecoration();
-      disposeDecorations(jumpDecorations);
-      decorateMatch(response.row, response.offset, response.length, true, jumpDecorations);
-      emitSearchResult();
-      requestNearbyHighlights();
-      return;
-    }
-    disposeDecorations(nearbyDecorations);
-    for (const [index, row, offset, length] of response.locations) {
-      if (index !== currentSearchIndex) decorateMatch(row, offset, length, false, nearbyDecorations);
-    }
-  };
-  serializeAddon = new SerializeAddon();
   terminal.loadAddon(fitAddon);
   terminal.loadAddon(new WebLinksAddon());
   terminal.loadAddon(searchAddon);
-  terminal.loadAddon(serializeAddon);
   terminal.open(element);
   if (props.showLineTimestamps) addLineTimestamp(terminal);
   terminal.onSelectionChange(() => {
@@ -1649,30 +1729,13 @@ onMounted(() => {
     emitSearchResult();
     requestNearbyHighlights();
   });
-  if (props.enableWebgl) {
-    try {
-      webglAddon = new WebglAddon();
-      webglAddon.onContextLoss(() => {
-        webglAddon?.dispose();
-        webglAddon = undefined;
-        emit("renderer", "canvas");
-      });
-      terminal.loadAddon(webglAddon);
-      emit("renderer", "webgl");
-    } catch {
-      webglAddon = undefined;
-      emit("renderer", "canvas");
-    }
-  } else emit("renderer", "canvas");
+  attachWebglRenderer();
   if (props.restoreBuffer) terminal.write(props.restoreBuffer);
   terminal.onData((data) => emit("data", data));
   terminal.onWriteParsed(() => {
     if (protectUserSelection) cancelAutomaticSearchRefresh();
-    // Output parsing can clear xterm's selection before this callback runs.
-    // Keep the range captured at mouseup instead of accepting that cleared
-    // state as the new protected selection.
     if (terminal && protectUserSelection && !userSelectionPointerActive) preserveUserSelection(terminal);
-    if (currentSearchTerm) scheduleExactSearchCount(currentSearchTerm, 400);
+    if (currentSearchTerm && props.visible) scheduleExactSearchCount(currentSearchTerm, 400);
   });
   setupTouchScrolling(element, terminal);
   setupFocusBoundary(element, terminal);
@@ -1704,15 +1767,22 @@ watch(() => props.showLineNumbers, async () => {
   scheduleGutterUpdate();
 });
 
+watch(() => props.enableWebgl, () => {
+  attachWebglRenderer();
+});
+
 watch(() => props.visible, async (visible) => {
-  if (!visible) return;
-  // Pane switches only change visibility, so the terminal keeps its canvas and
-  // dimensions while inactive. When a split layout also changes its bounds,
-  // fit synchronously after Vue applies the new style and before the browser's
-  // next paint; otherwise xterm briefly exposes the old-sized canvas.
+  if (!visible) {
+    window.clearTimeout(searchCountTimer);
+    detachWebglRenderer();
+    return;
+  }
   await nextTick();
+  attachWebglRenderer();
   fitNow();
   terminal?.refresh(0, Math.max(0, terminal.rows - 1));
+  scheduleGutterUpdate();
+  if (currentSearchTerm) scheduleExactSearchCount(currentSearchTerm, 120);
 });
 
 onBeforeUnmount(() => {

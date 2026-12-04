@@ -1,10 +1,11 @@
 #pragma once
 
 #include "config/config_store.hpp"
+#include "ssh/network_utils.hpp"
 
 #include <drogon/WebSocketConnection.h>
 
-#include <condition_variable>
+#include <cstddef>
 #include <deque>
 #include <mutex>
 #include <stop_token>
@@ -54,9 +55,11 @@ class TelnetSession
 
     ConfigStore& config_store_;
     std::weak_ptr<drogon::WebSocketConnection> connection_;
+    ssh::network::WakeupPipe wakeup_;
     std::jthread worker_;
+    std::stop_source stop_source_;
     std::mutex mutex_;
-    std::condition_variable condition_;
     std::deque<Command> commands_;
+    std::size_t pending_command_bytes_ = 0;
 };
 } // namespace spacestation::telnet

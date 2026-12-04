@@ -2,11 +2,13 @@
 #include "logging/logger.hpp"
 #include "ssh/network_utils.hpp"
 
+#include <openssl/crypto.h>
+
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -16,7 +18,6 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
-#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -28,6 +29,12 @@ namespace
 {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
+using Socket = ssh::network::NativeSocket;
+constexpr Socket kInvalidSocket = ssh::network::kInvalidSocket;
+constexpr std::size_t kMaxPendingCommandBytes = 4ULL * 1024ULL * 1024ULL;
+constexpr auto kAutoLoginWindow = 15s;
+constexpr auto kSendTimeout = 10s;
+
 constexpr unsigned char kIac = 255;
 constexpr unsigned char kDont = 254;
 constexpr unsigned char kDo = 253;
@@ -43,32 +50,25 @@ constexpr unsigned char kNaws = 31;
 constexpr unsigned char kTerminalTypeIs = 0;
 constexpr unsigned char kTerminalTypeSend = 1;
 
-#ifdef _WIN32
-using Socket = SOCKET;
-constexpr Socket kInvalidSocket = INVALID_SOCKET;
-void CloseSocket(Socket value) { if (value != kInvalidSocket) closesocket(value); }
-#else
-using Socket = int;
-constexpr Socket kInvalidSocket = -1;
-void CloseSocket(Socket value) { if (value != kInvalidSocket) close(value); }
-#endif
+void WipeString(std::string& value) noexcept
+{
+    if (!value.empty())
+    {
+        OPENSSL_cleanse(value.data(), value.size());
+        value.clear();
+    }
+}
 
 class SocketHandle
 {
   public:
-    ~SocketHandle() { CloseSocket(value); }
+    SocketHandle() = default;
+    explicit SocketHandle(Socket fd) noexcept : value(fd) {}
+    SocketHandle(const SocketHandle&) = delete;
+    SocketHandle& operator=(const SocketHandle&) = delete;
+    ~SocketHandle() { ssh::network::CloseSocket(value); }
     Socket value = kInvalidSocket;
 };
-
-void SetNonBlocking(Socket socket_value)
-{
-#ifdef _WIN32
-    u_long enabled = 1;
-    ioctlsocket(socket_value, FIONBIO, &enabled);
-#else
-    fcntl(socket_value, F_SETFL, fcntl(socket_value, F_GETFL, 0) | O_NONBLOCK);
-#endif
-}
 
 bool WouldBlock()
 {
@@ -78,68 +78,6 @@ bool WouldBlock()
 #else
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EINTR;
 #endif
-}
-
-Socket ConnectSocket(const std::string& host, int port, std::stop_token stop_token)
-{
-    const auto deadline = Clock::now() + 15s;
-    const auto addresses = ssh::network::Resolve(host, port, stop_token, deadline,
-        "Telnet 连接已取消。", "Telnet DNS 解析超时。", "无法解析 Telnet 主机");
-    for (const auto& address : addresses)
-    {
-        SocketHandle socket_handle;
-        socket_handle.value = socket(address.family, address.socket_type, address.protocol);
-        if (socket_handle.value == kInvalidSocket) continue;
-        SetNonBlocking(socket_handle.value);
-#ifdef _WIN32
-        const auto address_length = static_cast<int>(address.length);
-#else
-        const auto address_length = static_cast<socklen_t>(address.length);
-#endif
-        if (connect(socket_handle.value, reinterpret_cast<const sockaddr*>(&address.address), address_length) == 0)
-        {
-            return std::exchange(socket_handle.value, kInvalidSocket);
-        }
-        if (!WouldBlock()) continue;
-        while (!stop_token.stop_requested() && Clock::now() < deadline)
-        {
-#ifdef _WIN32
-            fd_set writes;
-            fd_set errors;
-            FD_ZERO(&writes);
-            FD_ZERO(&errors);
-            FD_SET(socket_handle.value, &writes);
-            FD_SET(socket_handle.value, &errors);
-            timeval wait{0, 100'000};
-            const auto ready = select(static_cast<int>(socket_handle.value) + 1, nullptr, &writes, &errors, &wait);
-            if (ready == 0) continue;
-            if (ready < 0) break;
-#else
-            pollfd descriptor{socket_handle.value, POLLOUT, 0};
-            const auto ready = poll(&descriptor, 1, 100);
-            if (ready == 0) continue;
-            if (ready < 0)
-            {
-                if (errno == EINTR) continue;
-                break;
-            }
-#endif
-            int error = 0;
-#ifdef _WIN32
-            int length = sizeof(error);
-#else
-            socklen_t length = sizeof(error);
-#endif
-            if (getsockopt(socket_handle.value, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) == 0 &&
-                error == 0)
-            {
-                return std::exchange(socket_handle.value, kInvalidSocket);
-            }
-            break;
-        }
-    }
-    if (stop_token.stop_requested()) throw std::runtime_error("Telnet 连接已取消。");
-    throw std::runtime_error("无法连接 Telnet 主机或连接超时。");
 }
 
 std::string EscapeIac(std::string_view input)
@@ -180,23 +118,73 @@ std::string WindowSize(int columns, int rows)
 bool SendAll(Socket socket_value, std::string_view data, std::stop_token stop_token)
 {
     std::size_t offset = 0;
+    const auto deadline = Clock::now() + kSendTimeout;
+#ifdef MSG_NOSIGNAL
+    constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+    constexpr int kSendFlags = 0;
+#endif
     while (offset < data.size() && !stop_token.stop_requested())
     {
-        const auto sent = send(socket_value, data.data() + offset,
-                               static_cast<int>(data.size() - offset), 0);
-        if (sent > 0) { offset += static_cast<std::size_t>(sent); continue; }
-        if (!WouldBlock()) return false;
-        std::this_thread::sleep_for(10ms);
+        if (Clock::now() >= deadline) return false;
+        const auto sent =
+            send(socket_value, data.data() + offset, static_cast<int>(data.size() - offset), kSendFlags);
+        if (sent > 0)
+        {
+            offset += static_cast<std::size_t>(sent);
+            continue;
+        }
+        if (sent == 0 || !WouldBlock()) return false;
+#ifdef _WIN32
+        fd_set writes;
+        FD_ZERO(&writes);
+        FD_SET(socket_value, &writes);
+        timeval wait{0, 50'000};
+        select(static_cast<int>(socket_value) + 1, nullptr, &writes, nullptr, &wait);
+#else
+        pollfd descriptor{socket_value, POLLOUT, 0};
+        poll(&descriptor, 1, 50);
+#endif
     }
     return offset == data.size();
 }
 
-std::string Lower(std::string value)
+std::string StripAnsiAndLower(std::string_view input)
 {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char character) {
-        return static_cast<char>(std::tolower(character));
-    });
-    return value;
+    std::string output;
+    output.reserve(input.size());
+    enum class EscState { Normal, Esc, Csi, Osc };
+    EscState state = EscState::Normal;
+    for (std::size_t i = 0; i < input.size(); ++i)
+    {
+        const unsigned char ch = static_cast<unsigned char>(input[i]);
+        if (state == EscState::Normal)
+        {
+            if (ch == 0x1b) state = EscState::Esc;
+            else if (ch >= 0x20 || ch == '\n' || ch == '\r' || ch == '\t')
+                output.push_back(static_cast<char>(std::tolower(ch)));
+        }
+        else if (state == EscState::Esc)
+        {
+            if (ch == '[') state = EscState::Csi;
+            else if (ch == ']') state = EscState::Osc;
+            else state = EscState::Normal;
+        }
+        else if (state == EscState::Csi)
+        {
+            if (ch >= 0x40 && ch <= 0x7e) state = EscState::Normal;
+        }
+        else
+        {
+            if (ch == 0x07) state = EscState::Normal;
+            else if (ch == 0x1b && i + 1 < input.size() && input[i + 1] == '\\')
+            {
+                ++i;
+                state = EscState::Normal;
+            }
+        }
+    }
+    return output;
 }
 
 bool EndsWithPrompt(std::string_view value, std::string_view prompt)
@@ -216,59 +204,87 @@ TelnetSession::~TelnetSession() { Stop(); }
 void TelnetSession::Start(TelnetConnectOptions options)
 {
     Stop();
-    worker_ = std::jthread([this, options = std::move(options)](std::stop_token token) mutable {
+    std::lock_guard lock(mutex_);
+    stop_source_ = std::stop_source{};
+    auto token = stop_source_.get_token();
+    worker_ = std::jthread([this, token, options = std::move(options)](std::stop_token) mutable {
         Run(token, std::move(options));
     });
 }
 
 void TelnetSession::Write(std::string data)
 {
-    std::lock_guard lock(mutex_);
-    commands_.push_back({false, std::move(data), 0, 0});
-    condition_.notify_all();
+    if (data.empty()) return;
+    {
+        std::lock_guard lock(mutex_);
+        if (pending_command_bytes_ + data.size() > kMaxPendingCommandBytes) return;
+        pending_command_bytes_ += data.size();
+        commands_.push_back({false, std::move(data), 0, 0});
+    }
+    wakeup_.Notify();
 }
 
 void TelnetSession::Resize(int columns, int rows)
 {
-    std::lock_guard lock(mutex_);
-    commands_.push_back({true, {}, columns, rows});
-    condition_.notify_all();
+    {
+        std::lock_guard lock(mutex_);
+        commands_.push_back({true, {}, std::clamp(columns, 2, 1000), std::clamp(rows, 2, 1000)});
+    }
+    wakeup_.Notify();
 }
 
 void TelnetSession::RequestStop()
 {
-    if (worker_.joinable()) worker_.request_stop();
-    condition_.notify_all();
+    {
+        std::lock_guard lock(mutex_);
+        stop_source_.request_stop();
+    }
+    wakeup_.Notify();
 }
 
 void TelnetSession::Stop()
 {
-    if (!worker_.joinable()) return;
-    worker_.request_stop();
-    condition_.notify_all();
-    worker_.join();
+    RequestStop();
+    if (worker_.joinable()) worker_.join();
 }
 
 void TelnetSession::SendEvent(const nlohmann::json& event) const
 {
-    if (const auto connection = connection_.lock()) connection->send(event.dump());
+    if (const auto connection = connection_.lock(); connection && connection->connected())
+    {
+        connection->send(event.dump());
+    }
 }
 
 void TelnetSession::Run(std::stop_token stop_token, TelnetConnectOptions options)
 {
+    struct PasswordGuard
+    {
+        std::string& pw;
+        ~PasswordGuard() noexcept { WipeString(pw); }
+    } pw_guard{options.password};
+
     SocketHandle socket_handle;
     try
     {
         SendEvent({{"type", "status"}, {"status", "connecting"}, {"message", "正在连接 Telnet…"}});
-        socket_handle.value = ConnectSocket(options.host, options.port, stop_token);
+        socket_handle.value = ssh::network::ConnectTcp(
+            options.host, options.port, stop_token, Clock::now() + 15s, "Telnet 连接已取消。",
+            "Telnet DNS 解析超时。", "无法解析 Telnet 主机。", "Telnet TCP 连接超时。", "无法连接 Telnet 主机。");
+
         if (options.save_credential && !options.password.empty())
         {
-            config_store_.SaveSshCredential(options.host_id, {{"method", "password"}, {"password", options.password},
-                                                              {"privateKey", ""}, {"passphrase", ""}});
+            config_store_.SaveSshCredential(options.host_id, {{"method", "password"},
+                                                              {"password", options.password},
+                                                              {"privateKey", ""},
+                                                              {"passphrase", ""}});
         }
-        if (!SendAll(socket_handle.value, Negotiation(kWill, kTerminalType) + Negotiation(kWill, kNaws) +
-                                          Negotiation(kDo, kSuppressGoAhead) + Negotiation(kWill, kSuppressGoAhead) +
-                                          WindowSize(options.columns, options.rows), stop_token))
+
+        // Offer capabilities; wait for peer's IAC DO NAWS before sending subnegotiation (RFC 1073).
+        if (!SendAll(socket_handle.value,
+                     Negotiation(kWill, kTerminalType) + Negotiation(kWill, kNaws) +
+                         Negotiation(kDo, kSuppressGoAhead) + Negotiation(kWill, kSuppressGoAhead),
+                     stop_token))
         {
             throw std::runtime_error("Telnet 初始化协商发送失败。");
         }
@@ -278,36 +294,69 @@ void TelnetSession::Run(std::stop_token stop_token, TelnetConnectOptions options
         std::array<bool, 256> local_enabled{};
         std::array<bool, 256> remote_enabled{};
         local_enabled[kTerminalType] = true;
-        local_enabled[kNaws] = true;
         local_enabled[kSuppressGoAhead] = true;
         remote_enabled[kSuppressGoAhead] = true;
+
+        int current_columns = std::clamp(options.columns, 2, 1000);
+        int current_rows = std::clamp(options.rows, 2, 1000);
 
         enum class ParseState { Data, Iac, Option, Sub, SubIac };
         ParseState parse_state = ParseState::Data;
         unsigned char negotiation_action = 0;
         std::string subnegotiation;
         std::string prompt_buffer;
+        const auto auto_login_deadline = Clock::now() + kAutoLoginWindow;
         bool username_sent = options.username.empty();
         bool password_sent = options.password.empty();
         std::array<char, 32768> buffer{};
         while (!stop_token.stop_requested())
         {
+            if ((!username_sent || !password_sent) && Clock::now() >= auto_login_deadline)
+            {
+                username_sent = true;
+                password_sent = true;
+                WipeString(options.password);
+                prompt_buffer.clear();
+            }
+
             std::deque<Command> commands;
             {
                 std::lock_guard lock(mutex_);
                 commands.swap(commands_);
+                pending_command_bytes_ = 0;
             }
             for (auto& command : commands)
             {
-                const auto data = command.resize ? WindowSize(command.columns, command.rows) : EscapeIac(command.data);
-                if (!SendAll(socket_handle.value, data, stop_token)) throw std::runtime_error("Telnet 写入失败。");
+                if (command.resize)
+                {
+                    current_columns = command.columns;
+                    current_rows = command.rows;
+                    if (local_enabled[kNaws])
+                    {
+                        if (!SendAll(socket_handle.value, WindowSize(current_columns, current_rows), stop_token))
+                            throw std::runtime_error("Telnet 窗口大小写入失败。");
+                    }
+                }
+                else
+                {
+                    // Once the user starts typing manually, never auto-inject stored credentials later.
+                    if (!username_sent || !password_sent)
+                    {
+                        username_sent = true;
+                        password_sent = true;
+                        WipeString(options.password);
+                        prompt_buffer.clear();
+                    }
+                    if (!SendAll(socket_handle.value, EscapeIac(command.data), stop_token))
+                        throw std::runtime_error("Telnet 写入失败。");
+                }
             }
 
 #ifdef _WIN32
             fd_set reads;
             FD_ZERO(&reads);
             FD_SET(socket_handle.value, &reads);
-            timeval wait{0, 50'000};
+            timeval wait{0, 20'000};
             const auto ready = select(static_cast<int>(socket_handle.value) + 1, &reads, nullptr, nullptr, &wait);
             if (ready < 0)
             {
@@ -316,14 +365,31 @@ void TelnetSession::Run(std::stop_token stop_token, TelnetConnectOptions options
             }
             if (ready == 0) continue;
 #else
-            pollfd descriptor{socket_handle.value, POLLIN, 0};
-            const auto ready = poll(&descriptor, 1, 50);
-            if (ready < 0)
+            const int wait_ms = wakeup_.Valid() ? 500 : 20;
+            if (wakeup_.Valid())
             {
-                if (errno == EINTR) continue;
-                throw std::runtime_error("Telnet 连接读取失败。");
+                pollfd descriptors[2]{{socket_handle.value, POLLIN, 0}, {wakeup_.ReadFd(), POLLIN, 0}};
+                const auto ready = poll(descriptors, 2, wait_ms);
+                if (ready < 0)
+                {
+                    if (errno == EINTR) continue;
+                    throw std::runtime_error("Telnet 连接读取失败。");
+                }
+                if (ready == 0) continue;
+                if ((descriptors[1].revents & POLLIN) != 0) wakeup_.Drain();
+                if ((descriptors[0].revents & (POLLIN | POLLERR | POLLHUP)) == 0) continue;
             }
-            if (ready == 0) continue;
+            else
+            {
+                pollfd descriptor{socket_handle.value, POLLIN, 0};
+                const auto ready = poll(&descriptor, 1, wait_ms);
+                if (ready < 0)
+                {
+                    if (errno == EINTR) continue;
+                    throw std::runtime_error("Telnet 连接读取失败。");
+                }
+                if (ready == 0) continue;
+            }
 #endif
             const auto count = recv(socket_handle.value, buffer.data(), static_cast<int>(buffer.size()), 0);
             if (count == 0) break;
@@ -358,55 +424,34 @@ void TelnetSession::Run(std::stop_token stop_token, TelnetConnectOptions options
                     {
                         if (accepted_remote)
                         {
-                            if (!remote_enabled[value])
-                            {
-                                remote_enabled[value] = true;
-                                response = kDo;
-                            }
+                            if (!remote_enabled[value]) { remote_enabled[value] = true; response = kDo; }
                         }
-                        else
-                        {
-                            remote_enabled[value] = false;
-                            response = kDont;
-                        }
+                        else { remote_enabled[value] = false; response = kDont; }
                     }
                     else if (negotiation_action == kWont)
                     {
-                        if (remote_enabled[value])
-                        {
-                            remote_enabled[value] = false;
-                            response = kDont;
-                        }
+                        if (remote_enabled[value]) { remote_enabled[value] = false; response = kDont; }
                     }
                     else if (negotiation_action == kDo)
                     {
                         if (accepted_local)
                         {
-                            if (!local_enabled[value])
-                            {
-                                local_enabled[value] = true;
-                                response = kWill;
-                            }
+                            if (!local_enabled[value]) { local_enabled[value] = true; response = kWill; }
                         }
-                        else
-                        {
-                            local_enabled[value] = false;
-                            response = kWont;
-                        }
+                        else { local_enabled[value] = false; response = kWont; }
                     }
                     else if (negotiation_action == kDont)
                     {
-                        if (local_enabled[value])
-                        {
-                            local_enabled[value] = false;
-                            response = kWont;
-                        }
+                        if (local_enabled[value]) { local_enabled[value] = false; response = kWont; }
                     }
                     if (response && !SendAll(socket_handle.value, Negotiation(*response, value), stop_token))
                         throw std::runtime_error("Telnet 协商写入失败。");
-                    if (negotiation_action == kDo && value == kNaws &&
-                        !SendAll(socket_handle.value, WindowSize(options.columns, options.rows), stop_token))
-                        throw std::runtime_error("Telnet 窗口大小写入失败。");
+                    if (negotiation_action == kDo && value == kNaws)
+                    {
+                        local_enabled[kNaws] = true;
+                        if (!SendAll(socket_handle.value, WindowSize(current_columns, current_rows), stop_token))
+                            throw std::runtime_error("Telnet 窗口大小写入失败。");
+                    }
                     parse_state = ParseState::Data;
                 }
                 else if (parse_state == ParseState::Sub)
@@ -423,9 +468,13 @@ void TelnetSession::Run(std::stop_token stop_token, TelnetConnectOptions options
                             static_cast<unsigned char>(subnegotiation[1]) == kTerminalTypeSend)
                         {
                             const std::string terminal = "xterm-256color";
-                            if (!SendAll(socket_handle.value, std::string{static_cast<char>(kIac), static_cast<char>(kSb),
-                                static_cast<char>(kTerminalType), static_cast<char>(kTerminalTypeIs)} + terminal +
-                                std::string{static_cast<char>(kIac), static_cast<char>(kSe)}, stop_token))
+                            if (!SendAll(socket_handle.value,
+                                         std::string{static_cast<char>(kIac), static_cast<char>(kSb),
+                                                     static_cast<char>(kTerminalType),
+                                                     static_cast<char>(kTerminalTypeIs)} +
+                                             terminal +
+                                             std::string{static_cast<char>(kIac), static_cast<char>(kSe)},
+                                         stop_token))
                                 throw std::runtime_error("Telnet 终端类型写入失败。");
                         }
                         parse_state = ParseState::Data;
@@ -441,35 +490,40 @@ void TelnetSession::Run(std::stop_token stop_token, TelnetConnectOptions options
             }
             if (!output.empty())
             {
-                if (const auto connection = connection_.lock()) connection->send(output, drogon::WebSocketMessageType::Binary);
-                prompt_buffer += Lower(output);
-                if (prompt_buffer.size() > 2048) prompt_buffer.erase(0, prompt_buffer.size() - 2048);
-                if (!username_sent && (EndsWithPrompt(prompt_buffer, "login:") ||
-                                        EndsWithPrompt(prompt_buffer, "username:") ||
-                                        EndsWithPrompt(prompt_buffer, "user:")))
+                if (const auto connection = connection_.lock(); connection && connection->connected())
                 {
-                    if (!SendAll(socket_handle.value, EscapeIac(options.username + "\r\n"), stop_token))
-                        throw std::runtime_error("Telnet 用户名发送失败。");
-                    username_sent = true;
-                    prompt_buffer.clear();
+                    connection->send(output, drogon::WebSocketMessageType::Binary);
                 }
-                else if (!password_sent && (EndsWithPrompt(prompt_buffer, "password:") ||
-                                             EndsWithPrompt(prompt_buffer, "passcode:")))
+                if (!username_sent || !password_sent)
                 {
-                    if (!SendAll(socket_handle.value, EscapeIac(options.password + "\r\n"), stop_token))
-                        throw std::runtime_error("Telnet 密码发送失败。");
-                    password_sent = true;
-                    std::fill(options.password.begin(), options.password.end(), '\0');
-                    prompt_buffer.clear();
+                    prompt_buffer += StripAnsiAndLower(output);
+                    if (prompt_buffer.size() > 2048) prompt_buffer.erase(0, prompt_buffer.size() - 2048);
+                    if (!username_sent && (EndsWithPrompt(prompt_buffer, "login:") ||
+                                           EndsWithPrompt(prompt_buffer, "username:") ||
+                                           EndsWithPrompt(prompt_buffer, "user:")))
+                    {
+                        if (!SendAll(socket_handle.value, EscapeIac(options.username + "\r\n"), stop_token))
+                            throw std::runtime_error("Telnet 用户名发送失败。");
+                        username_sent = true;
+                        prompt_buffer.clear();
+                    }
+                    else if (!password_sent && (EndsWithPrompt(prompt_buffer, "password:") ||
+                                                EndsWithPrompt(prompt_buffer, "passcode:")))
+                    {
+                        if (!SendAll(socket_handle.value, EscapeIac(options.password + "\r\n"), stop_token))
+                            throw std::runtime_error("Telnet 密码发送失败。");
+                        password_sent = true;
+                        WipeString(options.password);
+                        prompt_buffer.clear();
+                    }
                 }
             }
         }
-        std::fill(options.password.begin(), options.password.end(), '\0');
-        if (!stop_token.stop_requested()) SendEvent({{"type", "status"}, {"status", "closed"}, {"message", "Telnet 连接已关闭"}});
+        if (!stop_token.stop_requested())
+            SendEvent({{"type", "status"}, {"status", "closed"}, {"message", "Telnet 连接已关闭"}});
     }
     catch (const std::exception& error)
     {
-        std::fill(options.password.begin(), options.password.end(), '\0');
         if (!stop_token.stop_requested()) SendEvent({{"type", "error"}, {"message", error.what()}});
     }
 }

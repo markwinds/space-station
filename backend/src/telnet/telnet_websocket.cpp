@@ -93,6 +93,7 @@ void TelnetWebSocketController::handleNewConnection(const drogon::HttpRequestPtr
         connection->shutdown(drogon::CloseCode::kViolation, "Telnet terminal requires HTTPS");
         return;
     }
+    connection->setPingMessage("space-station", std::chrono::seconds(20));
     connection->setContext(std::make_shared<ConnectionState>());
     connection->send(nlohmann::json({{"type", "ready"}}).dump());
 }
@@ -160,10 +161,10 @@ void TelnetWebSocketController::handleNewMessage(const drogon::WebSocketConnecti
         auto session = std::make_shared<TelnetSession>(config_store_, connection);
         {
             std::lock_guard lock(sessions_mutex_);
+            session->Start(std::move(options));
             active_sessions_.insert(session);
         }
         state->session = session;
-        session->Start(std::move(options));
     }
     catch (const std::exception&)
     {
