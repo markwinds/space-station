@@ -401,6 +401,7 @@ void HttpServer::Start()
 
     drogon::app().setThreadNum(std::max(2u, std::thread::hardware_concurrency()));
     drogon::app().setClientMaxBodySize(kMaximumHttpRequestBodySize);
+    drogon::app().setIdleConnectionTimeout(300);
     drogon::app().enableGzip(true);
     drogon::app().enableBrotli(true);
     drogon::app().disableSigtermHandling();
@@ -1230,17 +1231,6 @@ void HttpServer::RegisterRoutes()
                 callback(JsonResponse({{"code", "missing_host_or_file"}}, drogon::k400BadRequest));
                 return;
             }
-            struct GuardedCallback
-            {
-                std::atomic<bool> replied{false};
-                std::function<void(const drogon::HttpResponsePtr&)> fn;
-                void Send(const drogon::HttpResponsePtr& response)
-                {
-                    if (!replied.exchange(true)) fn(response);
-                }
-            };
-            auto guarded = std::make_shared<GuardedCallback>();
-            guarded->fn = std::move(callback);
             try
             {
                 const auto& file = files.front();
@@ -1258,28 +1248,13 @@ void HttpServer::RegisterRoutes()
                 {
                     throw std::invalid_argument("上传分块范围无效。");
                 }
-                sftp_service_.StartUploadChunk(
-                    upload_id,
-                    host_id,
-                    destination,
-                    offset,
-                    total_size,
-                    std::move(content),
-                    [guarded, offset, total_size, uploaded_size](const std::string& error) {
-                        if (!error.empty())
-                        {
-                            guarded->Send(JsonResponse({{"ok", false}, {"message", error}}, drogon::k400BadRequest));
-                            return;
-                        }
-                        guarded->Send(JsonResponse({{"ok", true},
-                                                    {"acceptedBytes", offset + uploaded_size},
-                                                    {"uploadedBytes", offset + uploaded_size},
-                                                    {"totalBytes", total_size}}));
-                    });
+                const auto result = sftp_service_.StartUploadChunk(
+                    upload_id, host_id, destination, offset, total_size, std::move(content));
+                callback(JsonResponse(result));
             }
             catch (const std::exception& error)
             {
-                guarded->Send(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
             }
         },
         {drogon::Post});

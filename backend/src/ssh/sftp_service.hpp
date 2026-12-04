@@ -29,13 +29,12 @@ class SftpService
     void Remove(const std::string& host_id, const std::string& path, bool directory) const;
     void Rename(const std::string& host_id, const std::string& from, const std::string& to) const;
 
-    void StartUploadChunk(const std::string& upload_id,
-                          const std::string& host_id,
-                          const std::string& path,
-                          std::uint64_t offset,
-                          std::uint64_t total_size,
-                          std::string content,
-                          std::function<void(const std::string&)> on_complete);
+    nlohmann::json StartUploadChunk(const std::string& upload_id,
+                                    const std::string& host_id,
+                                    const std::string& path,
+                                    std::uint64_t offset,
+                                    std::uint64_t total_size,
+                                    std::string content);
     nlohmann::json UploadState(const std::string& upload_id) const;
     void RemoveUpload(const std::string& upload_id, bool cancel = false);
 
