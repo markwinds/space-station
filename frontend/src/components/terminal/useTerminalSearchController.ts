@@ -127,17 +127,24 @@ export function useTerminalSearchController<T extends SearchableTerminalPane>(
   }
 
   function handleTerminalShortcut(event: KeyboardEvent): boolean {
+    if (event.key === "Escape" && showSearch.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch();
+      return true;
+    }
     const active = options.getActivePane();
     if (!active || (options.isTerminalVisible && !options.isTerminalVisible())) return false;
-    if (!(event.ctrlKey || event.metaKey)) return false;
     const key = event.key.toLowerCase();
-    if (key === "f") {
+    const isMetaShortcut = event.metaKey && !event.ctrlKey && !event.altKey;
+    const isCtrlShiftShortcut = event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey;
+    if ((isMetaShortcut || isCtrlShiftShortcut) && key === "f") {
       event.preventDefault();
       event.stopPropagation();
       toggleSearch();
       return true;
     }
-    if (key === "g" && options.isLineNumbersEnabled()) {
+    if ((isMetaShortcut || isCtrlShiftShortcut) && key === "g" && options.isLineNumbersEnabled()) {
       event.preventDefault();
       event.stopPropagation();
       active.terminalView?.openGotoLine();

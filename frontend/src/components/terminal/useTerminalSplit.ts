@@ -266,12 +266,25 @@ export function useTerminalSplit(activeId: Ref<string>, availableIds: () => stri
     return true;
   }
 
-  function closeFocusedPane() {
+  function closePane(id: string) {
     if (!layout.value || !isSplit.value) return;
-    const result = removePane(layout.value, activeId.value);
+    const result = removePane(layout.value, id);
     if (!result.node) return;
     layout.value = result.node;
-    activeId.value = result.focusId || firstPaneId(result.node);
+    if (activeId.value === id || !collectPaneIds(result.node).includes(activeId.value)) {
+      activeId.value = result.focusId || firstPaneId(result.node);
+    }
+    persist();
+  }
+
+  function closeFocusedPane() {
+    closePane(activeId.value);
+  }
+
+  function maximizePane(id: string) {
+    if (!availableIds().includes(id)) return;
+    layout.value = leaf(id);
+    activeId.value = id;
     persist();
   }
 
@@ -452,7 +465,9 @@ export function useTerminalSplit(activeId: Ref<string>, availableIds: () => stri
     resizingBranchId,
     splitLabel,
     split,
+    closePane,
     closeFocusedPane,
+    maximizePane,
     closeSplit,
     focusPane,
     movePaneTo,

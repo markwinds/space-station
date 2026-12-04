@@ -175,7 +175,7 @@ const dialogStyle = { width: "var(--terminal-dialog-width, min(560px, calc(100vw
 
 .ssh-dialog-hint {
   margin: -5px 0 0;
-  color: #74838d;
+  color: #93a6b2;
   font-size: 12px;
 }
 </style>

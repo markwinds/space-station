@@ -120,9 +120,9 @@ const dialogStyle = { width: "var(--terminal-dialog-width, min(860px, calc(100vw
 .terminal-settings-card {
   min-width: 0;
   padding: 14px 14px 10px;
-  border: 1px solid #dfe5e8;
+  border: 1px solid #2b3a44;
   border-radius: 9px;
-  background: #f8fafb;
+  background: #121a20;
 }
 
 .terminal-settings-card--wide {
@@ -131,7 +131,7 @@ const dialogStyle = { width: "var(--terminal-dialog-width, min(860px, calc(100vw
 
 .terminal-settings-card h3 {
   margin: 0 0 10px;
-  color: #34434d;
+  color: #dce7ec;
   font-size: 14px;
 }
 
@@ -194,7 +194,7 @@ const dialogStyle = { width: "var(--terminal-dialog-width, min(860px, calc(100vw
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  color: #687783;
+  color: #95a9b5;
   font-size: 12px;
 }
 

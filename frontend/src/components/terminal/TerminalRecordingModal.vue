@@ -64,7 +64,7 @@ function confirm() {
 
 .terminal-recording-options p {
   margin: 4px 0 0;
-  color: #687783;
+  color: #93a6b2;
   font-size: 12px;
 }
 

@@ -1,5 +1,5 @@
 <template>
-  <div class="terminal-search-bar">
+  <div class="terminal-search-bar" @keydown.esc.prevent.stop="$emit('close')">
     <n-input
       ref="input"
       class="terminal-search-query"

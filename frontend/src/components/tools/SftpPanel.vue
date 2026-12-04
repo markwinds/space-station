@@ -1,5 +1,5 @@
 <template>
-  <div class="sftp-panel">
+  <div class="sftp-panel" :class="{ 'sftp-panel--compact': compact }">
     <div class="sftp-toolbar">
       <nav class="sftp-breadcrumb" :title="currentPath" aria-label="当前远程路径">
         <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path">
@@ -186,7 +186,7 @@ import {
   type SshHost,
 } from "@/api";
 
-const props = defineProps<{ host: SshHost }>();
+const props = defineProps<{ host: SshHost; compact?: boolean }>();
 defineEmits<{ (event: "request-credentials"): void }>();
 
 const message = useMessage();
@@ -857,6 +857,18 @@ function errorText(error: unknown, fallback: string) {
 .sftp-action:disabled { color: #52616b; cursor: not-allowed; }
 .sftp-action--downloading { color: #b9e3df; font-weight: 750; font-variant-numeric: tabular-nums; }
 .sftp-action--danger { color: #c97b81; }
+.sftp-panel--compact .sftp-list-header,
+.sftp-panel--compact .sftp-row {
+  min-width: 0;
+  grid-template-columns: minmax(120px, 1fr) 78px 136px;
+}
+.sftp-panel--compact .sftp-list-header > :nth-child(3),
+.sftp-panel--compact .sftp-row > :nth-child(3) {
+  display: none;
+}
+.sftp-panel--compact .sftp-actions {
+  gap: 8px;
+}
 .sftp-empty { min-height: 220px; display: grid; place-content: center; justify-items: center; gap: 12px; color: #71808b; }
 .sftp-empty--error { color: #c77a80; }
 .sftp-dialog-actions { display: flex; justify-content: flex-end; gap: 9px; }

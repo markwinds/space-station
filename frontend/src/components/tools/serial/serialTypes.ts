@@ -4,6 +4,7 @@ import type { TerminalRenderer, WebTerminalHandle } from "@/components/terminal/
 export type Location = "browser" | "shared" | "server" | "tcp";
 export type SessionStatus = "connecting" | "open" | "closed" | "error";
 export type SendMode = "text" | "hex";
+export type ReceiveMode = "text" | "hex";
 export type LineEnding = "none" | "lf" | "crlf";
 
 export interface SerialSettings {
@@ -126,6 +127,10 @@ export interface SerialSession {
   error: string;
   closing: boolean;
   reconnecting: boolean;
+  rxBytes: number;
+  txBytes: number;
+  dtr: boolean;
+  rts: boolean;
   history: ByteRing;
   renderQueue: SerialRenderQueue;
   socket?: WebSocket;
@@ -155,8 +160,20 @@ export interface SerialView extends TerminalRecordingTarget {
   sessionKey: string;
   title: string;
   command: string;
+  commandHistory: string[];
   sendMode: SendMode;
+  receiveMode: ReceiveMode;
   lineEnding: LineEnding;
+  paused: boolean;
+  pauseBuffer: ByteRing;
+  pauseDroppedBytes: number;
+  pauseBufferedBytes: number;
+  hexColumnCount: number;
+  repeatEnabled: boolean;
+  repeatIntervalMs: number;
+  repeatTimer?: number;
+  ctrlModifier: boolean;
+  altModifier: boolean;
   terminalView?: WebTerminalHandle;
   clipboardCleanup?: () => void;
   renderer: TerminalRenderer;
@@ -191,6 +208,7 @@ export const lineEndingOptions = [
 export const browserSerialBufferSize = 8 * 1024 * 1024;
 export const serialHistoryBytes = 512 * 1024;
 export const serialRenderQueueBytes = 2 * 1024 * 1024;
+export const serialPauseBufferBytes = 1024 * 1024;
 export const serialRenderBatchBytes = 64 * 1024;
 export const serialRelayMaximumBufferedBytes = 4 * 1024 * 1024;
 export const maximumConsecutiveSerialReadErrors = 12;
@@ -223,6 +241,35 @@ export function settingsMatch(left: SerialSettings, right: SerialSettings): bool
     && left.stopBits === right.stopBits
     && left.parity === right.parity
     && left.flowControl === right.flowControl;
+}
+
+export function formatSerialFrameSummary(settings: SerialSettings): string {
+  const parityCode = settings.parity === "even" ? "E" : settings.parity === "odd" ? "O" : "N";
+  return `${settings.dataBits}${parityCode}${settings.stopBits}`;
+}
+
+export function formatByteCount(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatHexOutput(bytes: Uint8Array, startColumn = 0): { text: string; nextColumn: number } {
+  const parts: string[] = [];
+  let column = startColumn;
+  for (let index = 0; index < bytes.byteLength; index += 1) {
+    const hex = bytes[index].toString(16).toUpperCase().padStart(2, "0");
+    if (column > 0) {
+      parts.push(column === 8 ? "  " : " ");
+    }
+    parts.push(hex);
+    column += 1;
+    if (column >= 16) {
+      parts.push("\r\n");
+      column = 0;
+    }
+  }
+  return { text: parts.join(""), nextColumn: column };
 }
 
 export function statusText(session: SerialSession): string {

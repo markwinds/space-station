@@ -1,4 +1,5 @@
 <template>
+  <n-config-provider :theme="terminalDarkTheme" :theme-overrides="terminalDarkThemeOverrides" abstract>
   <div class="ssh-app" :class="{ 'ssh-app--terminal-open': activeTabId, 'ssh-app--sidebar-collapsed': sidebarCollapsed }" :style="mobileViewportStyle">
     <ssh-host-sidebar
       :hosts="hosts"
@@ -59,11 +60,6 @@
         </div>
         <div v-if="activeTab" class="ssh-tab-actions">
           <span class="ssh-status-text" :class="activeTab.status">{{ activeTab.message }}</span>
-          <terminal-renderer-badge
-            v-if="activePane === 'terminal'"
-            class="ssh-desktop-action ssh-renderer-status"
-            :renderer="activeTab.renderer"
-          />
           <terminal-split-button
             class="ssh-desktop-action ssh-split-trigger"
             :can-split="terminalSplit.canSplit.value"
@@ -84,19 +80,22 @@
             重连
           </n-button>
           <terminal-action-bar
-            v-if="activePane === 'terminal'"
+            v-if="isTerminalPaneVisible"
             class="ssh-desktop-action"
+            clearable
             download
             :recording="activeTab.recording"
+            :renderer="activeTab.renderer"
             settings
             @search="searchController.toggleSearch"
             @snippets="snippetsController.openSnippets"
+            @clear="clearActiveTerminal"
             @download="downloadCurrentShell(activeTab)"
             @recording="toggleRecording(activeTab)"
             @settings="settingsController.openTerminalSettings"
           />
           <terminal-plugin-entry
-            v-if="activePane === 'terminal' && !isTelnet(activeTab.host)"
+            v-if="isTerminalPaneVisible && !isTelnet(activeTab.host)"
             transport="ssh"
             :target="activeTab.host.id"
           />
@@ -105,13 +104,14 @@
           </n-dropdown>
           <div class="ssh-pane-switch">
             <button type="button" :class="{ active: activePane === 'terminal' }" @click="showTerminalPane">终端</button>
+            <button v-if="!isTelnet(activeTab.host)" class="ssh-pane-switch-split" type="button" :class="{ active: activePane === 'split' }" title="终端与 SFTP 文件同屏对照" @click="showSplitSftpPane">同屏</button>
             <button v-if="!isTelnet(activeTab.host)" type="button" :class="{ active: activePane === 'sftp' }" @click="showSftpPane">文件</button>
           </div>
         </div>
       </div>
 
       <terminal-search-bar
-        v-if="activeTab && activePane === 'terminal' && searchController.showSearch.value"
+        v-if="activeTab && isTerminalPaneVisible && searchController.showSearch.value"
         :ref="setSearchInputRef"
         v-model:query="searchController.searchQuery.value"
         v-model:target-index="searchController.searchTargetIndex.value"
@@ -145,116 +145,141 @@
       </section>
 
       <div
-        v-show="tabs.length > 0 && activePane === 'terminal'"
-        ref="terminalSplitContainerRef"
-        class="ssh-terminal-split"
-        :class="{
-          'is-split': terminalSplit.isSplit.value,
-          'is-resizing': terminalSplit.resizing.value,
-        }"
+        v-show="tabs.length > 0"
+        class="ssh-workspace-body"
+        :class="{ 'ssh-workspace-body--split': activePane === 'split' }"
       >
-        <div
-          v-for="tab in tabs"
-          :key="tab.id"
-          class="ssh-terminal-pane"
-          :class="{
-            focused: terminalSplit.isPaneFocused(tab.id),
-            'is-pane-hidden': !terminalSplit.isPaneVisible(tab.id),
-            'is-pane-drop-target': draggedTabId && paneDropTargetId === tab.id,
-            'split-pane-bound': terminalSplit.isSplit.value && terminalSplit.isPaneVisible(tab.id),
-          }"
-          :aria-hidden="!terminalSplit.isPaneVisible(tab.id)"
-          :style="terminalSplit.paneStyle(tab.id)"
-          @pointerdown.capture="terminalSplit.focusPane(tab.id)"
-          @dragover.prevent="handlePaneDragOver($event, tab.id)"
-          @dragleave="handlePaneDragLeave($event, tab.id)"
-          @drop.prevent.stop="handlePaneDrop($event, tab.id)"
-        >
-          <web-terminal
-            class="ssh-terminal"
-            :scrollback="terminalSettings.scrollbackLines"
-            :font-family="terminalSettings.fontFamily"
-            :font-size="terminalSettings.fontSize"
-            :line-height="terminalSettings.lineHeight"
-            :letter-spacing="terminalSettings.letterSpacing"
-            :theme="settingsController.currentTerminalTheme.value"
-            :show-line-numbers="terminalSettings.showLineNumbers"
-            :show-line-timestamps="terminalSettings.showLineTimestamps"
-            :copy-on-select="terminalSettings.copyOnSelect"
-            :visible="terminalSplit.isPaneVisible(tab.id) && activePane === 'terminal'"
-            :restore-buffer="tab.restoreBuffer"
-            :search-highlight-limit="searchController.highlightLimit"
-            @ready="handleTerminalReady(tab, $event)"
-            @data="handleTerminalData(tab, $event)"
-            @resize="handleTerminalResize(tab, $event)"
-            @renderer="updateRenderer(tab, $event)"
-            @search-results="updateTabSearchResults(tab, $event)"
-            @user-selection-start="searchController.cancelPendingSearch"
-            @copy-error="settingsController.warnClipboardAccess('浏览器不允许复制终端选区，请检查站点剪贴板权限')"
-          />
+        <div v-show="isTerminalPaneVisible" class="ssh-terminal-column">
+          <div
+            ref="terminalSplitContainerRef"
+            class="ssh-terminal-split"
+            :class="{
+              'is-split': terminalSplit.isSplit.value,
+              'is-resizing': terminalSplit.resizing.value,
+            }"
+          >
+            <div
+              v-for="tab in tabs"
+              :key="tab.id"
+              class="ssh-terminal-pane"
+              :class="{
+                focused: terminalSplit.isPaneFocused(tab.id),
+                'is-pane-hidden': !terminalSplit.isPaneVisible(tab.id),
+                'is-pane-drop-target': draggedTabId && paneDropTargetId === tab.id,
+                'split-pane-bound': terminalSplit.isSplit.value && terminalSplit.isPaneVisible(tab.id),
+              }"
+              :aria-hidden="!terminalSplit.isPaneVisible(tab.id)"
+              :style="terminalSplit.paneStyle(tab.id)"
+              @pointerdown.capture="terminalSplit.focusPane(tab.id)"
+              @dragover.prevent="handlePaneDragOver($event, tab.id)"
+              @dragleave="handlePaneDragLeave($event, tab.id)"
+              @drop.prevent.stop="handlePaneDrop($event, tab.id)"
+            >
+              <terminal-pane-header
+                v-if="terminalSplit.isSplit.value"
+                :title="tabTitle(tab)"
+                :badge="hostProtocolLabel(tab.host)"
+                :status="tab.status"
+                :focused="terminalSplit.isPaneFocused(tab.id)"
+                @focus="activateTab(tab.id)"
+                @maximize="maximizeSplitPane(tab.id)"
+                @close-pane="closeSplitPane(tab.id)"
+              />
+              <web-terminal
+                class="ssh-terminal"
+                :scrollback="terminalSettings.scrollbackLines"
+                :font-family="terminalSettings.fontFamily"
+                :font-size="terminalSettings.fontSize"
+                :line-height="terminalSettings.lineHeight"
+                :letter-spacing="terminalSettings.letterSpacing"
+                :theme="settingsController.currentTerminalTheme.value"
+                :show-line-numbers="terminalSettings.showLineNumbers"
+                :show-line-timestamps="terminalSettings.showLineTimestamps"
+                :copy-on-select="terminalSettings.copyOnSelect"
+                :visible="terminalSplit.isPaneVisible(tab.id) && isTerminalPaneVisible"
+                :restore-buffer="tab.restoreBuffer"
+                :search-highlight-limit="searchController.highlightLimit"
+                @ready="handleTerminalReady(tab, $event)"
+                @data="handleTerminalData(tab, $event)"
+                @resize="handleTerminalResize(tab, $event)"
+                @renderer="updateRenderer(tab, $event)"
+                @search-results="updateTabSearchResults(tab, $event)"
+                @user-selection-start="searchController.cancelPendingSearch"
+                @copy-error="settingsController.warnClipboardAccess('浏览器不允许复制终端选区，请检查站点剪贴板权限')"
+              />
+            </div>
+            <div
+              v-for="divider in terminalSplit.dividers.value"
+              :key="divider.id"
+              class="ssh-terminal-divider"
+              :class="[`is-${divider.direction}`, { active: terminalSplit.resizingBranchId.value === divider.id }]"
+              :style="divider.style"
+              role="separator"
+              :aria-orientation="divider.direction === 'columns' ? 'vertical' : 'horizontal'"
+              title="拖动调整分屏比例"
+              @pointerdown="terminalSplit.startResize($event, divider.id)"
+              @pointermove="terminalSplit.resize"
+              @pointerup="finishTerminalSplitResize"
+              @pointercancel="finishTerminalSplitResize"
+            />
+          </div>
           <terminal-special-key-bar
-            :ctrl="tab.ctrlModifier"
-            :alt="tab.altModifier"
-            :disabled="tab.status !== 'connected'"
-            @key="sendSpecialKey(tab, $event)"
-            @modifier="toggleTerminalModifier(tab, $event)"
-            @focus="tab.terminal?.focus()"
+            v-if="activeTab"
+            :ctrl="activeTab.ctrlModifier"
+            :alt="activeTab.altModifier"
+            :disabled="activeTab.status !== 'connected'"
+            @key="sendSpecialKey(activeTab, $event)"
+            @modifier="toggleTerminalModifier(activeTab, $event)"
+            @focus="activeTab.terminal?.focus()"
           />
           <terminal-command-panel
+            v-if="activeTab"
+            class="ssh-shared-command-panel"
+            :class="{ 'is-mobile-visible': showMobileCommandPanel }"
+            :style="terminalSplit.tabStyle(activeTab.id)"
             :show-quick="snippetsController.showQuickSnippets.value"
             :show-composer="terminalSettings.showCommandComposer"
             :snippets="snippetsController.pinnedSnippets.value"
+            :target-label="terminalSplit.isSplit.value ? tabTitle(activeTab) : ''"
             @toggle-quick="snippetsController.toggleQuickSnippets"
             @toggle-composer="settingsController.toggleCommandComposer"
-            @use-snippet="useSnippet(tab, $event, false)"
+            @use-snippet="useSnippet(activeTab, $event, false)"
           >
             <template #composer>
               <div class="ssh-command-editor">
                 <n-input
-                  v-model:value="tab.commandDraft"
+                  v-model:value="activeTab.commandDraft"
                   size="small"
                   type="textarea"
                   :autosize="{ minRows: 1, maxRows: 4 }"
-                  placeholder="输入要发送的命令，Ctrl/⌘ + Enter 发送"
-                  enterkeyhint="enter"
-                  @keydown="handleCommandKeydown(tab, $event)"
+                  placeholder="输入命令，Enter 发送，Shift+Enter 换行"
+                  enterkeyhint="send"
+                  @keydown="handleCommandKeydown(activeTab, $event)"
                 />
                 <n-dropdown
                   trigger="click"
-                  :options="commandHistoryOptions(tab)"
-                  :disabled="tab.commandHistory.length === 0"
-                  @select="selectCommandHistory(tab, $event)"
+                  :options="commandHistoryOptions(activeTab)"
+                  :disabled="activeTab.commandHistory.length === 0"
+                  @select="selectCommandHistory(activeTab, $event)"
                 >
-                  <n-button class="ssh-history-button" secondary size="small" :disabled="tab.commandHistory.length === 0">历史</n-button>
+                  <n-button class="ssh-history-button" secondary size="small" :disabled="activeTab.commandHistory.length === 0">历史</n-button>
                 </n-dropdown>
-                <n-button type="primary" size="small" :disabled="!tab.commandDraft.trim()" @click="sendCommand(tab)">发送</n-button>
+                <n-button type="primary" size="small" :disabled="!activeTab.commandDraft.trim()" @click="sendCommand(activeTab)">发送</n-button>
               </div>
             </template>
           </terminal-command-panel>
         </div>
-        <div
-          v-for="divider in terminalSplit.dividers.value"
-          :key="divider.id"
-          class="ssh-terminal-divider"
-          :class="[`is-${divider.direction}`, { active: terminalSplit.resizingBranchId.value === divider.id }]"
-          :style="divider.style"
-          role="separator"
-          :aria-orientation="divider.direction === 'columns' ? 'vertical' : 'horizontal'"
-          title="拖动调整分屏比例"
-          @pointerdown="terminalSplit.startResize($event, divider.id)"
-          @pointermove="terminalSplit.resize"
-          @pointerup="finishTerminalSplitResize"
-          @pointercancel="finishTerminalSplitResize"
+
+        <sftp-panel
+          v-for="tab in openedSftpTabs"
+          v-show="tab.id === activeTabId && isSftpPaneVisible"
+          :key="`sftp-${tab.id}`"
+          class="ssh-sftp-pane"
+          :host="tab.host"
+          :compact="activePane === 'split'"
+          @request-credentials="requestPersistentCredentials(tab.host)"
         />
       </div>
-
-      <sftp-panel
-        v-for="tab in openedSftpTabs"
-        v-show="tab.id === activeTabId && activePane === 'sftp'"
-        :key="`sftp-${tab.id}`"
-        :host="tab.host"
-        @request-credentials="requestPersistentCredentials(tab.host)"
-      />
     </main>
 
     <ssh-tab-context-menu
@@ -331,12 +356,13 @@
       @save="settingsController.saveTerminalSettings"
     />
   </div>
+  </n-config-provider>
 </template>
 
 <script setup lang="ts">
 import type { Terminal } from "@xterm/xterm";
 import { AddOutline, CloseOutline, MenuOutline, RefreshOutline } from "@vicons/ionicons5";
-import { NButton, NDropdown, NIcon, NInput, useMessage } from "naive-ui";
+import { NButton, NConfigProvider, NDropdown, NIcon, NInput, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
 import { deleteSshCredential, fetchSshHosts, prewarmSftp, saveSshHosts, type SshHost } from "@/api";
@@ -345,9 +371,9 @@ import type { CommandSnippet } from "@/utils/commandSnippets";
 import SftpPanel from "./SftpPanel.vue";
 import TerminalActionBar from "../terminal/TerminalActionBar.vue";
 import TerminalCommandPanel from "../terminal/TerminalCommandPanel.vue";
+import TerminalPaneHeader from "../terminal/TerminalPaneHeader.vue";
 import TerminalPluginEntry from "../terminal/TerminalPluginEntry.vue";
 import TerminalRecordingModal from "../terminal/TerminalRecordingModal.vue";
-import TerminalRendererBadge from "../terminal/TerminalRendererBadge.vue";
 import TerminalSearchBar from "../terminal/TerminalSearchBar.vue";
 import TerminalSettingsModal from "../terminal/TerminalSettingsModal.vue";
 import TerminalSnippetsModal from "../terminal/TerminalSnippetsModal.vue";
@@ -355,6 +381,7 @@ import TerminalSpecialKeyBar from "../terminal/TerminalSpecialKeyBar.vue";
 import TerminalSplitButton from "../terminal/TerminalSplitButton.vue";
 import WebTerminal from "../terminal/WebTerminal.vue";
 import { attachTerminalClipboard } from "../terminal/terminalClipboard";
+import { terminalDarkTheme, terminalDarkThemeOverrides } from "../terminal/terminalUiTheme";
 import {
   appendTargetRecording,
   beginTargetRecording,
@@ -390,6 +417,7 @@ import {
   buildSpecialKeySequence,
   createSshId,
   emptyHost,
+  hostProtocolLabel,
   isTelnet,
   isTransientSshError,
   tabTitle,
@@ -410,7 +438,10 @@ const hosts = ref<SshHost[]>([]);
 const tabs = ref<TerminalTab[]>([]);
 const activeTabId = ref("");
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId.value));
-const activePane = ref<"terminal" | "sftp">("terminal");
+const activePane = ref<"terminal" | "split" | "sftp">("terminal");
+const isTerminalPaneVisible = computed(() => activePane.value === "terminal" || activePane.value === "split");
+const isSftpPaneVisible = computed(() => activePane.value === "sftp" || activePane.value === "split");
+const showMobileCommandPanel = ref(false);
 const openedSftpTabIds = ref<string[]>([]);
 const openedSftpTabs = computed(() => tabs.value.filter((tab) => !isTelnet(tab.host) && openedSftpTabIds.value.includes(tab.id)));
 
@@ -448,7 +479,7 @@ const snippetsController = useTerminalSnippets({
 const searchController = useTerminalSearchController<TerminalTab>({
   getActivePane: () => activeTab.value,
   getAllPanes: () => tabs.value,
-  isTerminalVisible: () => activePane.value === "terminal",
+  isTerminalVisible: () => isTerminalPaneVisible.value,
   isLineNumbersEnabled: () => terminalSettings.showLineNumbers,
   onFocusActive: (tab) => tab.terminal?.focus(),
 });
@@ -490,12 +521,15 @@ const mobileActionOptions = computed(() => {
   if (!tab) return [];
   const options: Array<{ label: string; key: string; disabled?: boolean }> = [];
   if (tab.status === "closed" || tab.status === "error") options.push({ label: "重新连接", key: "reconnect" });
-  if (activePane.value === "terminal") {
+  if (isTerminalPaneVisible.value) {
     options.push(
+      { label: showMobileCommandPanel.value ? "隐藏底部命令框" : "显示底部命令框", key: "mobile-composer" },
       { label: "搜索终端", key: "search" },
       { label: "命令片段", key: "snippets" },
+      { label: "清空终端屏幕", key: "clear" },
       { label: "下载当前 Shell 数据", key: "download-shell" },
       { label: tab.recording ? "停止录制" : "开始录制", key: "recording" },
+      { label: "终端设置", key: "settings" },
       { label: `渲染：${tab.renderer === "webgl" ? "GPU" : "Canvas"}`, key: "renderer", disabled: true },
     );
   }
@@ -886,19 +920,21 @@ function handleTerminalReady(tab: TerminalTab, event: WebTerminalReadyEvent) {
   tab.pendingOutput = [];
   terminal.attachCustomKeyEventHandler((keyEvent) => {
     if (keyEvent.key === "F12") return false;
-    if (keyEvent.type !== "keydown" || (!keyEvent.ctrlKey && !keyEvent.metaKey)) return true;
+    if (keyEvent.type !== "keydown") return true;
     const key = keyEvent.key.toLowerCase();
-    if (key === "f") {
+    const isMetaShortcut = keyEvent.metaKey && !keyEvent.ctrlKey && !keyEvent.altKey;
+    const isCtrlShiftShortcut = keyEvent.ctrlKey && keyEvent.shiftKey && !keyEvent.altKey && !keyEvent.metaKey;
+    if ((isMetaShortcut || isCtrlShiftShortcut) && key === "f") {
       if (!keyEvent.defaultPrevented) searchController.toggleSearch();
       keyEvent.preventDefault();
       return false;
     }
-    if (key === "g" && terminalSettings.showLineNumbers) {
+    if ((isMetaShortcut || isCtrlShiftShortcut) && key === "g" && terminalSettings.showLineNumbers) {
       tab.terminalView?.openGotoLine();
       keyEvent.preventDefault();
       return false;
     }
-    if (key === "c" && terminal.hasSelection()) {
+    if ((keyEvent.ctrlKey || keyEvent.metaKey) && key === "c" && terminal.hasSelection()) {
       keyEvent.preventDefault();
       const selection = terminal.getSelection();
       if (selection) {
@@ -950,7 +986,7 @@ function toggleTerminalModifier(tab: TerminalTab, modifier: TerminalModifier) {
 
 function sendSpecialKey(tab: TerminalTab, key: TerminalSpecialKey) {
   if (tab.socket.readyState !== WebSocket.OPEN || tab.status !== "connected") return;
-  const data = buildSpecialKeySequence(tab, key);
+  const data = buildSpecialKeySequence(tab, key, tab.terminal);
   if (data) tab.socket.send(new TextEncoder().encode(data));
   tab.terminal?.focus();
 }
@@ -1199,10 +1235,10 @@ function activateTab(id: string) {
   const selected = tabs.value.find((item) => item.id === id);
   if (selected && isTelnet(selected.host)) activePane.value = "terminal";
   activeTabId.value = id;
-  if (activePane.value === "sftp" && !openedSftpTabIds.value.includes(id)) openedSftpTabIds.value.push(id);
+  if (isSftpPaneVisible.value && !openedSftpTabIds.value.includes(id)) openedSftpTabIds.value.push(id);
   nextTick(() => {
     const tab = tabs.value.find((item) => item.id === id);
-    if (activePane.value === "terminal") {
+    if (isTerminalPaneVisible.value) {
       tab?.terminal?.focus();
       searchController.syncActivePaneSearch(tab);
     }
@@ -1222,10 +1258,15 @@ function handleMobileAction(key: string) {
   const tab = activeTab.value;
   if (!tab) return;
   if (key === "reconnect") reconnectTab(tab);
-  else if (key === "search") searchController.toggleSearch();
+  else if (key === "mobile-composer") {
+    showMobileCommandPanel.value = !showMobileCommandPanel.value;
+    nextTick(() => tab.terminalView?.fit());
+  } else if (key === "search") searchController.toggleSearch();
   else if (key === "snippets") snippetsController.openSnippets();
+  else if (key === "clear") clearActiveTerminal();
   else if (key === "download-shell") downloadCurrentShell(tab);
   else if (key === "recording") toggleRecording(tab);
+  else if (key === "settings") settingsController.openTerminalSettings();
 }
 
 function openTabContextMenu(event: MouseEvent, tabId: string) {
@@ -1313,8 +1354,30 @@ function handleTerminalSplitAction(key: string | number) {
   if (key === "close-pane") terminalSplit.closeFocusedPane();
   else if (key === "close-all") terminalSplit.closeSplit();
   else if (key === "columns" || key === "rows") terminalSplit.split(key);
-  activePane.value = "terminal";
+  if (activePane.value === "sftp") activePane.value = "terminal";
   focusTerminalAfterUi();
+}
+
+function maximizeSplitPane(tabId: string) {
+  terminalSplit.maximizePane(tabId);
+  nextTick(() => {
+    const tab = tabs.value.find((item) => item.id === tabId);
+    tab?.terminalView?.fit();
+    tab?.terminal?.focus();
+  });
+}
+
+function closeSplitPane(tabId: string) {
+  terminalSplit.closePane(tabId);
+  nextTick(() => {
+    activeTab.value?.terminalView?.fit();
+    activeTab.value?.terminal?.focus();
+  });
+}
+
+function clearActiveTerminal() {
+  activeTab.value?.terminalView?.clear();
+  activeTab.value?.terminal?.focus();
 }
 
 function finishTerminalSplitResize(event: PointerEvent) {
@@ -1402,6 +1465,17 @@ function showTerminalPane() {
     tab?.terminalView?.fit();
     tab?.terminal?.focus();
     if (tab) sendResize(tab);
+  });
+}
+
+function showSplitSftpPane() {
+  const tab = activeTab.value;
+  if (!tab || isTelnet(tab.host)) return;
+  if (!openedSftpTabIds.value.includes(tab.id)) openedSftpTabIds.value.push(tab.id);
+  activePane.value = "split";
+  nextTick(() => {
+    tab.terminalView?.fit();
+    sendResize(tab);
   });
 }
 
@@ -1505,7 +1579,7 @@ function focusTerminalAfterUi(tab = activeTab.value) {
   const tabId = tab.id;
   void nextTick(() => {
     window.requestAnimationFrame(() => {
-      if (activePane.value !== "terminal" || showRecordingOptions.value) return;
+      if (!isTerminalPaneVisible.value || showRecordingOptions.value) return;
       tabs.value.find((item) => item.id === tabId)?.terminal?.focus();
     });
   });
@@ -1563,7 +1637,8 @@ function selectCommandHistory(tab: TerminalTab, key: string | number) {
 }
 
 function handleCommandKeydown(tab: TerminalTab, event: KeyboardEvent) {
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+  if (event.isComposing) return;
+  if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     sendCommand(tab);
   }
@@ -1615,7 +1690,7 @@ function closeTab(id: string) {
     activeTabId.value = nextTab?.id ?? "";
     if (nextTab && isTelnet(nextTab.host)) {
       activePane.value = "terminal";
-    } else if (activePane.value === "sftp" && activeTabId.value && !openedSftpTabIds.value.includes(activeTabId.value)) {
+    } else if (isSftpPaneVisible.value && activeTabId.value && !openedSftpTabIds.value.includes(activeTabId.value)) {
       openedSftpTabIds.value.push(activeTabId.value);
     }
   }
@@ -1709,8 +1784,13 @@ function disposeTab(tab: TerminalTab) {
 .ssh-status-text.connecting, .ssh-status-text.reconnecting, .ssh-status-text.authenticating { border-color: #816b35; color: #e4c36e; background: #382e18; }
 .ssh-status-text.error { border-color: #814751; color: #f08a95; background: #381d22; }
 .ssh-status-text.closed { border-color: #56616a; color: #a8b2ba; background: #252c31; }
-.ssh-terminal-split { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #101418; }
-.ssh-terminal-pane { position: absolute; inset: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; overflow: hidden; }
+.ssh-workspace-body { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+.ssh-workspace-body--split { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr); }
+.ssh-workspace-body--split .ssh-sftp-pane { border-left: 1px solid #2b3943; }
+.ssh-terminal-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: #101418; }
+.ssh-terminal-split { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: #101418; }
+.ssh-terminal-pane { position: absolute; inset: 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ssh-terminal-pane .ssh-terminal { flex: 1; }
 .ssh-terminal-pane.is-pane-hidden { visibility: hidden; pointer-events: none; }
 .ssh-terminal-pane.is-pane-drop-target { z-index: 3; outline: 2px solid #9bc7c4; outline-offset: -3px; }
 .ssh-terminal-pane.is-pane-drop-target::after { position: absolute; z-index: 5; inset: 8px; display: grid; place-items: center; border: 1px dashed #9bc7c4; border-radius: 8px; background: rgba(33, 67, 73, .6); color: #e0f4f2; font-size: 13px; font-weight: 700; content: var(--i18n-drop-to-pane, "拖放到此分屏"); pointer-events: none; }
@@ -1782,6 +1862,9 @@ function disposeTab(tab: TerminalTab) {
   .ssh-terminal :deep(.xterm), .ssh-terminal :deep(.xterm-viewport), .ssh-terminal :deep(.xterm-screen) { touch-action: none; }
   .ssh-terminal-split.is-split .ssh-terminal-pane { position: absolute !important; top: 0 !important; left: 0 !important; width: 100% !important; height: 100% !important; }
   .ssh-terminal-split.is-split .ssh-terminal-pane:not(.focused) { visibility: hidden; pointer-events: none; }
+  .ssh-pane-switch-split { display: none; }
+  .ssh-workspace-body--split { grid-template-columns: minmax(0, 1fr); }
+  .ssh-shared-command-panel:not(.is-mobile-visible) { display: none; }
   .ssh-terminal-divider { display: none !important; }
   .ssh-command-editor { grid-template-columns: minmax(0, 1fr) auto 64px; gap: 6px; }
 }

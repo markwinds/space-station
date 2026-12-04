@@ -122,8 +122,9 @@ async function stopForward(id: string) {
   display: flex;
   align-items: center;
   gap: 10px;
-  border: 1px solid #e3e7ea;
+  border: 1px solid #2c3b46;
   border-radius: 6px;
+  background: #121a20;
 }
 
 .ssh-forward-row > div {
@@ -138,12 +139,12 @@ async function stopForward(id: string) {
 
 .ssh-forward-row small {
   margin-top: 3px;
-  color: #687783;
+  color: #93a6b2;
 }
 
 .ssh-field-hint {
   margin: 7px 0 0;
-  color: #7a8792;
+  color: #93a6b2;
   font-size: 12px;
 }
 
