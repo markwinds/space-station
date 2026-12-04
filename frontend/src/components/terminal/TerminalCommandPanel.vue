@@ -23,6 +23,10 @@
         <template #icon><n-icon><FlashOutline /></n-icon></template>
         片段
       </n-button>
+      <span v-if="targetLabel" class="terminal-command-target" :title="`当前输入目标：${targetLabel}`">
+        <span class="terminal-command-target__dot" aria-hidden="true" />
+        {{ targetLabel }}
+      </span>
       <div v-if="showQuick" ref="quickSnippetList" class="terminal-quick-snippets" @wheel="scrollQuickSnippets">
         <n-button
           v-for="snippet in snippets"
@@ -62,7 +66,8 @@ withDefaults(defineProps<{
   showComposer: boolean;
   snippets: TerminalCommandSnippet[];
   label?: string;
-}>(), { label: "命令框" });
+  targetLabel?: string;
+}>(), { label: "命令框", targetLabel: "" });
 
 defineEmits<{
   toggleQuick: [];
@@ -102,6 +107,29 @@ function scrollQuickSnippets(event: WheelEvent) {
 .terminal-command-toolbar :deep(.terminal-command-toggle.active:hover),
 .terminal-command-toolbar :deep(.terminal-command-toggle.active:focus) { border-color: #74aaa6; background: #31504f; color: #efffff; }
 .terminal-command-toolbar :deep(.terminal-command-toggle.active:active) { border-color: #9bc7c4; background: #3b625f; color: #ffffff; }
+.terminal-command-target {
+  max-width: 150px;
+  padding: 2px 8px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  border: 1px solid #354752;
+  border-radius: 999px;
+  background: #1f2b33;
+  color: #a9ceca;
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.terminal-command-target__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--terminal-pane-color, #56b8c8);
+}
 .terminal-quick-snippets { min-width: 0; flex: 1; display: flex; gap: 6px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .terminal-quick-snippets::-webkit-scrollbar { display: none; }
 .terminal-quick-snippets > span { align-self: center; color: #83939e; font-size: 12px; }

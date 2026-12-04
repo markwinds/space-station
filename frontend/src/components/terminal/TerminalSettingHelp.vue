@@ -31,5 +31,5 @@ defineProps<{ text: string }>();
   cursor: help;
 }
 .terminal-setting-help:hover,
-.terminal-setting-help:focus-visible { background: #e5ecee; color: #315f5c; outline: none; }
+.terminal-setting-help:focus-visible { background: #263741; color: #9bc7c4; outline: none; }
 </style>

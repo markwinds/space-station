@@ -18,6 +18,11 @@ interface SerialPort extends EventTarget {
     flowControl?: "none" | "hardware";
     bufferSize?: number;
   }): Promise<void>;
+  setSignals?(signals?: {
+    dataTerminalReady?: boolean;
+    requestToSend?: boolean;
+    break?: boolean;
+  }): Promise<void>;
   close(): Promise<void>;
 }
 

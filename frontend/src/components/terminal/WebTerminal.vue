@@ -321,6 +321,14 @@ function writeln(data: string) {
   terminal?.writeln(translateText(data));
 }
 
+function clear() {
+  if (!terminal) return;
+  terminal.clear();
+  terminalGutter.clearLineTimestamps();
+  if (props.showLineTimestamps) terminalGutter.addLineTimestamp(terminal);
+  terminalGutter.scheduleGutterUpdate();
+}
+
 function attachWebglRenderer() {
   if (!terminal || !props.enableWebgl || !props.visible || webglContextLost) {
     detachWebglRenderer();
@@ -409,6 +417,7 @@ function getBufferText() {
 const terminalHandle: WebTerminalHandle = {
   write,
   writeln,
+  clear,
   fit,
   focus,
   search: terminalSearch.search,

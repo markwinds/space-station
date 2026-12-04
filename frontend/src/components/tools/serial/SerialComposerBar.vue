@@ -11,10 +11,11 @@
       :value="command"
       class="serial-command"
       size="small"
-      :placeholder="sendMode === 'hex' ? '例如：48 65 6C 6C 6F' : '输入要发送的内容'"
+      type="textarea"
+      :autosize="{ minRows: 1, maxRows: 3 }"
+      :placeholder="sendMode === 'hex' ? 'HEX 如 48 65 6C 6C 6F（Enter 发送）' : '输入发送内容（Enter 发送，Shift+Enter 换行）'"
       @update:value="emit('update:command', $event)"
-      @keyup.ctrl.enter="emit('send')"
-      @keyup.meta.enter="emit('send')"
+      @keydown="handleKeydown"
     />
     <n-select
       v-if="sendMode === 'text'"
@@ -24,18 +25,50 @@
       size="small"
       @update:value="emit('update:lineEnding', $event)"
     />
-    <n-button type="primary" size="small" :disabled="!canWrite" @click="emit('send')">发送</n-button>
+    <n-dropdown
+      trigger="click"
+      :options="historyOptions"
+      :disabled="history.length === 0"
+      @select="handleHistorySelect"
+    >
+      <n-button class="serial-history-btn" secondary size="small" :disabled="history.length === 0" title="发送历史">历史</n-button>
+    </n-dropdown>
+    <div class="serial-repeat-box" title="按固定周期重复发送当前内容">
+      <n-checkbox
+        :checked="repeatEnabled"
+        :disabled="!canWrite || !command.trim()"
+        @update:checked="emit('update:repeatEnabled', $event)"
+      >定时</n-checkbox>
+      <n-input-number
+        :value="repeatIntervalMs"
+        class="serial-repeat-ms"
+        size="tiny"
+        :min="50"
+        :max="60000"
+        :step="100"
+        :show-button="false"
+        :disabled="repeatEnabled"
+        @update:value="handleIntervalChange"
+      >
+        <template #suffix>ms</template>
+      </n-input-number>
+    </div>
+    <n-button type="primary" size="small" :disabled="!canWrite || !command.trim()" @click="emit('send')">发送</n-button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { NButton, NInput, NSelect } from "naive-ui";
+import { NButton, NCheckbox, NDropdown, NInput, NInputNumber, NSelect } from "naive-ui";
+import { computed } from "vue";
 import { lineEndingOptions, sendModeOptions, type LineEnding, type SendMode } from "./serialTypes";
 
-defineProps<{
+const props = defineProps<{
   sendMode: SendMode;
   command: string;
   lineEnding: LineEnding;
+  history: string[];
+  repeatEnabled: boolean;
+  repeatIntervalMs: number;
   canWrite: boolean;
 }>();
 
@@ -43,38 +76,89 @@ const emit = defineEmits<{
   "update:sendMode": [value: SendMode];
   "update:command": [value: string];
   "update:lineEnding": [value: LineEnding];
+  "update:repeatEnabled": [value: boolean];
+  "update:repeatIntervalMs": [value: number];
   send: [];
 }>();
+
+const historyOptions = computed(() =>
+  props.history.map((item, index) => ({
+    key: String(index),
+    label: item.replace(/\s+/g, " ").slice(0, 64),
+  })),
+);
+
+function handleHistorySelect(key: string | number) {
+  const selected = props.history[Number(key)];
+  if (selected !== undefined) emit("update:command", selected);
+}
+
+function handleIntervalChange(value: number | null) {
+  const safe = Math.max(50, Math.min(60000, Math.trunc(Number(value) || 1000)));
+  emit("update:repeatIntervalMs", safe);
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    if (props.canWrite && props.command.trim()) emit("send");
+  }
+}
 </script>
 
 <style scoped>
 .serial-composer {
-  padding: 10px 12px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  border-top: 1px solid #2c3942;
-  background: #151d23;
+  gap: 7px;
 }
 
 .serial-send-mode {
-  width: 84px;
+  width: 78px;
   flex: 0 0 auto;
 }
 
 .serial-command {
-  min-width: 100px;
+  min-width: 120px;
   flex: 1;
 }
 
+.serial-command :deep(textarea) {
+  font-family: "SFMono-Regular", Consolas, monospace;
+}
+
 .serial-line-ending {
-  width: 100px;
+  width: 90px;
   flex: 0 0 auto;
+}
+
+.serial-history-btn {
+  flex: 0 0 auto;
+}
+
+.serial-repeat-box {
+  padding: 0 7px;
+  height: 28px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #30414c;
+  border-radius: 6px;
+  background: #121a20;
+}
+
+.serial-repeat-ms {
+  width: 74px;
+}
+
+.serial-repeat-ms :deep(.n-input) {
+  --n-height: 22px;
 }
 
 @media (max-width: 760px) {
   .serial-composer {
-    padding-bottom: max(10px, env(safe-area-inset-bottom));
     flex-wrap: wrap;
   }
 
@@ -86,6 +170,11 @@ const emit = defineEmits<{
   .serial-send-mode,
   .serial-line-ending {
     flex: 1;
+  }
+
+  .serial-repeat-box {
+    flex: 1;
+    justify-content: space-between;
   }
 }
 </style>

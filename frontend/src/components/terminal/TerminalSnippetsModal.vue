@@ -173,7 +173,7 @@ const actionOptions = computed(() => [
 
 .terminal-snippet-order-hint {
   margin: 0 0 2px;
-  color: #71808b;
+  color: #8fa2ae;
   font-size: 12px;
 }
 
@@ -187,7 +187,7 @@ const actionOptions = computed(() => [
 
 .terminal-shared-snippet-heading p {
   margin: 0;
-  color: #687783;
+  color: #93a6b2;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -202,8 +202,9 @@ const actionOptions = computed(() => [
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid #e3e7ea;
+  border: 1px solid #2c3b46;
   border-radius: 6px;
+  background: #121a20;
 }
 
 .terminal-snippet-row--dragging {
@@ -217,7 +218,7 @@ const actionOptions = computed(() => [
   left: 4px;
   height: 2px;
   border-radius: 2px;
-  background: #18a058;
+  background: #58b982;
   content: "";
 }
 
@@ -237,7 +238,7 @@ const actionOptions = computed(() => [
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #82909a;
+  color: #7c909c;
   font-size: 22px;
   line-height: 1;
   cursor: grab;
@@ -246,8 +247,8 @@ const actionOptions = computed(() => [
 }
 
 .terminal-snippet-drag-handle:hover {
-  background: #f0f3f5;
-  color: #53636e;
+  background: #223039;
+  color: #c7d6df;
 }
 
 .terminal-snippet-drag-handle:active {
@@ -261,6 +262,7 @@ const actionOptions = computed(() => [
   gap: 4px;
   border: 0;
   background: transparent;
+  color: #e2ecf1;
   text-align: left;
   cursor: pointer;
 }
@@ -274,21 +276,21 @@ const actionOptions = computed(() => [
 .terminal-snippet-title small {
   padding: 1px 6px;
   border-radius: 999px;
-  background: #e8eef1;
-  color: #64737d;
+  background: #253640;
+  color: #9fc4c2;
   font-size: 10px;
 }
 
 .terminal-snippet-row code {
   overflow: hidden;
-  color: #687783;
+  color: #93a7b4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .terminal-snippet-hint {
   margin: 7px 0 0;
-  color: #7a8792;
+  color: #8fa2ae;
   font-size: 12px;
 }
 

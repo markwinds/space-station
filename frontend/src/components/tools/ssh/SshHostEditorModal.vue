@@ -117,12 +117,12 @@ function handleProtocolChange(protocol: string) {
 
 .ssh-form-required-hint {
   margin: 0 0 14px;
-  color: #687783;
+  color: #93a6b2;
   font-size: 12px;
 }
 
 .ssh-form-required-hint span {
-  color: #d03050;
+  color: #f08a95;
   font-weight: 800;
 }
 

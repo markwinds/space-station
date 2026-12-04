@@ -22,6 +22,7 @@ export interface WebTerminalSearchResult {
 export interface WebTerminalHandle {
   write(data: string | Uint8Array, callback?: () => void): void;
   writeln(data: string): void;
+  clear(): void;
   fit(): void;
   focus(): void;
   search(

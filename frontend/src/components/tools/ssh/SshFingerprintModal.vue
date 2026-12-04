@@ -50,12 +50,13 @@ const dialogStyle = { width: "var(--terminal-dialog-width, min(560px, calc(100vw
 }
 
 .ssh-fingerprint dt {
-  color: #637382;
+  color: #93a6b2;
 }
 
 .ssh-fingerprint dd {
   margin: 0;
   overflow-wrap: anywhere;
+  color: #e6eff3;
   font-family: monospace;
 }
 

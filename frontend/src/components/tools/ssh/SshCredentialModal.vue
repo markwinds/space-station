@@ -96,13 +96,13 @@ async function loadPrivateKey(options: { file: UploadFileInfo }) {
 <style scoped>
 .ssh-connect-target {
   margin: 0 0 16px;
-  color: #637382;
+  color: #9bc7c4;
   font-family: monospace;
 }
 
 .ssh-field-hint {
   margin: 7px 0 0;
-  color: #7a8792;
+  color: #93a6b2;
   font-size: 12px;
 }
 

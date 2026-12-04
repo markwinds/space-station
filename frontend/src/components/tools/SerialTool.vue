@@ -1,4 +1,5 @@
 <template>
+  <n-config-provider :theme="terminalDarkTheme" :theme-overrides="terminalDarkThemeOverrides" abstract>
   <div class="serial-app" :class="{ 'serial-app--session-open': activeView && !mobileSetup, 'serial-app--sidebar-collapsed': sidebarCollapsed }" :style="mobileViewportStyle">
     <serial-sidebar
       v-model:source="source"
@@ -74,7 +75,6 @@
         <div v-if="activeSession" class="serial-tab-actions">
           <span class="serial-location">{{ locationText(activeSession.location) }}</span>
           <span class="serial-status-label" :class="activeSession.status">{{ statusText(activeSession) }}</span>
-          <terminal-renderer-badge v-if="activeView" class="serial-renderer" :renderer="activeView.renderer" />
           <terminal-split-button
             class="serial-desktop-actions serial-split-trigger"
             :can-split="terminalSplit.canSplit.value"
@@ -85,11 +85,14 @@
           />
           <terminal-action-bar
             class="serial-desktop-actions"
+            clearable
             download
             :recording="Boolean(activeView?.recording)"
+            :renderer="activeView?.renderer"
             settings
             @search="searchController.toggleSearch"
             @snippets="snippetsController.openSnippets"
+            @clear="activeView && clearViewTerminal(activeView)"
             @download="activeView && downloadCurrentShell(activeView)"
             @recording="activeView && toggleRecording(activeView)"
             @settings="settingsController.openTerminalSettings"
@@ -108,6 +111,19 @@
           </n-dropdown>
         </div>
       </header>
+
+      <serial-debug-bar
+        v-if="activeSession && activeView"
+        :session="activeSession"
+        :view="activeView"
+        @change-baud="changeSessionBaudRate(activeSession, $event)"
+        @set-receive-mode="setViewReceiveMode(activeView, $event)"
+        @toggle-pause="toggleViewPause(activeView)"
+        @clear="clearViewTerminal(activeView)"
+        @toggle-signal="toggleSessionSignal(activeSession, $event)"
+        @send-break="sendSessionBreak(activeSession)"
+        @reset-stats="resetSessionStats(activeSession)"
+      />
 
       <terminal-search-bar
         v-if="activeView && searchController.showSearch.value"
@@ -160,6 +176,16 @@
           @dragleave="handlePaneDragLeave($event, view.id)"
           @drop.prevent.stop="handlePaneDrop($event, view.id)"
         >
+          <terminal-pane-header
+            v-if="terminalSplit.isSplit.value"
+            :title="view.title"
+            :badge="paneBadgeFor(view)"
+            :status="sessionFor(view)?.status"
+            :focused="terminalSplit.isPaneFocused(view.id)"
+            @focus="activateView(view.id)"
+            @maximize="maximizeSplitPane(view.id)"
+            @close-pane="closeSplitPane(view.id)"
+          />
           <web-terminal
             class="serial-terminal"
             :scrollback="terminalSettings.scrollbackLines"
@@ -181,25 +207,6 @@
             @copy-error="settingsController.warnClipboardAccess('浏览器不允许复制终端选区，请检查站点剪贴板权限')"
           />
           <div v-if="sessionFor(view)?.error" class="serial-error">{{ sessionFor(view)?.error }}</div>
-          <terminal-command-panel
-            :show-quick="snippetsController.showQuickSnippets.value"
-            :show-composer="terminalSettings.showCommandComposer"
-            :snippets="snippetsController.pinnedSnippets.value"
-            label="发送框"
-            @toggle-quick="snippetsController.toggleQuickSnippets"
-            @toggle-composer="settingsController.toggleCommandComposer"
-            @use-snippet="useSnippet(view, $event)"
-          >
-            <template #composer>
-              <serial-composer-bar
-                v-model:send-mode="view.sendMode"
-                v-model:command="view.command"
-                v-model:line-ending="view.lineEnding"
-                :can-write="canWrite(view)"
-                @send="sendFromComposer(view)"
-              />
-            </template>
-          </terminal-command-panel>
         </section>
         <div
           v-for="divider in terminalSplit.dividers.value"
@@ -216,6 +223,45 @@
           @pointercancel="finishTerminalSplitResize"
         />
       </div>
+
+      <terminal-special-key-bar
+        v-if="activeView"
+        :ctrl="activeView.ctrlModifier"
+        :alt="activeView.altModifier"
+        :disabled="!canWrite(activeView)"
+        @key="sendSpecialKey(activeView, $event)"
+        @modifier="toggleViewModifier(activeView, $event)"
+        @focus="activeView.terminalView?.focus()"
+      />
+      <terminal-command-panel
+        v-if="activeView"
+        class="serial-shared-command-panel"
+        :class="{ 'is-mobile-visible': showMobileCommandPanel }"
+        :style="terminalSplit.tabStyle(activeView.id)"
+        :show-quick="snippetsController.showQuickSnippets.value"
+        :show-composer="terminalSettings.showCommandComposer"
+        :snippets="snippetsController.pinnedSnippets.value"
+        :target-label="terminalSplit.isSplit.value ? activeView.title : ''"
+        label="发送框"
+        @toggle-quick="snippetsController.toggleQuickSnippets"
+        @toggle-composer="settingsController.toggleCommandComposer"
+        @use-snippet="useSnippet(activeView, $event)"
+      >
+        <template #composer>
+          <serial-composer-bar
+            v-model:send-mode="activeView.sendMode"
+            v-model:command="activeView.command"
+            v-model:line-ending="activeView.lineEnding"
+            :history="activeView.commandHistory"
+            :repeat-enabled="activeView.repeatEnabled"
+            :repeat-interval-ms="activeView.repeatIntervalMs"
+            :can-write="canWrite(activeView)"
+            @update:repeat-enabled="setViewRepeatEnabled(activeView, $event)"
+            @update:repeat-interval-ms="activeView.repeatIntervalMs = $event"
+            @send="sendFromComposer(activeView)"
+          />
+        </template>
+      </terminal-command-panel>
     </main>
 
     <terminal-snippets-modal
@@ -247,11 +293,12 @@
       @save="settingsController.saveTerminalSettings"
     />
   </div>
+  </n-config-provider>
 </template>
 
 <script setup lang="ts">
 import { MenuOutline, RefreshOutline } from "@vicons/ionicons5";
-import { NButton, NDropdown, NIcon, useMessage } from "naive-ui";
+import { NButton, NConfigProvider, NDropdown, NIcon, useMessage } from "naive-ui";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   fetchBackendSerialPorts,
@@ -266,15 +313,23 @@ import { writeClipboard } from "@/utils/clipboard";
 import type { CommandSnippet } from "@/utils/commandSnippets";
 import TerminalActionBar from "../terminal/TerminalActionBar.vue";
 import TerminalCommandPanel from "../terminal/TerminalCommandPanel.vue";
+import TerminalPaneHeader from "../terminal/TerminalPaneHeader.vue";
 import TerminalPluginEntry from "../terminal/TerminalPluginEntry.vue";
 import TerminalRecordingModal from "../terminal/TerminalRecordingModal.vue";
-import TerminalRendererBadge from "../terminal/TerminalRendererBadge.vue";
 import TerminalSearchBar from "../terminal/TerminalSearchBar.vue";
 import TerminalSettingsModal from "../terminal/TerminalSettingsModal.vue";
 import TerminalSnippetsModal from "../terminal/TerminalSnippetsModal.vue";
+import TerminalSpecialKeyBar from "../terminal/TerminalSpecialKeyBar.vue";
 import TerminalSplitButton from "../terminal/TerminalSplitButton.vue";
 import WebTerminal from "../terminal/WebTerminal.vue";
 import { attachTerminalClipboard } from "../terminal/terminalClipboard";
+import {
+  applyTerminalModifiers,
+  buildSpecialKeySequence,
+  type TerminalModifier,
+  type TerminalSpecialKey,
+} from "../terminal/terminalKeys";
+import { terminalDarkTheme, terminalDarkThemeOverrides } from "../terminal/terminalUiTheme";
 import {
   appendTargetRecording,
   beginTargetRecording,
@@ -292,8 +347,9 @@ import { useTerminalSearchController } from "../terminal/useTerminalSearchContro
 import { useTerminalSettings } from "../terminal/useTerminalSettings";
 import { useTerminalSnippets } from "../terminal/useTerminalSnippets";
 import { useTerminalSplit } from "../terminal/useTerminalSplit";
-import type { WebTerminalHandle, WebTerminalReadyEvent } from "../terminal/WebTerminal.types";
+import type { WebTerminalReadyEvent } from "../terminal/WebTerminal.types";
 import SerialComposerBar from "./serial/SerialComposerBar.vue";
+import SerialDebugBar from "./serial/SerialDebugBar.vue";
 import SerialSidebar from "./serial/SerialSidebar.vue";
 import {
   BoundedByteRing,
@@ -301,11 +357,14 @@ import {
   createClientId,
   encodeSerialComposerPayload,
   errorMessage,
+  formatHexOutput,
+  formatSerialFrameSummary,
   formatTcpEndpoint,
   locationText,
   maximumConsecutiveSerialReadErrors,
   recoverableSerialReadErrors,
   serialHistoryBytes,
+  serialPauseBufferBytes,
   serialReadErrorName,
   serialRelayMaximumBufferedBytes,
   serialRenderBatchBytes,
@@ -317,6 +376,7 @@ import {
   type BrowserShareSettings,
   type BrowserShareStatus,
   type Location,
+  type ReceiveMode,
   type SerialSession,
   type SerialSettings,
   type SerialView,
@@ -357,6 +417,7 @@ const terminalSplitOptions = computed(() => terminalSplitMenuOptions(terminalSpl
 const draggedViewId = ref("");
 const paneDropTargetId = ref("");
 const mobileSetup = ref(false);
+const showMobileCommandPanel = ref(false);
 const sidebarCollapsed = ref(localStorage.getItem("space-station:serial-sidebar-collapsed") === "true");
 const showRecordingOptions = ref(false);
 const recordingTargetId = ref("");
@@ -456,8 +517,10 @@ const mobileActionOptions = computed(() => {
   const options: Array<{ label: string; key: string; disabled?: boolean }> = [];
   if (session.status === "closed" || session.status === "error") options.push({ label: "重新连接", key: "reconnect" });
   options.push(
+    { label: showMobileCommandPanel.value ? "隐藏底部发送框" : "显示底部发送框", key: "mobile-composer" },
     { label: "搜索终端", key: "search" },
     { label: "命令片段", key: "snippets" },
+    { label: "清空终端屏幕", key: "clear" },
     { label: "下载当前 Shell 数据", key: "download-shell" },
     { label: view.recording ? "停止录制" : "开始录制", key: "recording" },
     { label: "终端设置", key: "settings" },
@@ -667,6 +730,10 @@ async function openTcpTarget(target: TcpSerialTarget) {
     error: "",
     closing: false,
     reconnecting: false,
+    rxBytes: 0,
+    txBytes: 0,
+    dtr: true,
+    rts: true,
     history: markRaw(new BoundedByteRing(serialHistoryBytes)),
     renderQueue: markRaw({ buffer: new BoundedByteRing(serialRenderQueueBytes), frame: 0, writing: false, droppedBytes: 0 }),
     socketOpened: false,
@@ -714,6 +781,10 @@ async function openSelectedPort() {
     error: "",
     closing: false,
     reconnecting: false,
+    rxBytes: 0,
+    txBytes: 0,
+    dtr: true,
+    rts: true,
     history: markRaw(new BoundedByteRing(serialHistoryBytes)),
     renderQueue: markRaw({ buffer: new BoundedByteRing(serialRenderQueueBytes), frame: 0, writing: false, droppedBytes: 0 }),
     socketOpened: false,
@@ -1050,11 +1121,13 @@ function openServerSession(session: SerialSession, attempt = 0) {
 function failSession(session: SerialSession, reason: string) {
   session.status = "error";
   session.error = reason;
+  stopRepeatForSession(session.key);
   broadcastNotice(session, `\r\n\x1b[31m[连接失败：${reason}]\x1b[0m\r\n\x1b[33m[按任意键重连]\x1b[0m\r\n`);
 }
 
 function receiveData(session: SerialSession, input: Uint8Array) {
   const data = input.slice();
+  session.rxBytes += data.byteLength;
   session.history.append(data);
   views.filter((view) => view.sessionKey === session.key).forEach((view) => {
     if (appendTargetRecording(view, data, terminalSettings.recordingMaxMiB)) {
@@ -1080,34 +1153,60 @@ function scheduleTerminalFlush(session: SerialSession) {
   });
 }
 
+function writeBytesToView(view: SerialView, bytes: Uint8Array, onDone?: () => void) {
+  const handle = view.terminalView;
+  if (!handle) {
+    onDone?.();
+    return;
+  }
+  if (view.receiveMode === "hex") {
+    const formatted = formatHexOutput(bytes, view.hexColumnCount);
+    view.hexColumnCount = formatted.nextColumn;
+    handle.write(formatted.text, onDone);
+    return;
+  }
+  handle.write(bytes, onDone);
+}
+
 function flushTerminalData(session: SerialSession) {
   const queue = session.renderQueue;
   if (queue.writing || !queue.buffer.byteLength) return;
-  const terminals = views
-    .filter((view) => view.sessionKey === session.key)
-    .map((view) => view.terminalView)
-    .filter((terminal): terminal is WebTerminalHandle => Boolean(terminal));
-  if (!terminals.length) return;
+  const sessionViews = views.filter((view) => view.sessionKey === session.key && view.terminalView);
+  if (!sessionViews.length) return;
 
-  let batch = queue.buffer.take(serialRenderBatchBytes);
-  if (queue.droppedBytes) {
-    const notice = new TextEncoder().encode(`\x1b[0m\r\n\x1b[33m[终端输出过快，已跳过 ${queue.droppedBytes} 字节以保持页面响应]\x1b[0m\r\n`);
-    const combined = new Uint8Array(notice.byteLength + batch.byteLength);
-    combined.set(notice);
-    combined.set(batch, notice.byteLength);
-    batch = combined;
-    queue.droppedBytes = 0;
+  const rawBatch = queue.buffer.take(serialRenderBatchBytes);
+  const dropped = queue.droppedBytes;
+  queue.droppedBytes = 0;
+  const dropNotice = dropped
+    ? `\x1b[0m\r\n\x1b[33m[终端输出过快，已跳过 ${dropped} 字节以保持页面响应]\x1b[0m\r\n`
+    : "";
+
+  const liveViews: SerialView[] = [];
+  for (const view of sessionViews) {
+    if (view.paused) {
+      view.pauseDroppedBytes += view.pauseBuffer.append(rawBatch);
+      view.pauseBufferedBytes = view.pauseBuffer.byteLength;
+    } else {
+      liveViews.push(view);
+    }
+  }
+  if (!liveViews.length) {
+    scheduleTerminalFlush(session);
+    return;
   }
 
   queue.writing = true;
-  let pending = terminals.length;
+  let pending = liveViews.length;
   const completed = () => {
     pending -= 1;
     if (pending > 0) return;
     queue.writing = false;
     scheduleTerminalFlush(session);
   };
-  terminals.forEach((terminal) => terminal.write(batch, completed));
+  for (const view of liveViews) {
+    if (dropNotice) view.terminalView?.write(dropNotice);
+    writeBytesToView(view, rawBatch, completed);
+  }
 }
 
 function broadcastNotice(session: SerialSession, text: string) {
@@ -1122,12 +1221,17 @@ async function writeSession(session: SerialSession, data: Uint8Array) {
       if (session.socket?.readyState !== WebSocket.OPEN) throw new Error(session.location === "tcp" ? "TCP 串口连接已断开。" : "服务器串口连接已断开。");
       if (session.location === "shared" && !session.writeEnabled) throw new Error("该浏览器共享串口为只读，拥有者未允许远程写入。");
       session.socket.send(data);
+      session.txBytes += data.byteLength;
       return;
     }
     if (!session.browserPort?.writable) throw new Error("浏览器串口不可写。");
     const writer = session.browserPort.writable.getWriter();
-    try { await writer.write(data); }
-    finally { writer.releaseLock(); }
+    try {
+      await writer.write(data);
+      session.txBytes += data.byteLength;
+    } finally {
+      writer.releaseLock();
+    }
   });
   session.writeChain = task.catch(() => undefined);
   await task;
@@ -1139,8 +1243,19 @@ async function addView(session: SerialSession) {
     sessionKey: session.key,
     title: session.name,
     command: "",
+    commandHistory: [],
     sendMode: "text",
+    receiveMode: "text",
     lineEnding: "none",
+    paused: false,
+    pauseBuffer: markRaw(new BoundedByteRing(serialPauseBufferBytes)),
+    pauseDroppedBytes: 0,
+    pauseBufferedBytes: 0,
+    hexColumnCount: 0,
+    repeatEnabled: false,
+    repeatIntervalMs: 1000,
+    ctrlModifier: false,
+    altModifier: false,
     renderer: "canvas",
     searchResultIndex: -1,
     searchResultCount: 0,
@@ -1159,12 +1274,21 @@ function handleTerminalReady(view: SerialView, event: WebTerminalReadyEvent) {
   view.terminalView = event.handle;
   event.terminal.attachCustomKeyEventHandler((keyboardEvent) => {
     if (keyboardEvent.key === "F12") return false;
-    if (keyboardEvent.type === "keydown" && (keyboardEvent.ctrlKey || keyboardEvent.metaKey) && keyboardEvent.key.toLowerCase() === "g" && terminalSettings.showLineNumbers) {
+    if (keyboardEvent.type !== "keydown") return true;
+    const key = keyboardEvent.key.toLowerCase();
+    const isMetaShortcut = keyboardEvent.metaKey && !keyboardEvent.ctrlKey && !keyboardEvent.altKey;
+    const isCtrlShiftShortcut = keyboardEvent.ctrlKey && keyboardEvent.shiftKey && !keyboardEvent.altKey && !keyboardEvent.metaKey;
+    if ((isMetaShortcut || isCtrlShiftShortcut) && key === "f") {
+      if (!keyboardEvent.defaultPrevented) searchController.toggleSearch();
+      keyboardEvent.preventDefault();
+      return false;
+    }
+    if ((isMetaShortcut || isCtrlShiftShortcut) && key === "g" && terminalSettings.showLineNumbers) {
       view.terminalView?.openGotoLine();
       keyboardEvent.preventDefault();
       return false;
     }
-    if (keyboardEvent.type === "keydown" && (keyboardEvent.ctrlKey || keyboardEvent.metaKey) && keyboardEvent.key.toLowerCase() === "c" && event.terminal.hasSelection()) {
+    if ((keyboardEvent.ctrlKey || keyboardEvent.metaKey) && key === "c" && event.terminal.hasSelection()) {
       keyboardEvent.preventDefault();
       const selection = event.terminal.getSelection();
       if (selection) {
@@ -1190,7 +1314,7 @@ function handleTerminalReady(view: SerialView, event: WebTerminalReadyEvent) {
     },
   });
   const history = session.history.snapshot();
-  if (history.byteLength) event.terminal.write(history);
+  if (history.byteLength) writeBytesToView(view, history);
   scheduleTerminalFlush(session);
 }
 
@@ -1209,7 +1333,22 @@ function handleTerminalData(view: SerialView, data: string) {
     }
     return;
   }
-  void writeSession(session, new TextEncoder().encode(data)).catch((error) => message.error(errorMessage(error)));
+  const output = applyTerminalModifiers(view, data);
+  void writeSession(session, new TextEncoder().encode(output)).catch((error) => message.error(errorMessage(error)));
+}
+
+function toggleViewModifier(view: SerialView, modifier: TerminalModifier) {
+  if (modifier === "ctrl") view.ctrlModifier = !view.ctrlModifier;
+  else view.altModifier = !view.altModifier;
+  view.terminalView?.focus();
+}
+
+function sendSpecialKey(view: SerialView, key: TerminalSpecialKey) {
+  const session = sessions.get(view.sessionKey);
+  if (!session || !canWrite(view)) return;
+  const data = buildSpecialKeySequence(view, key, view.terminalView?.getTerminal());
+  if (data) void writeSession(session, new TextEncoder().encode(data)).catch((error) => message.error(errorMessage(error)));
+  view.terminalView?.focus();
 }
 
 function activateView(viewId: string) {
@@ -1263,6 +1402,166 @@ function handleTerminalSplitAction(key: string | number) {
   focusTerminalAfterUi();
 }
 
+function maximizeSplitPane(viewId: string) {
+  terminalSplit.maximizePane(viewId);
+  nextTick(() => {
+    const view = views.find((item) => item.id === viewId);
+    view?.terminalView?.fit();
+    view?.terminalView?.focus();
+  });
+}
+
+function closeSplitPane(viewId: string) {
+  terminalSplit.closePane(viewId);
+  nextTick(() => {
+    activeView.value?.terminalView?.fit();
+    activeView.value?.terminalView?.focus();
+  });
+}
+
+function paneBadgeFor(view: SerialView) {
+  const session = sessions.get(view.sessionKey);
+  if (!session) return "";
+  if (session.location === "tcp") return "TCP";
+  if (session.location === "shared") return session.writeEnabled ? "共享" : "只读";
+  return `${session.settings.baudRate} ${formatSerialFrameSummary(session.settings)}`;
+}
+
+function clearViewTerminal(view: SerialView) {
+  view.hexColumnCount = 0;
+  view.pauseBuffer.clear();
+  view.pauseDroppedBytes = 0;
+  view.pauseBufferedBytes = 0;
+  view.terminalView?.clear();
+  view.terminalView?.focus();
+}
+
+function setViewReceiveMode(view: SerialView, mode: ReceiveMode) {
+  if (view.receiveMode === mode) return;
+  view.receiveMode = mode;
+  view.hexColumnCount = 0;
+  view.terminalView?.write(mode === "hex" ? "\r\n\x1b[36m[接收模式：HEX]\x1b[0m\r\n" : "\r\n\x1b[36m[接收模式：ASCII]\x1b[0m\r\n");
+  view.terminalView?.focus();
+}
+
+function toggleViewPause(view: SerialView) {
+  view.paused = !view.paused;
+  if (!view.paused) {
+    if (view.pauseDroppedBytes > 0) {
+      view.terminalView?.write(`\x1b[0m\r\n\x1b[33m[暂停期间缓存超出上限，已跳过 ${view.pauseDroppedBytes} 字节]\x1b[0m\r\n`);
+      view.pauseDroppedBytes = 0;
+    }
+    const buffered = view.pauseBuffer.take(view.pauseBuffer.byteLength);
+    view.pauseBufferedBytes = 0;
+    if (buffered.byteLength > 0) writeBytesToView(view, buffered);
+  }
+  view.terminalView?.focus();
+}
+
+async function changeSessionBaudRate(session: SerialSession, baudRate: number) {
+  session.settings = { ...session.settings, baudRate };
+  settings.baudRate = baudRate;
+  broadcastNotice(session, `\r\n\x1b[36m[正在切换波特率至 ${baudRate}…]\x1b[0m\r\n`);
+  await reconnectSession(session, true);
+}
+
+async function toggleSessionSignal(session: SerialSession, signal: "dtr" | "rts") {
+  if (session.status !== "open") return;
+  const nextDtr = signal === "dtr" ? !session.dtr : session.dtr;
+  const nextRts = signal === "rts" ? !session.rts : session.rts;
+  try {
+    if (session.location === "server") {
+      if (session.socket?.readyState !== WebSocket.OPEN) throw new Error("服务器串口连接已断开。");
+      session.socket.send(JSON.stringify({ type: "signals", dtr: nextDtr, rts: nextRts }));
+    } else if (session.location === "browser") {
+      if (!session.browserPort?.setSignals) throw new Error("当前浏览器不支持硬件信号控制。");
+      await session.browserPort.setSignals({ dataTerminalReady: nextDtr, requestToSend: nextRts });
+    } else {
+      return;
+    }
+    session.dtr = nextDtr;
+    session.rts = nextRts;
+  } catch (error) {
+    message.error(`设置 ${signal.toUpperCase()} 失败：${errorMessage(error)}`);
+  }
+}
+
+async function sendSessionBreak(session: SerialSession) {
+  if (session.status !== "open") return;
+  try {
+    if (session.location === "server") {
+      if (session.socket?.readyState !== WebSocket.OPEN) throw new Error("服务器串口连接已断开。");
+      session.socket.send(JSON.stringify({ type: "break", durationMs: 250 }));
+    } else if (session.location === "browser") {
+      if (!session.browserPort?.setSignals) throw new Error("当前浏览器不支持发送 BREAK 信号。");
+      await session.browserPort.setSignals({ break: true });
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+      if (!session.closing && session.status === "open") {
+        await session.browserPort.setSignals({ break: false });
+      }
+    } else {
+      return;
+    }
+    broadcastNotice(session, "\r\n\x1b[36m[已发送 BREAK 信号]\x1b[0m\r\n");
+  } catch (error) {
+    message.error(`发送 BREAK 失败：${errorMessage(error)}`);
+  }
+}
+
+function resetSessionStats(session: SerialSession) {
+  session.rxBytes = 0;
+  session.txBytes = 0;
+}
+
+function stopViewRepeat(view: SerialView) {
+  if (view.repeatTimer !== undefined) {
+    window.clearInterval(view.repeatTimer);
+    view.repeatTimer = undefined;
+  }
+  view.repeatEnabled = false;
+}
+
+function stopRepeatForSession(sessionKey: string) {
+  views.filter((view) => view.sessionKey === sessionKey).forEach(stopViewRepeat);
+}
+
+function setViewRepeatEnabled(view: SerialView, enabled: boolean) {
+  stopViewRepeat(view);
+  if (!enabled) return;
+  const session = sessions.get(view.sessionKey);
+  if (!session || !canWrite(view) || !view.command.trim()) return;
+  let payload: Uint8Array;
+  try {
+    payload = encodeSerialComposerPayload(view.command, view.sendMode, view.lineEnding);
+  } catch (error) {
+    message.error(errorMessage(error));
+    return;
+  }
+  rememberCommand(view, view.command);
+  const interval = Math.max(50, Math.min(60000, Math.trunc(Number(view.repeatIntervalMs) || 1000)));
+  view.repeatIntervalMs = interval;
+  view.repeatEnabled = true;
+  const sendTick = () => {
+    const liveSession = sessions.get(view.sessionKey);
+    if (!view.repeatEnabled || !liveSession || !canWrite(view)) {
+      stopViewRepeat(view);
+      return;
+    }
+    void writeSession(liveSession, payload).catch((error) => {
+      stopViewRepeat(view);
+      message.error(`定时发送已停止：${errorMessage(error)}`);
+    });
+  };
+  sendTick();
+  view.repeatTimer = window.setInterval(sendTick, interval);
+}
+
+function rememberCommand(view: SerialView, command: string) {
+  const normalized = command.trimEnd();
+  if (!normalized) return;
+  view.commandHistory = [normalized, ...view.commandHistory.filter((item) => item !== normalized)].slice(0, 30);
+}
+
 function finishTerminalSplitResize(event: PointerEvent) {
   terminalSplit.stopResize(event);
 }
@@ -1271,6 +1570,8 @@ async function closeView(viewId: string) {
   const index = views.findIndex((view) => view.id === viewId);
   if (index < 0) return;
   const [view] = views.splice(index, 1);
+  stopViewRepeat(view);
+  view.pauseBuffer.clear();
   view.clipboardCleanup?.();
   if (activeViewId.value === viewId) activeViewId.value = views[Math.min(index, views.length - 1)]?.id ?? "";
   if (!views.some((candidate) => candidate.sessionKey === view.sessionKey)) {
@@ -1283,6 +1584,7 @@ async function closeView(viewId: string) {
 }
 
 async function closeSession(session: SerialSession) {
+  stopRepeatForSession(session.key);
   session.closing = true;
   session.status = "closed";
   if (session.renderQueue.frame) {
@@ -1345,15 +1647,18 @@ async function reconnectActive() {
   await reconnectSession(session);
 }
 
-async function reconnectSession(session: SerialSession) {
-  if (session.reconnecting || session.status === "open") return;
+async function reconnectSession(session: SerialSession, force = false) {
+  if (session.reconnecting || (!force && session.status === "open")) return;
   session.reconnecting = true;
   session.error = "";
-  broadcastNotice(session, "\r\n\x1b[36m[正在重新连接串口…]\x1b[0m\r\n");
+  if (!force) broadcastNotice(session, "\r\n\x1b[36m[正在重新连接串口…]\x1b[0m\r\n");
   try {
     const closing = closeSession(session);
     session.status = "connecting";
     await closing;
+    if (force && session.location === "server") {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 80));
+    }
     await startSession(session);
   } finally {
     session.reconnecting = false;
@@ -1373,8 +1678,12 @@ function handleMobileAction(key: string) {
   const view = activeView.value;
   if (!view) return;
   if (key === "reconnect") void reconnectActive();
-  else if (key === "search") searchController.toggleSearch();
+  else if (key === "mobile-composer") {
+    showMobileCommandPanel.value = !showMobileCommandPanel.value;
+    nextTick(() => view.terminalView?.fit());
+  } else if (key === "search") searchController.toggleSearch();
   else if (key === "snippets") snippetsController.openSnippets();
+  else if (key === "clear") clearViewTerminal(view);
   else if (key === "download-shell") downloadCurrentShell(view);
   else if (key === "recording") toggleRecording(view);
   else if (key === "settings") settingsController.openTerminalSettings();
@@ -1384,9 +1693,11 @@ async function sendFromComposer(view: SerialView) {
   const session = sessions.get(view.sessionKey);
   if (!session || !view.command) return;
   try {
-    const data = encodeSerialComposerPayload(view.command, view.sendMode, view.lineEnding);
+    const rawCommand = view.command;
+    const data = encodeSerialComposerPayload(rawCommand, view.sendMode, view.lineEnding);
     await writeSession(session, data);
-    view.command = "";
+    rememberCommand(view, rawCommand);
+    if (!view.repeatEnabled) view.command = "";
   } catch (error) {
     message.error(errorMessage(error));
   }
@@ -1518,7 +1829,10 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", refreshSharedPortsWhenVisible);
   navigator.serial?.removeEventListener?.("connect", handleBrowserSerialHotplug);
   navigator.serial?.removeEventListener?.("disconnect", handleBrowserSerialHotplug);
-  views.forEach((view) => view.clipboardCleanup?.());
+  views.forEach((view) => {
+    stopViewRepeat(view);
+    view.clipboardCleanup?.();
+  });
   sessions.forEach((session) => void closeSession(session));
 });
 </script>
@@ -1530,7 +1844,7 @@ onBeforeUnmount(() => {
 .serial-tab-list::-webkit-scrollbar { width: 8px; height: 8px; }
 .serial-tab-list::-webkit-scrollbar-thumb { background: #445865; border: 2px solid #151d23; border-radius: 8px; }
 .serial-workspace { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.serial-search-bar { top: 55px; }
+.serial-search-bar { top: 88px; }
 .serial-tabs { min-height: 48px; display: flex; align-items: stretch; border-bottom: 1px solid #2c3942; background: #151d23; }
 .serial-tab-list { min-width: 0; flex: 1; display: flex; align-items: stretch; overflow-x: auto; }
 .serial-tab { flex: 0 0 auto; min-width: 130px; max-width: 230px; padding: 0 12px; display: flex; align-items: center; gap: 8px; border: 0; border-right: 1px solid #2b3841; background: #151d23; color: #9eacb6; cursor: pointer; }
@@ -1639,6 +1953,7 @@ onBeforeUnmount(() => {
   .serial-empty-mobile { display: inline-flex; }
   .serial-terminal-split.is-split .serial-terminal-section { position: absolute !important; top: 0 !important; left: 0 !important; width: 100% !important; height: 100% !important; }
   .serial-terminal-split.is-split .serial-terminal-section:not(.focused) { visibility: hidden; pointer-events: none; }
+  .serial-shared-command-panel:not(.is-mobile-visible) { display: none; }
   .serial-terminal-divider { display: none !important; }
 }
 </style>
