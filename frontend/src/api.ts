@@ -786,6 +786,8 @@ export interface SftpUploadStatus {
   writtenBytes?: number;
   acceptedBytes?: number;
   totalBytes?: number;
+  queuedChunks?: number;
+  maxQueuedChunks?: number;
   speedBytesPerSec?: number;
   retryCount?: number;
   message?: string;
@@ -812,6 +814,24 @@ export interface UploadSftpOptions {
   onStatus?: (status: SftpUploadStatus) => void;
 }
 
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("上传已取消"));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new Error("上传已取消"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export async function uploadSftpFile(
   hostId: string,
   path: string,
@@ -825,17 +845,40 @@ export async function uploadSftpFile(
   let pollTimer: number | undefined;
   let pollInFlight = false;
   let stopped = false;
+  let backendTerminated = false;
+  let latestStatus: SftpUploadStatus | undefined;
 
-  const pollStatus = async () => {
-    if (stopped || pollInFlight) return;
+  const syncStatus = async (): Promise<SftpUploadStatus | undefined> => {
+    if (stopped || pollInFlight) return latestStatus;
     pollInFlight = true;
     try {
       const status = await fetchSftpUploadStatus(uploadId);
-      if (!stopped && status.found) options.onStatus?.(status);
+      if (!stopped) {
+        latestStatus = status;
+        if (status.found) {
+          options.onStatus?.(status);
+          if (status.status === "success" || status.status === "error" || status.status === "cancelled") {
+            backendTerminated = true;
+          }
+        }
+      }
+      return status;
     } catch {
-      // 忽略单次进度轮询抖动，由分片请求决定最终成功或失败。
+      return undefined;
     } finally {
       pollInFlight = false;
+    }
+  };
+
+  const assertBackendHealthy = () => {
+    if (!latestStatus?.found) return;
+    if (latestStatus.status === "error") {
+      backendTerminated = true;
+      throw new Error(latestStatus.message || "上传失败");
+    }
+    if (latestStatus.status === "cancelled") {
+      backendTerminated = true;
+      throw new Error("上传已取消");
     }
   };
 
@@ -849,11 +892,25 @@ export async function uploadSftpFile(
     options.signal.addEventListener("abort", handleAbort, { once: true });
   }
 
-  pollTimer = window.setInterval(() => void pollStatus(), 350);
+  pollTimer = window.setInterval(() => void syncStatus(), 350);
   try {
     let offset = 0;
     do {
       if (options.signal?.aborted) throw new Error("上传已取消");
+      assertBackendHealthy();
+
+      // Proactive backpressure: wait while backend chunk queue is already full.
+      while (
+        offset > 0 &&
+        latestStatus?.found &&
+        (latestStatus.queuedChunks ?? 0) >= (latestStatus.maxQueuedChunks ?? 3)
+      ) {
+        assertBackendHealthy();
+        await sleepAbortable(350, options.signal);
+        await syncStatus();
+      }
+      assertBackendHealthy();
+
       const end = Math.min(file.size, offset + chunkSize);
       const chunk = file.slice(offset, end);
       const formData = new FormData();
@@ -863,23 +920,68 @@ export async function uploadSftpFile(
       formData.append("offset", String(offset));
       formData.append("totalSize", String(file.size));
       formData.append("files", chunk, file.name);
-      await api.post("/tools/ssh/sftp/upload", formData, {
-        timeout: 600000,
+
+      const { data } = await api.post<{
+        ok?: boolean;
+        accepted?: boolean;
+        retryAfterMs?: number;
+        message?: string;
+      }>("/tools/ssh/sftp/upload", formData, {
+        timeout: 60000,
         signal: options.signal,
       });
+
+      if (data?.accepted === false) {
+        await sleepAbortable(Math.max(200, Number(data.retryAfterMs) || 400), options.signal);
+        await syncStatus();
+        continue;
+      }
+
       offset = end;
-      if (offset === chunkSize) void pollStatus();
+      if (offset === chunkSize || offset === file.size) void syncStatus();
     } while (offset < file.size);
-    options.onStatus?.({
-      found: true,
-      id: uploadId,
-      status: "success",
-      writtenBytes: file.size,
-      acceptedBytes: file.size,
-      totalBytes: file.size,
-      speedBytesPerSec: 0,
-    });
+
+    // All chunks have been accepted by backend; wait for remote SFTP write, fstat, and atomic rename.
+    let consecutivePollErrors = 0;
+    while (true) {
+      if (options.signal?.aborted) throw new Error("上传已取消");
+      const status = await syncStatus();
+      if (!status) {
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 15) throw new Error("无法获取上传完成状态，请检查服务连接");
+        await sleepAbortable(500, options.signal);
+        continue;
+      }
+      consecutivePollErrors = 0;
+      if (!status.found) {
+        backendTerminated = true;
+        throw new Error("上传会话已失效，请重新上传");
+      }
+      if (status.status === "success") {
+        backendTerminated = true;
+        options.onStatus?.({
+          ...status,
+          writtenBytes: file.size,
+          acceptedBytes: file.size,
+          totalBytes: file.size,
+          speedBytesPerSec: 0,
+        });
+        return;
+      }
+      if (status.status === "error") {
+        backendTerminated = true;
+        throw new Error(status.message || "上传失败");
+      }
+      if (status.status === "cancelled") {
+        backendTerminated = true;
+        throw new Error("上传已取消");
+      }
+      await sleepAbortable(350, options.signal);
+    }
   } catch (error) {
+    if (!backendTerminated) {
+      void dismissSftpUpload(uploadId, true).catch(() => undefined);
+    }
     if (options.signal?.aborted || (axios.isAxiosError(error) && error.code === "ERR_CANCELED")) {
       throw new Error("上传已取消");
     }

@@ -59,7 +59,7 @@ constexpr int kMaxUploadReconnectAttempts = 3;
 constexpr auto kConnectionTimeout = 15s;
 constexpr auto kMetadataOperationTimeout = 30s;
 constexpr auto kTransferStallTimeout = 45s;
-constexpr auto kUploadInactivityTimeout = 2min;
+constexpr auto kUploadInactivityTimeout = 5min;
 constexpr auto kHandleCloseTimeout = 5s;
 constexpr auto kKeepaliveInterval = 15s;
 constexpr auto kPoolIdleTimeout = 12min;
@@ -1163,8 +1163,6 @@ struct SftpService::UploadStateData
     {
         std::uint64_t offset = 0;
         std::string content;
-        std::function<void(const std::string&)> ack_on_pop;
-        std::function<void(const std::string&)> ack_on_commit;
     };
 
     std::string id;
@@ -1614,13 +1612,12 @@ void SftpService::Rename(const std::string& host_id, const std::string& from, co
     });
 }
 
-void SftpService::StartUploadChunk(const std::string& upload_id,
-                                   const std::string& host_id,
-                                   const std::string& path,
-                                   std::uint64_t offset,
-                                   std::uint64_t total_size,
-                                   std::string content,
-                                   std::function<void(const std::string&)> on_complete)
+nlohmann::json SftpService::StartUploadChunk(const std::string& upload_id,
+                                             const std::string& host_id,
+                                             const std::string& path,
+                                             std::uint64_t offset,
+                                             std::uint64_t total_size,
+                                             std::string content)
 {
     if (upload_id.empty() || upload_id.size() > 128) throw std::runtime_error("SFTP 上传会话标识无效。");
     if (total_size > kMaximumSftpUploadSize) throw std::runtime_error("SFTP 上传文件不能超过 2 GiB。");
@@ -1678,8 +1675,7 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
     }
 
     const auto normalized_path = NormalizePath(path);
-    const bool is_final_chunk = offset + content.size() == total_size;
-    std::function<void(const std::string&)> immediate_ack;
+    std::uint64_t accepted_bytes = 0;
     {
         std::lock_guard lock(state->mutex);
         if (state->finished.load())
@@ -1690,24 +1686,25 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
             throw std::runtime_error("SFTP 上传会话参数不一致。");
         if (offset != state->next_offset) throw std::runtime_error("SFTP 上传分片顺序无效。");
 
+        // Never hold the HTTP request open waiting for slow remote SFTP writes;
+        // instead signal immediate backpressure so the client retries after a short pause.
+        if (!start_worker && state->chunks.size() >= kMaxQueuedUploadChunks)
+        {
+            return {{"ok", true},
+                    {"accepted", false},
+                    {"retryAfterMs", 400},
+                    {"acceptedBytes", state->accepted_bytes.load()},
+                    {"writtenBytes", state->written_bytes.load()},
+                    {"totalBytes", total_size}};
+        }
+
         state->next_offset += content.size();
         state->accepted_bytes.store(state->next_offset);
+        accepted_bytes = state->next_offset;
 
         UploadStateData::Chunk chunk;
         chunk.offset = offset;
         chunk.content = std::move(content);
-        if (is_final_chunk)
-        {
-            chunk.ack_on_commit = std::move(on_complete);
-        }
-        else if (state->chunks.size() + 1 < kMaxQueuedUploadChunks)
-        {
-            immediate_ack = std::move(on_complete);
-        }
-        else
-        {
-            chunk.ack_on_pop = std::move(on_complete);
-        }
         state->chunks.push_back(std::move(chunk));
     }
 
@@ -1790,7 +1787,6 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
                 while (!stop_token.stop_requested())
                 {
                     UploadStateData::Chunk chunk;
-                    std::function<void(const std::string&)> pop_ack;
                     {
                         std::unique_lock lock(state->mutex);
                         if (!state->condition.wait_for(lock, kUploadInactivityTimeout, [&] {
@@ -1802,115 +1798,91 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
                         if (stop_token.stop_requested()) throw std::runtime_error("上传已取消。");
                         chunk = std::move(state->chunks.front());
                         state->chunks.pop_front();
-                        pop_ack = std::move(chunk.ack_on_pop);
-                        // Also release one waiting backpressure callback if queue dropped below limit.
-                        if (!pop_ack && state->chunks.size() < kMaxQueuedUploadChunks)
-                        {
-                            for (auto& queued : state->chunks)
-                            {
-                                if (queued.ack_on_pop)
-                                {
-                                    pop_ack = std::move(queued.ack_on_pop);
-                                    break;
-                                }
-                            }
-                        }
                     }
 
-                    if (pop_ack) pop_ack("");
-
-                    try
+                    int chunk_retries = 0;
+                    while (true)
                     {
-                        int chunk_retries = 0;
-                        while (true)
+                        try
                         {
-                            try
+                            std::size_t chunk_offset = 0;
+                            auto last_progress = Clock::now();
+                            while (chunk_offset < chunk.content.size() && !stop_token.stop_requested())
                             {
-                                std::size_t chunk_offset = 0;
-                                auto last_progress = Clock::now();
-                                while (chunk_offset < chunk.content.size() && !stop_token.stop_requested())
+                                const auto remaining = chunk.content.size() - chunk_offset;
+                                const auto step = std::min<std::size_t>(remaining, kSftpWriteWindowSize);
+                                const auto written = libssh2_sftp_write(file->get(),
+                                                                        chunk.content.data() + chunk_offset, step);
+                                if (written == LIBSSH2_ERROR_EAGAIN)
                                 {
-                                    const auto remaining = chunk.content.size() - chunk_offset;
-                                    const auto step = std::min<std::size_t>(remaining, kSftpWriteWindowSize);
-                                    const auto written = libssh2_sftp_write(file->get(),
-                                                                            chunk.content.data() + chunk_offset, step);
-                                    if (written == LIBSSH2_ERROR_EAGAIN)
+                                    if (Clock::now() - last_progress >= kTransferStallTimeout)
                                     {
-                                        if (Clock::now() - last_progress >= kTransferStallTimeout)
-                                        {
-                                            throw TransportFailure("远程文件写入长时间无进展（超过 45 秒）。",
-                                                                   LIBSSH2_ERROR_TIMEOUT, true);
-                                        }
-                                        state->speed_bps.store(speed_meter.SampleIdle());
-                                        MaybeSendKeepalive(*connection);
-                                        WaitConnection(*connection, 100);
-                                        continue;
+                                        throw TransportFailure("远程文件写入长时间无进展（超过 45 秒）。",
+                                                               LIBSSH2_ERROR_TIMEOUT, true);
                                     }
-                                    if (written <= 0)
-                                    {
-                                        throw MakeSftpFailure(*connection, written, "远程文件写入失败");
-                                    }
-                                    chunk_offset += static_cast<std::size_t>(written);
-                                    last_progress = Clock::now();
-                                    state->written_bytes.store(chunk.offset + chunk_offset);
-                                    state->speed_bps.store(speed_meter.Record(static_cast<std::uint64_t>(written)));
+                                    state->speed_bps.store(speed_meter.SampleIdle());
+                                    MaybeSendKeepalive(*connection);
+                                    WaitConnection(*connection, 100);
+                                    continue;
                                 }
-                                if (stop_token.stop_requested()) throw std::runtime_error("上传已取消。");
-                                break;
+                                if (written <= 0)
+                                {
+                                    throw MakeSftpFailure(*connection, written, "远程文件写入失败");
+                                }
+                                chunk_offset += static_cast<std::size_t>(written);
+                                last_progress = Clock::now();
+                                state->written_bytes.store(chunk.offset + chunk_offset);
+                                state->speed_bps.store(speed_meter.Record(static_cast<std::uint64_t>(written)));
                             }
-                            catch (const TransportFailure& error)
-                            {
-                                if (!error.retryable || stop_token.stop_requested() ||
-                                    chunk_retries >= kMaxUploadReconnectAttempts)
-                                    throw;
-                                ++chunk_retries;
-                                state->retry_count.fetch_add(1);
-                                state->speed_bps.store(0);
-                                set_status("retrying");
-                                const auto warn_msg = "SFTP upload transport retry " + std::to_string(chunk_retries) +
-                                                      " host=" + state->host_id + " upload=" + state->id +
-                                                      " offset=" + std::to_string(chunk.offset) +
-                                                      " reason=" + error.what();
-                                logW(warn_msg.c_str());
-                                SleepInterruptible(stop_token,
-                                                   std::chrono::milliseconds(1000 * (1 << (chunk_retries - 1))));
-                                if (stop_token.stop_requested()) throw std::runtime_error("上传已取消。");
-                                state->written_bytes.store(chunk.offset);
-                                open_remote_for_offset(chunk.offset, false);
-                                set_status("uploading");
-                            }
-                        }
-
-                        const auto completed = chunk.offset + chunk.content.size() == state->total_size;
-                        if (completed)
-                        {
-                            set_status("finalizing");
-                            LIBSSH2_SFTP_ATTRIBUTES attributes{};
-                            const auto stat_rc = RunNonBlockingInt(
-                                *connection, stop_token, kMetadataOperationTimeout, "上传完成后远端文件校验超时。",
-                                "上传已取消。", [&] { return libssh2_sftp_fstat(file->get(), &attributes); });
-                            if (stat_rc != 0)
-                            {
-                                throw MakeSftpFailure(*connection, stat_rc, "上传完成后远端文件校验失败");
-                            }
-                            if ((attributes.flags & LIBSSH2_SFTP_ATTR_SIZE) == 0 ||
-                                attributes.filesize != state->total_size)
-                            {
-                                throw std::runtime_error("上传完成后远端文件大小校验失败。");
-                            }
-                            file->Close(kHandleCloseTimeout);
-                            file.reset();
-                            ReplaceRemoteFileAtomically(*connection, temp_path, state->path, stop_token);
-                            opened_temp_file = false;
-                            state->written_bytes.store(state->total_size);
-                            if (chunk.ack_on_commit) chunk.ack_on_commit("");
+                            if (stop_token.stop_requested()) throw std::runtime_error("上传已取消。");
                             break;
                         }
+                        catch (const TransportFailure& error)
+                        {
+                            if (!error.retryable || stop_token.stop_requested() ||
+                                chunk_retries >= kMaxUploadReconnectAttempts)
+                                throw;
+                            ++chunk_retries;
+                            state->retry_count.fetch_add(1);
+                            state->speed_bps.store(0);
+                            set_status("retrying");
+                            const auto warn_msg = "SFTP upload transport retry " + std::to_string(chunk_retries) +
+                                                  " host=" + state->host_id + " upload=" + state->id +
+                                                  " offset=" + std::to_string(chunk.offset) +
+                                                  " reason=" + error.what();
+                            logW(warn_msg.c_str());
+                            SleepInterruptible(stop_token,
+                                               std::chrono::milliseconds(1000 * (1 << (chunk_retries - 1))));
+                            if (stop_token.stop_requested()) throw std::runtime_error("上传已取消。");
+                            state->written_bytes.store(chunk.offset);
+                            open_remote_for_offset(chunk.offset, false);
+                            set_status("uploading");
+                        }
                     }
-                    catch (const std::exception& error)
+
+                    const auto completed = chunk.offset + chunk.content.size() == state->total_size;
+                    if (completed)
                     {
-                        if (chunk.ack_on_commit) chunk.ack_on_commit(error.what());
-                        throw;
+                        set_status("finalizing");
+                        LIBSSH2_SFTP_ATTRIBUTES attributes{};
+                        const auto stat_rc = RunNonBlockingInt(
+                            *connection, stop_token, kMetadataOperationTimeout, "上传完成后远端文件校验超时。",
+                            "上传已取消。", [&] { return libssh2_sftp_fstat(file->get(), &attributes); });
+                        if (stat_rc != 0)
+                        {
+                            throw MakeSftpFailure(*connection, stat_rc, "上传完成后远端文件校验失败");
+                        }
+                        if ((attributes.flags & LIBSSH2_SFTP_ATTR_SIZE) == 0 ||
+                            attributes.filesize != state->total_size)
+                        {
+                            throw std::runtime_error("上传完成后远端文件大小校验失败。");
+                        }
+                        file->Close(kHandleCloseTimeout);
+                        file.reset();
+                        ReplaceRemoteFileAtomically(*connection, temp_path, state->path, stop_token);
+                        opened_temp_file = false;
+                        state->written_bytes.store(state->total_size);
+                        break;
                     }
                 }
             }
@@ -1935,7 +1907,6 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
             file.reset();
             connection.reset();
 
-            std::deque<UploadStateData::Chunk> pending;
             {
                 std::lock_guard lock(state->mutex);
                 state->speed_bps.store(0);
@@ -1951,14 +1922,7 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
                 }
                 state->finished_at = Clock::now();
                 state->finished = true;
-                pending.swap(state->chunks);
-            }
-
-            const std::string notify_error = failure.empty() ? "上传已取消。" : failure;
-            for (auto& chunk : pending)
-            {
-                if (chunk.ack_on_pop) chunk.ack_on_pop(notify_error);
-                if (chunk.ack_on_commit) chunk.ack_on_commit(notify_error);
+                state->chunks.clear();
             }
 
             const auto finished_message = "SFTP upload session finished: host=" + state->host_id +
@@ -1976,7 +1940,12 @@ void SftpService::StartUploadChunk(const std::string& upload_id,
     }
 
     state->condition.notify_one();
-    if (immediate_ack) immediate_ack("");
+    return {{"ok", true},
+            {"accepted", true},
+            {"acceptedBytes", accepted_bytes},
+            {"uploadedBytes", accepted_bytes},
+            {"writtenBytes", state->written_bytes.load()},
+            {"totalBytes", total_size}};
 }
 
 nlohmann::json SftpService::UploadState(const std::string& upload_id) const
@@ -1995,6 +1964,8 @@ nlohmann::json SftpService::UploadState(const std::string& upload_id) const
             {"writtenBytes", state->written_bytes.load()},
             {"acceptedBytes", state->accepted_bytes.load()},
             {"totalBytes", state->total_size},
+            {"queuedChunks", state->chunks.size()},
+            {"maxQueuedChunks", kMaxQueuedUploadChunks},
             {"speedBytesPerSec", state->speed_bps.load()},
             {"retryCount", state->retry_count.load()},
             {"message", state->error}};

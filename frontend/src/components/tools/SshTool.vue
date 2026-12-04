@@ -1598,15 +1598,25 @@ function bindTerminalSocket(tab: TerminalTab, socket: WebSocket) {
 function startSocketHeartbeat(tab: TerminalTab, socket: WebSocket) {
   stopSocketHeartbeat(tab);
   tab.lastClientPongAt = Date.now();
+  let lastTickAt = Date.now();
   tab.heartbeatTimer = window.setInterval(() => {
+    const now = Date.now();
+    const tickGap = now - lastTickAt;
+    lastTickAt = now;
     if (tab.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
-    if (tab.lastClientPongAt && Date.now() - tab.lastClientPongAt > 35_000) {
+    // Browsers throttle background tab timers to >=60s; refresh baseline when returning from sleep/background.
+    if (document.visibilityState === "hidden" || tickGap > 25_000) {
+      tab.lastClientPongAt = now;
+      socket.send(JSON.stringify({ type: "client-ping", at: now, tabId: tab.id }));
+      return;
+    }
+    if (tab.lastClientPongAt && now - tab.lastClientPongAt > 75_000) {
       console.warn("Remote terminal heartbeat timed out", { tabId: tab.id, connectionId: tab.connectionId });
       stopSocketHeartbeat(tab);
       socket.close(4000, "Heartbeat timeout");
       return;
     }
-    socket.send(JSON.stringify({ type: "client-ping", at: Date.now(), tabId: tab.id }));
+    socket.send(JSON.stringify({ type: "client-ping", at: now, tabId: tab.id }));
   }, 10_000);
 }
 
