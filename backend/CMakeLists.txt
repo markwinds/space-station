@@ -70,6 +70,7 @@ add_executable(space-station
         src/logging/logger.cpp
         src/network/network_scan_websocket.cpp
         src/plugins/terminal_plugin_service.cpp
+        src/serial/serial_baudrate_linux.cpp
         src/serial/serial_service.cpp
         src/serial/serial_websocket.cpp
         src/serial/browser_serial_share_service.cpp

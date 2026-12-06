@@ -34,7 +34,7 @@
 #ifdef __APPLE__
 #include <IOKit/serial/ioss.h>
 #elif defined(__linux__)
-#include <asm/termbits.h>
+#include "serial/serial_baudrate_linux.hpp"
 #endif
 #endif
 
@@ -339,15 +339,8 @@ class NativeSerialPort
         {
             throw std::runtime_error("当前串口驱动不支持该波特率：" + std::to_string(value));
         }
-#elif defined(__linux__) && defined(TCGETS2) && defined(TCSETS2) && defined(BOTHER)
-        struct termios2 tio{};
-        if (ioctl(fd_, TCGETS2, &tio) != 0) throw std::runtime_error("读取自定义波特率配置失败。");
-        tio.c_cflag &= ~CBAUD;
-        tio.c_cflag |= BOTHER;
-        tio.c_ispeed = static_cast<unsigned int>(value);
-        tio.c_ospeed = static_cast<unsigned int>(value);
-        if (ioctl(fd_, TCSETS2, &tio) != 0)
-            throw std::runtime_error("当前串口驱动不支持该波特率：" + std::to_string(value));
+#elif defined(__linux__)
+        SetLinuxCustomBaudRate(fd_, value);
 #else
         throw std::runtime_error("当前系统不支持该波特率：" + std::to_string(value));
 #endif
