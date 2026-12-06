@@ -1,6 +1,12 @@
-const CACHE_NAME = "space-station-pwa-v7";
+const CACHE_NAME = "space-station-pwa-v8";
 const APP_BASE = "/web/";
-const PRECACHE_URLS = [APP_BASE, `${APP_BASE}manifest.webmanifest`, `${APP_BASE}pwa-icon.svg`];
+const PRECACHE_URLS = [
+  APP_BASE,
+  `${APP_BASE}manifest.webmanifest`,
+  `${APP_BASE}favicon-32x32.png`,
+  `${APP_BASE}pwa-icon-192.png`,
+  `${APP_BASE}apple-touch-icon.png`,
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

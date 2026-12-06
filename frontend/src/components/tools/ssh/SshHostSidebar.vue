@@ -1,7 +1,9 @@
 <template>
   <aside class="ssh-sidebar">
     <div class="ssh-brand-row">
-      <router-link class="ssh-home" to="/" aria-label="返回首页">SS</router-link>
+      <router-link class="ssh-home" to="/" aria-label="返回首页">
+        <img src="/pwa-icon-192.png" alt="Space Station" />
+      </router-link>
       <div>
         <strong>远程终端</strong>
         <small>{{ hosts.length }} 台主机</small>
@@ -368,7 +370,8 @@ function handleImportFile(event: Event) {
 .ssh-sidebar-collapse { background: transparent !important; color: #b9c6ce !important; font-size: 18px; }
 .ssh-sidebar-collapse:hover, .ssh-sidebar-collapse:active { background: #30434e !important; color: #f4f9fb !important; }
 .ssh-sidebar-collapse:focus-visible { outline: 2px solid #9bc7c4; outline-offset: 1px; }
-.ssh-home { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 8px; background: #79a8a5; color: #101418; font-weight: 900; text-decoration: none; }
+.ssh-home { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; overflow: hidden; text-decoration: none; }
+.ssh-home img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .ssh-host-scroll { min-height: 0; flex: 1 1 0; }
 .ssh-host-list { min-height: 100%; padding-right: 9px; display: flex; flex-direction: column; gap: 12px; }
 .ssh-host-view-switch { padding: 3px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; border: 1px solid #34414a; border-radius: 8px; background: #11171b; }

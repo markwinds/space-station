@@ -1,7 +1,9 @@
 <template>
   <aside class="serial-sidebar">
     <div class="serial-brand">
-      <router-link to="/" aria-label="返回首页">SS</router-link>
+      <router-link to="/" aria-label="返回首页">
+        <img src="/pwa-icon-192.png" alt="Space Station" />
+      </router-link>
       <div><strong>串口终端</strong><small>本机 / 共享 / 服务器 / TCP</small></div>
       <n-button class="serial-sidebar-collapse" quaternary circle size="small" aria-label="收起串口侧栏" title="收起串口侧栏" @click="emit('collapse')">
         <template #icon><n-icon><ChevronBackOutline /></n-icon></template>
@@ -241,7 +243,8 @@ const emit = defineEmits<{
 .serial-sidebar::-webkit-scrollbar { width: 8px; height: 8px; }
 .serial-sidebar::-webkit-scrollbar-thumb { background: #445865; border: 2px solid #151d23; border-radius: 8px; }
 .serial-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 3px; }
-.serial-brand > a { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; background: #85b8b5; color: #102128; font-weight: 900; text-decoration: none; }
+.serial-brand > a { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; overflow: hidden; text-decoration: none; }
+.serial-brand > a img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .serial-brand > div { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .serial-brand strong { font-size: 18px; }
 .serial-brand small, .serial-hint { color: #8fa0ad; }

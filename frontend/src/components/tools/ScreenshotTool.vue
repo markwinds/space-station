@@ -2,7 +2,9 @@
   <div class="shot-app" :class="{ 'capture-ui-hidden': captureUiHidden }">
     <header class="shot-toolbar">
       <div class="shot-brand">
-        <router-link class="shot-home" to="/" aria-label="返回首页">SS</router-link>
+        <router-link class="shot-home" to="/" aria-label="返回首页">
+          <img src="/pwa-icon-192.png" alt="Space Station" />
+        </router-link>
         <div>
           <strong>浏览器截屏</strong>
           <small>{{ documentStatus }}</small>
@@ -1652,12 +1654,16 @@ button.primary-action:hover:not(:disabled) { border-color: #235c78; background: 
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  border-radius: 8px;
-  background: #153243;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 800;
+  border-radius: 9px;
+  overflow: hidden;
   text-decoration: none;
+}
+
+.shot-home img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
 }
 
 .shot-brand > div { min-width: 0; display: grid; gap: 1px; }
