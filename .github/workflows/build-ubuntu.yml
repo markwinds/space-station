@@ -1,0 +1,131 @@
+name: Build Ubuntu (24.04 & 26.04)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ubuntu_version:
+        description: "Target Ubuntu version"
+        type: choice
+        default: all
+        options:
+          - all
+          - "24.04"
+          - "26.04"
+      run_tests:
+        description: "Run backend CTest after build"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-ubuntu.yml"
+
+jobs:
+  build-ubuntu:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.ubuntu_version == '24.04' && '["ubuntu-24.04"]' || inputs.ubuntu_version == '26.04' && '["ubuntu-26.04"]' || '["ubuntu-24.04", "ubuntu-26.04"]') }}
+    env:
+      VCPKG_ROOT: /tmp/vcpkg
+      VCPKG_CACHE_DIR: /tmp/vcpkg-cache
+      VCPKG_BINARY_SOURCES: clear;files,/tmp/vcpkg-cache,readwrite
+      VCPKG_FORCE_SYSTEM_BINARIES: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            autoconf \
+            automake \
+            libtool \
+            bison \
+            flex \
+            perl \
+            curl \
+            zip \
+            unzip \
+            tar
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-x64-${{ matrix.os }}-${{ hashFiles('backend/vcpkg.json') }}
+          restore-keys: |
+            vcpkg-x64-${{ matrix.os }}-
+
+      - name: Setup vcpkg
+        run: |
+          mkdir -p "${VCPKG_CACHE_DIR}"
+          git clone https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
+          "${VCPKG_ROOT}/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Build frontend and backend
+        run: |
+          args=(--release --install-frontend)
+          if [[ "${{ inputs.run_tests }}" == "true" ]]; then
+            args+=(--test)
+          fi
+          bash backend/scripts/build-linux.sh "${args[@]}"
+
+      - name: Verify and package artifacts
+        run: |
+          BUILD_DIR="backend/out/build/linux-release-vcpkg"
+          PACKAGE_NAME="space-station-${{ matrix.os }}-linux-x64"
+          STAGE_DIR="${RUNNER_TEMP}/package/${PACKAGE_NAME}"
+          mkdir -p "${STAGE_DIR}"
+
+          echo "==> OS release"
+          cat /etc/os-release
+          echo "==> Binary architecture"
+          file "${BUILD_DIR}/space-station"
+          echo "==> Shared library dependencies"
+          ldd "${BUILD_DIR}/space-station"
+
+          cp -a "${BUILD_DIR}/space-station" "${STAGE_DIR}/"
+          for extra_bin in space-transfer-server space-transfer-client; do
+            if [[ -x "${BUILD_DIR}/${extra_bin}" ]]; then
+              cp -a "${BUILD_DIR}/${extra_bin}" "${STAGE_DIR}/"
+            fi
+          done
+
+          if [[ -d "${BUILD_DIR}/data/plugins" ]]; then
+            mkdir -p "${STAGE_DIR}/data"
+            cp -a "${BUILD_DIR}/data/plugins" "${STAGE_DIR}/data/"
+          fi
+
+          mkdir -p "${RUNNER_TEMP}/dist"
+          tar -C "${RUNNER_TEMP}/package" -czf \
+            "${RUNNER_TEMP}/dist/${PACKAGE_NAME}.tar.gz" \
+            "${PACKAGE_NAME}"
+
+          (
+            cd "${RUNNER_TEMP}/dist"
+            sha256sum "${PACKAGE_NAME}.tar.gz" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: space-station-${{ matrix.os }}-linux-x64
+          path: ${{ runner.temp }}/dist/*
+          retention-days: 30
