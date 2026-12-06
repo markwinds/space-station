@@ -8,7 +8,9 @@
 #include "ssh/ssh_websocket.hpp"
 
 #include <nlohmann/json.hpp>
+#include <openssl/bio.h>
 #include <openssl/bn.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
@@ -17,7 +19,10 @@
 #include <charconv>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 #ifndef _WIN32
@@ -30,6 +35,7 @@ namespace spacestation
 namespace
 {
 constexpr std::size_t kMaximumHttpRequestBodySize = 12ULL * 1024ULL * 1024ULL;
+constexpr double kTlsCertificateReloadIntervalSeconds = 60.0;
 
 template <typename T, void (*Deleter)(T*)>
 using OpenSslPtr = std::unique_ptr<T, decltype(Deleter)>;
@@ -342,6 +348,118 @@ std::vector<std::pair<std::string, std::string>> BuildMutualTlsConfig(const std:
     };
 }
 
+struct TlsCertificateSnapshot
+{
+    std::string certificate_pem;
+    std::string private_key_pem;
+    std::string trusted_root_pem;
+
+    bool operator==(const TlsCertificateSnapshot&) const = default;
+};
+
+std::optional<std::string> ReadFileBytes(const std::string& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+    {
+        return std::nullopt;
+    }
+    std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    if (input.bad())
+    {
+        return std::nullopt;
+    }
+    return content;
+}
+
+std::optional<TlsCertificateSnapshot> LoadTlsCertificateSnapshot(const std::string& certificate_path,
+                                                                 const std::string& private_key_path,
+                                                                 const std::string& trusted_root_certificate_path)
+{
+    const auto certificate_pem = ReadFileBytes(certificate_path);
+    const auto private_key_pem = ReadFileBytes(private_key_path);
+    if (!certificate_pem.has_value() || certificate_pem->empty() || !private_key_pem.has_value() ||
+        private_key_pem->empty())
+    {
+        return std::nullopt;
+    }
+
+    TlsCertificateSnapshot snapshot{
+        .certificate_pem = *certificate_pem,
+        .private_key_pem = *private_key_pem,
+    };
+
+    if (!trusted_root_certificate_path.empty())
+    {
+        const auto trusted_root_pem = ReadFileBytes(trusted_root_certificate_path);
+        if (!trusted_root_pem.has_value() || trusted_root_pem->empty())
+        {
+            return std::nullopt;
+        }
+        snapshot.trusted_root_pem = *trusted_root_pem;
+    }
+
+    return snapshot;
+}
+
+bool ValidateTlsCertificateSnapshot(const TlsCertificateSnapshot& snapshot)
+{
+    auto fail = []() {
+        ERR_clear_error();
+        return false;
+    };
+
+    OpenSslPtr<BIO, BIO_free_all> cert_bio(
+        BIO_new_mem_buf(snapshot.certificate_pem.data(), static_cast<int>(snapshot.certificate_pem.size())),
+        BIO_free_all);
+    if (!cert_bio)
+    {
+        return fail();
+    }
+    OpenSslPtr<X509, X509_free> cert(PEM_read_bio_X509(cert_bio.get(), nullptr, nullptr, nullptr), X509_free);
+    if (!cert)
+    {
+        return fail();
+    }
+
+    OpenSslPtr<BIO, BIO_free_all> key_bio(
+        BIO_new_mem_buf(snapshot.private_key_pem.data(), static_cast<int>(snapshot.private_key_pem.size())),
+        BIO_free_all);
+    if (!key_bio)
+    {
+        return fail();
+    }
+    OpenSslPtr<EVP_PKEY, EVP_PKEY_free> key(PEM_read_bio_PrivateKey(key_bio.get(), nullptr, nullptr, nullptr),
+                                            EVP_PKEY_free);
+    if (!key)
+    {
+        return fail();
+    }
+
+    if (X509_check_private_key(cert.get(), key.get()) != 1)
+    {
+        return fail();
+    }
+
+    if (!snapshot.trusted_root_pem.empty())
+    {
+        OpenSslPtr<BIO, BIO_free_all> ca_bio(
+            BIO_new_mem_buf(snapshot.trusted_root_pem.data(), static_cast<int>(snapshot.trusted_root_pem.size())),
+            BIO_free_all);
+        if (!ca_bio)
+        {
+            return fail();
+        }
+        OpenSslPtr<X509, X509_free> ca_cert(PEM_read_bio_X509(ca_bio.get(), nullptr, nullptr, nullptr), X509_free);
+        if (!ca_cert)
+        {
+            return fail();
+        }
+    }
+
+    return true;
+}
+
 template <typename AddListener>
 void AddAllAddressListeners(AddListener&& add_listener)
 {
@@ -406,6 +524,8 @@ void HttpServer::Start()
     drogon::app().enableBrotli(true);
     drogon::app().disableSigtermHandling();
     EnsureTlsCertificate(certificate_path_, private_key_path_);
+    const auto loaded_tls_snapshot = std::make_shared<std::optional<TlsCertificateSnapshot>>(
+        LoadTlsCertificateSnapshot(certificate_path_, private_key_path_, trusted_root_certificate_path_));
     terminal_plugin_service_.Start();
     if (http_enabled_)
     {
@@ -413,20 +533,50 @@ void HttpServer::Start()
             drogon::app().addListener(ip, http_port_, false);
         });
     }
+    drogon::app().setSSLFiles(certificate_path_, private_key_path_);
     const auto mutual_tls_config = BuildMutualTlsConfig(trusted_root_certificate_path_);
     if (!mutual_tls_config.empty())
     {
         logI("HTTPS mutual TLS enabled");
-        drogon::app().setSSLFiles(certificate_path_, private_key_path_);
         drogon::app().setSSLConfigCommands(mutual_tls_config);
-        AddAllAddressListeners([this](const std::string& ip) {
-            drogon::app().addListener(ip, port_, true);
-        });
-        server_thread_ = std::thread([] { drogon::app().run(); });
-        return;
     }
     AddAllAddressListeners([this](const std::string& ip) {
-        drogon::app().addListener(ip, port_, true, certificate_path_, private_key_path_);
+        drogon::app().addListener(ip, port_, true);
+    });
+    const auto cert_path = certificate_path_;
+    const auto key_path = private_key_path_;
+    const auto ca_path = trusted_root_certificate_path_;
+    drogon::app().registerBeginningAdvice([cert_path, key_path, ca_path, loaded_tls_snapshot] {
+        drogon::app().getLoop()->runEvery(
+            kTlsCertificateReloadIntervalSeconds,
+            [cert_path, key_path, ca_path, loaded_tls_snapshot] {
+                const auto current = LoadTlsCertificateSnapshot(cert_path, key_path, ca_path);
+                if (!current.has_value())
+                {
+                    logW("TLS 证书定时检查跳过：证书或私钥文件不可读");
+                    return;
+                }
+                if (loaded_tls_snapshot->has_value() && *current == **loaded_tls_snapshot)
+                {
+                    return;
+                }
+                if (!ValidateTlsCertificateSnapshot(*current))
+                {
+                    logW("TLS 证书定时重载跳过：新证书与私钥校验未通过，将在下个周期重试");
+                    return;
+                }
+                try
+                {
+                    drogon::app().reloadSSLFiles();
+                    *loaded_tls_snapshot = *current;
+                    logI("TLS 证书已热重载");
+                }
+                catch (const std::exception& error)
+                {
+                    const auto message = std::string("TLS 证书热重载失败：") + error.what();
+                    logE(message.c_str());
+                }
+            });
     });
     server_thread_ = std::thread([] { drogon::app().run(); });
 }
