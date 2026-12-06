@@ -536,6 +536,14 @@ const mobileActionOptions = computed(() => {
   return options;
 });
 
+function setThemeColor(color: string) {
+  document.querySelectorAll('meta[name="theme-color"]').forEach((element) => element.remove());
+  const meta = document.createElement("meta");
+  meta.name = "theme-color";
+  meta.content = color;
+  document.head.appendChild(meta);
+}
+
 onMounted(() => {
   const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
   if (viewport) {
@@ -543,10 +551,8 @@ onMounted(() => {
     if (!viewport.content.includes("viewport-fit=cover")) viewport.content += ", viewport-fit=cover";
   }
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (themeColor) {
-    originalThemeColor = themeColor.content;
-    themeColor.content = "#101418";
-  }
+  originalThemeColor = themeColor?.content ?? "#edf1f5";
+  setThemeColor("#101418");
   document.documentElement.classList.add("ssh-page-lock");
   document.body.classList.add("ssh-page-lock");
   void loadHosts().then(() => openHostFromRoute());
@@ -559,8 +565,7 @@ onBeforeUnmount(() => {
   searchController.disposeSearch();
   const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
   if (viewport && originalViewportContent !== null) viewport.content = originalViewportContent;
-  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (themeColor && originalThemeColor !== null) themeColor.content = originalThemeColor;
+  if (originalThemeColor !== null) setThemeColor(originalThemeColor);
   document.documentElement.classList.remove("ssh-page-lock");
   document.body.classList.remove("ssh-page-lock");
   settingsController.disposeClipboardPermission();
@@ -1279,7 +1284,6 @@ function openTabContextMenu(event: MouseEvent, tabId: string) {
 
 function openTabMenuFromElement(event: MouseEvent, tabId: string) {
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  activateTab(tabId);
   tabContextMenu.tabId = tabId;
   tabContextMenu.x = Math.max(8, Math.min(bounds.right - 202, window.innerWidth - 210));
   tabContextMenu.y = Math.max(8, Math.min(bounds.bottom + 5, window.innerHeight - 292));

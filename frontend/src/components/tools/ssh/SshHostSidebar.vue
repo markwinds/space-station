@@ -92,7 +92,7 @@
             <span class="ssh-tab-title">{{ tabTitle(tab) }}</span>
             <span v-if="tab.pinned" class="ssh-tab-pin" aria-label="已固定">●</span>
           </button>
-          <button class="ssh-mobile-session-more" type="button" aria-label="会话菜单" @click="emit('open-tab-menu', $event, tab.id)">⋯</button>
+          <button class="ssh-mobile-session-more" type="button" aria-label="会话菜单" @click.stop="emit('open-tab-menu', $event, tab.id)">⋯</button>
           <button class="ssh-mobile-session-close" type="button" aria-label="关闭会话" @click="emit('close-tab', tab.id)">×</button>
         </div>
       </div>
