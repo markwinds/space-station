@@ -4,7 +4,9 @@
       <div class="app-shell">
         <header v-if="isHome" class="app-topbar">
           <router-link class="brand-block" to="/">
-            <div class="brand-mark">SS</div>
+            <div class="brand-mark">
+              <img src="/pwa-icon-192.png" alt="Space Station" />
+            </div>
             <div>
               <h1>Space Station</h1>
               <p>轻量工具舱</p>

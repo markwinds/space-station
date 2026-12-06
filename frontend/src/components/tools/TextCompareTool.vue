@@ -2,7 +2,9 @@
   <div class="text-compare-app">
     <header class="compare-toolbar">
       <div class="compare-brand">
-        <router-link class="compare-home" to="/" aria-label="返回首页">SS</router-link>
+        <router-link class="compare-home" to="/" aria-label="返回首页">
+          <img src="/pwa-icon-192.png" alt="Space Station" />
+        </router-link>
         <div>
           <strong>文件对比</strong>
           <small>{{ summaryText }}</small>
@@ -636,12 +638,16 @@ function formatBytes(bytes: number) {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  border-radius: 7px;
-  background: #153243;
-  color: #f7fbff;
-  font-size: 12px;
-  font-weight: 800;
+  border-radius: 8px;
+  overflow: hidden;
   text-decoration: none;
+}
+
+.compare-home img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
 }
 
 .compare-brand > div {
