@@ -1,18 +1,8 @@
 <template>
   <section class="home-view">
-    <div class="home-header">
-      <div>
-        <p class="eyebrow">Station Dashboard</p>
-        <h2>选择一个工具开始</h2>
-      </div>
-    </div>
-
     <section v-if="favoriteTools.length || recentTools.length" class="quick-access" aria-labelledby="quick-access-title">
       <div class="home-section-heading">
-        <div>
-          <p class="eyebrow">Quick Access</p>
-          <h3 id="quick-access-title">快捷访问</h3>
-        </div>
+        <h3 id="quick-access-title">快捷访问</h3>
       </div>
 
       <div class="quick-groups">
@@ -60,10 +50,7 @@
 
     <section class="all-tools" aria-labelledby="all-tools-title">
       <div class="home-section-heading">
-        <div>
-          <p class="eyebrow">All Tools</p>
-          <h3 id="all-tools-title">全部工具</h3>
-        </div>
+        <h3 id="all-tools-title">全部工具</h3>
         <small>点击星标加入喜爱</small>
       </div>
 
