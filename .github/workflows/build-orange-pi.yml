@@ -16,6 +16,8 @@ jobs:
   build-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    permissions:
+      contents: write
     env:
       VCPKG_ROOT: /tmp/vcpkg
       VCPKG_CACHE_DIR: /tmp/vcpkg-cache
@@ -114,3 +116,27 @@ jobs:
           name: space-station-orange-pi-zero3-linux-arm64
           path: ${{ runner.temp }}/dist/*
           retention-days: 30
+
+      - name: Publish opi-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="opi-latest"
+          TARBALL="${RUNNER_TEMP}/dist/space-station-orange-pi-zero3-linux-arm64.tar.gz"
+          SUMS="${RUNNER_TEMP}/dist/SHA256SUMS.txt"
+          NOTES="Automated ARM64 build for Orange Pi Zero 3 from commit ${GITHUB_SHA}."
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            git tag -f "${TAG}" "${GITHUB_SHA}"
+            git push -f origin "refs/tags/${TAG}"
+            gh release edit "${TAG}" \
+              --title "Orange Pi Zero 3 (ARM64) Latest" \
+              --notes "${NOTES}"
+            gh release upload "${TAG}" "${TARBALL}" "${SUMS}" --clobber
+          else
+            gh release create "${TAG}" "${TARBALL}" "${SUMS}" \
+              --target "${GITHUB_SHA}" \
+              --title "Orange Pi Zero 3 (ARM64) Latest" \
+              --notes "${NOTES}" \
+              --prerelease
+          fi
