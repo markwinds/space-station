@@ -24,6 +24,8 @@ file(MAKE_DIRECTORY "${SPACESTATION_GENERATED_DIR}")
 
 set(SPACESTATION_EMBED_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_assets.cmake")
 set(SPACESTATION_EMBED_CPP "${SPACESTATION_GENERATED_DIR}/embedded_assets.cpp")
+set(SPACESTATION_BUILD_INFO_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_build_info.cmake")
+set(SPACESTATION_BUILD_INFO_CPP "${SPACESTATION_GENERATED_DIR}/build_info.cpp")
 file(GLOB_RECURSE SPACESTATION_FRONTEND_DIST_FILES
         CONFIGURE_DEPENDS
         LIST_DIRECTORIES false
@@ -41,6 +43,18 @@ add_custom_command(
         COMMENT "Embedding frontend assets"
         VERBATIM
 )
+
+add_custom_target(space-station-build-info
+        COMMAND "${CMAKE_COMMAND}"
+                "-DPROJECT_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
+                "-DOUTPUT_CPP=${SPACESTATION_BUILD_INFO_CPP}"
+                "-DTARGET_PLATFORM=${CMAKE_SYSTEM_NAME}"
+                "-DTARGET_ARCH=${CMAKE_SYSTEM_PROCESSOR}"
+                -P "${SPACESTATION_BUILD_INFO_SCRIPT}"
+        BYPRODUCTS "${SPACESTATION_BUILD_INFO_CPP}"
+        COMMENT "Generating build info"
+        VERBATIM)
+set_source_files_properties("${SPACESTATION_BUILD_INFO_CPP}" PROPERTIES GENERATED TRUE)
 
 add_library(space-transfer-core STATIC
         src/transfer/transfer.cpp)
@@ -82,7 +96,9 @@ add_executable(space-station
         src/telnet/telnet_session.cpp
         src/telnet/telnet_websocket.cpp
         src/transfer/transfer_manager.cpp
+        "${SPACESTATION_BUILD_INFO_CPP}"
         "${SPACESTATION_EMBED_CPP}")
+add_dependencies(space-station space-station-build-info)
 
 target_include_directories(space-station
         PRIVATE

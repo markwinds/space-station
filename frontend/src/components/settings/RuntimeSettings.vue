@@ -64,6 +64,18 @@
       </n-alert>
 
       <div v-if="config" class="config-paths">
+        <div v-if="config.buildInfo">
+          <span>程序版本</span>
+          <code>v{{ config.buildInfo.version }} ({{ config.buildInfo.gitCommit }}) · {{ config.buildInfo.platform }}</code>
+        </div>
+        <div v-if="config.buildInfo?.buildTime">
+          <span>编译时间</span>
+          <code>{{ formatTimestamp(config.buildInfo.buildTime) }}</code>
+        </div>
+        <div v-if="config.buildInfo?.gitCommitDate">
+          <span>提交时间</span>
+          <code>{{ formatTimestamp(config.buildInfo.gitCommitDate) }}</code>
+        </div>
         <div>
           <span>配置文件</span>
           <code>{{ config.configPath }}</code>
@@ -123,6 +135,15 @@ const loadError = ref("");
 onMounted(() => {
   void load();
 });
+
+function formatTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
 
 async function load() {
   loading.value = true;

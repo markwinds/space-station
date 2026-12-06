@@ -6,6 +6,7 @@
 #include "serial/serial_websocket.hpp"
 #include "serial/browser_serial_share_websocket.hpp"
 #include "ssh/ssh_websocket.hpp"
+#include "version/build_info.hpp"
 
 #include <nlohmann/json.hpp>
 #include <openssl/bio.h>
@@ -644,10 +645,15 @@ void HttpServer::RegisterRoutes()
     drogon::app().registerHandler(
         "/api/health",
         [](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            const auto& info = GetBuildInfo();
             callback(JsonResponse({
                 {"ok", true},
                 {"service", "space-station"},
-                {"version", "0.1.0"},
+                {"version", info.version},
+                {"gitCommit", info.git_commit},
+                {"gitCommitDate", info.git_commit_date},
+                {"buildTime", info.build_time},
+                {"platform", info.platform},
             }));
         },
         {drogon::Get});
@@ -869,7 +875,16 @@ void HttpServer::RegisterRoutes()
             if (!RequireSecureRequest(req, callback)) return;
             try
             {
-                callback(JsonResponse(config_store_.ToJson(config_store_.Load())));
+                auto response = config_store_.ToJson(config_store_.Load());
+                const auto& info = GetBuildInfo();
+                response["buildInfo"] = {
+                    {"version", info.version},
+                    {"gitCommit", info.git_commit},
+                    {"gitCommitDate", info.git_commit_date},
+                    {"buildTime", info.build_time},
+                    {"platform", info.platform},
+                };
+                callback(JsonResponse(std::move(response)));
             }
             catch (const std::exception& error)
             {
@@ -896,7 +911,16 @@ void HttpServer::RegisterRoutes()
                 const auto config = config_store_.Load();
                 Logger::Instance().SetLevel(ParseLogLevel(config.log_level));
                 logI("Configuration updated");
-                callback(JsonResponse(config_store_.ToJson(config)));
+                auto response = config_store_.ToJson(config);
+                const auto& info = GetBuildInfo();
+                response["buildInfo"] = {
+                    {"version", info.version},
+                    {"gitCommit", info.git_commit},
+                    {"gitCommitDate", info.git_commit_date},
+                    {"buildTime", info.build_time},
+                    {"platform", info.platform},
+                };
+                callback(JsonResponse(std::move(response)));
             }
             catch (const std::exception& error)
             {
