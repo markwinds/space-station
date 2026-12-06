@@ -1,4 +1,4 @@
-const CACHE_NAME = "space-station-pwa-v8";
+const CACHE_NAME = "space-station-pwa-v9";
 const APP_BASE = "/web/";
 const PRECACHE_URLS = [
   APP_BASE,

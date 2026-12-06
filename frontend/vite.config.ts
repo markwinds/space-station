@@ -1,7 +1,22 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import vue from "@vitejs/plugin-vue";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import { visualizer } from "rollup-plugin-visualizer";
+
+function inlineAppleTouchIcon(): Plugin {
+  const iconPath = fileURLToPath(new URL("./public/apple-touch-icon.png", import.meta.url));
+  return {
+    name: "inline-apple-touch-icon",
+    transformIndexHtml(html) {
+      const base64 = readFileSync(iconPath).toString("base64");
+      return html.replace(
+        /(<link\s+rel="apple-touch-icon"[^>]*\shref=")[^"]+(")/,
+        `$1data:image/png;base64,${base64}$2`,
+      );
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => ({
   build: {
@@ -12,6 +27,7 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     vue(),
+    inlineAppleTouchIcon(),
     mode === "analyze" &&
       visualizer({
         filename: "bundle-stats.html",
