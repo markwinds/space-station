@@ -13,6 +13,14 @@ export interface SharedCommandSnippet {
   action: "insert" | "run";
 }
 
+export interface BuildInfo {
+  version: string;
+  gitCommit: string;
+  gitCommitDate: string;
+  buildTime: string;
+  platform: string;
+}
+
 export interface AppConfig {
   dataPath: string;
   logLevel: "trace" | "debug" | "info" | "warn" | "error";
@@ -24,6 +32,7 @@ export interface AppConfig {
   trustedRootCertificatePath: string;
   configPath: string;
   logPath: string;
+  buildInfo?: BuildInfo;
 }
 
 export interface CertificateSubject {
