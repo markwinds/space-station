@@ -127,8 +127,6 @@ jobs:
           NOTES="Automated ARM64 build for Orange Pi Zero 3 from commit ${GITHUB_SHA}."
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            git tag -f "${TAG}" "${GITHUB_SHA}"
-            git push -f origin "refs/tags/${TAG}"
             gh release edit "${TAG}" \
               --title "Orange Pi Zero 3 (ARM64) Latest" \
               --notes "${NOTES}"
