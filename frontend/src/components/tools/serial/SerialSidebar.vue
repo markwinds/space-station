@@ -30,7 +30,6 @@
       </div>
       <n-select :value="browserPortId" :options="browserPortOptions" placeholder="先选择一个串口" @update:value="emit('update:browserPortId', $event)" />
       <n-button type="primary" secondary :disabled="!browserSupported" @click="emit('request-browser-port')">选择浏览器串口</n-button>
-      <p class="serial-hint">浏览器只允许网页访问你主动选择的设备，授权由当前浏览器和站点管理。</p>
       <div class="serial-share-settings">
         <n-checkbox v-model:checked="browserShareSettings.enabled">共享给其他客户端</n-checkbox>
         <n-input v-if="browserShareSettings.enabled" v-model:value="browserShareSettings.name" size="small" maxlength="120" placeholder="共享名称" />
@@ -38,7 +37,6 @@
         <p v-if="browserShareSettings.enabled" class="serial-share-status" :class="browserShareStatus.kind">
           <span aria-hidden="true" />{{ browserShareStatus.text }}
         </p>
-        <p v-if="browserShareSettings.enabled" class="serial-hint">默认建议只读。必须先打开浏览器串口才会发布；拥有者页面关闭或本机串口断开后，共享立即离线。</p>
       </div>
     </template>
 
@@ -53,18 +51,16 @@
       <p class="serial-shared-refresh-state">
         {{ sharedPortsCount ? `已发现 ${sharedPortsCount} 个在线共享` : "暂无在线共享" }} · 每 2 秒自动刷新
       </p>
-      <p class="serial-hint">数据通过 Space Station 后端中继；只读共享不能从此客户端发送数据。</p>
     </template>
 
     <template v-else-if="source === 'server'">
       <div class="serial-field-heading">
-        <span>后端主机设备</span>
-        <n-button class="serial-refresh-button" size="tiny" secondary circle :loading="loadingServerPorts" aria-label="刷新后端主机设备" title="刷新后端主机设备" @click="emit('refresh-server-ports')">
+        <span>服务器设备</span>
+        <n-button class="serial-refresh-button" size="tiny" secondary circle :loading="loadingServerPorts" aria-label="刷新服务器设备" title="刷新服务器设备" @click="emit('refresh-server-ports')">
           <template #icon><n-icon><RefreshOutline /></n-icon></template>
         </n-button>
       </div>
       <n-select :value="serverPortId" filterable :options="serverPortOptions" placeholder="选择服务器串口" @update:value="emit('update:serverPortId', $event)" />
-      <p class="serial-hint">设备位于运行 Space Station 后端的主机，不一定是当前浏览器所在设备。</p>
     </template>
 
     <template v-else>
@@ -127,7 +123,6 @@
         <p>还没有保存的 TCP 透传模块，点击右上角新增。</p>
         <n-button size="small" secondary @click="emit('start-create-tcp')">新增 TCP 模块</n-button>
       </div>
-      <p class="serial-hint">由后端向 Wi-Fi 透传模块的 TCP Server 发起原始字节流连接；双击列表项可直接连接，波特率等串口参数请在模块侧配置。</p>
     </template>
 
     <div v-if="source !== 'shared' && source !== 'tcp'" class="serial-divider" />
@@ -160,11 +155,6 @@
         </div>
       </div>
     </section>
-
-    <div class="serial-rules">
-      <strong>占用规则</strong>
-      <p>当前页面内每个串口只保留一个终端，重复打开会直接切换到已有标签。不同浏览器可以共享同一个后端串口，最后一个客户端退出后才释放设备。</p>
-    </div>
   </aside>
 </template>
 
