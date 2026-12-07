@@ -1725,7 +1725,7 @@ function disposeTab(tab: TerminalTab) {
 :global(html.ssh-page-lock),
 :global(body.ssh-page-lock),
 :global(body.ssh-page-lock #app),
-:global(body.ssh-page-lock .app-shell) { margin: 0; overflow: hidden; background: #101418; }
+:global(body.ssh-page-lock .app-shell) { margin: 0; overflow: hidden; overscroll-behavior: none; background: #101418; }
 .ssh-app { --terminal-split-primary: #56b8c8; --terminal-split-secondary: #d5a44d; height: 100dvh; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); overflow: hidden; background: #101418; color: #d8dee9; }
 .ssh-app--sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
 .ssh-app--sidebar-collapsed :deep(.ssh-sidebar) { display: none; }
