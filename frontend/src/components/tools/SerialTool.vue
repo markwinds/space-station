@@ -449,6 +449,15 @@ function setSearchInputRef(instance: unknown) {
 const browserIds = new WeakMap<SerialPort, string>();
 let browserSequence = 0;
 let sharedRefreshTimer: number | undefined;
+let originalThemeColor: string | null = null;
+
+function setThemeColor(color: string) {
+  document.querySelectorAll('meta[name="theme-color"]').forEach((element) => element.remove());
+  const meta = document.createElement("meta");
+  meta.name = "theme-color";
+  meta.content = color;
+  document.head.appendChild(meta);
+}
 let shareSettingsTimer: number | undefined;
 const sharedRefreshIntervalMs = 2000;
 
@@ -1807,6 +1816,11 @@ watch(source, (value) => {
 });
 
 onMounted(() => {
+  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  originalThemeColor = themeColor?.content ?? "#edf1f5";
+  setThemeColor("#0d1318");
+  document.documentElement.classList.add("serial-page-lock");
+  document.body.classList.add("serial-page-lock");
   void refreshServerPorts();
   void refreshBrowserPorts();
   void refreshSharedPorts();
@@ -1821,6 +1835,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   searchController.disposeSearch();
+  if (originalThemeColor !== null) setThemeColor(originalThemeColor);
+  document.documentElement.classList.remove("serial-page-lock");
+  document.body.classList.remove("serial-page-lock");
   window.clearInterval(sharedRefreshTimer);
   window.clearTimeout(shareSettingsTimer);
   settingsController.disposeClipboardPermission();
@@ -1838,7 +1855,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.serial-app { --terminal-split-primary: #56b8c8; --terminal-split-secondary: #d5a44d; height: 100dvh; min-width: 0; display: grid; grid-template-columns: 310px minmax(0, 1fr); overflow: hidden; background: #0d1318; color: #d7e0e7; }
+:global(html.serial-page-lock),
+:global(body.serial-page-lock),
+:global(body.serial-page-lock #app),
+:global(body.serial-page-lock .app-shell) { margin: 0; overflow: hidden; overscroll-behavior: none; background: #0d1318; }
+.serial-app { --terminal-split-primary: #56b8c8; --terminal-split-secondary: #d5a44d; height: 100dvh; min-width: 0; display: grid; grid-template-columns: 310px minmax(0, 1fr); overflow: hidden; overscroll-behavior: none; background: #0d1318; color: #d7e0e7; }
 .serial-app--sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
 .serial-app--sidebar-collapsed :deep(.serial-sidebar) { display: none; }
 .serial-tab-list::-webkit-scrollbar { width: 8px; height: 8px; }
