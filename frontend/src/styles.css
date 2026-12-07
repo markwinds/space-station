@@ -22,6 +22,8 @@ body,
   height: 100%;
   margin: 0;
   background: #edf1f5;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
 }
 
 button,
@@ -32,6 +34,7 @@ input {
 
 .app-shell {
   min-height: 100%;
+  overflow-x: clip;
   background:
     radial-gradient(circle at top left, rgba(116, 145, 177, 0.18), transparent 32rem),
     linear-gradient(135deg, #f7f9fb 0%, #e6edf2 100%),
@@ -139,7 +142,8 @@ input {
   min-width: 0;
   min-height: calc(100vh - 72px);
   padding: 28px;
-  overflow: auto;
+  overflow-x: clip;
+  overflow-y: auto;
 }
 
 .workspace--without-topbar {
@@ -156,6 +160,7 @@ input {
 .home-view,
 .tool-view {
   width: min(1180px, 100%);
+  min-width: 0;
   margin: 0 auto;
   display: grid;
   gap: 20px;

@@ -1,4 +1,4 @@
-name: Build Ubuntu (24.04 & 26.04)
+name: Build Ubuntu (22.04, 24.04 & 26.04)
 
 on:
   workflow_dispatch:
@@ -9,6 +9,7 @@ on:
         default: all
         options:
           - all
+          - "22.04"
           - "24.04"
           - "26.04"
       run_tests:
@@ -27,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.ubuntu_version == '24.04' && '["ubuntu-24.04"]' || inputs.ubuntu_version == '26.04' && '["ubuntu-26.04"]' || '["ubuntu-24.04", "ubuntu-26.04"]') }}
+        os: ${{ fromJSON(inputs.ubuntu_version == '22.04' && '["ubuntu-22.04"]' || inputs.ubuntu_version == '24.04' && '["ubuntu-24.04"]' || inputs.ubuntu_version == '26.04' && '["ubuntu-26.04"]' || '["ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04"]') }}
     env:
       VCPKG_ROOT: /tmp/vcpkg
       VCPKG_CACHE_DIR: /tmp/vcpkg-cache
