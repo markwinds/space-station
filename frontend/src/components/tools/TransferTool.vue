@@ -3,9 +3,6 @@
     <n-tabs v-model:value="activeTab" type="segment" animated>
       <n-tab-pane name="client" tab="Client">
         <n-card title="创建传输任务" embedded>
-          <n-alert type="info" :show-icon="false">
-            文件路径属于运行 Space Station 后端的这台机器，不是当前浏览器设备。
-          </n-alert>
           <n-form label-placement="top" class="transfer-form">
             <div class="transfer-grid compact">
               <n-form-item label="对端地址">

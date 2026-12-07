@@ -4,7 +4,6 @@
       <div class="scan-control-heading">
         <div>
           <h3>扫描范围</h3>
-          <p>从 Space Station 后端探测目标，因此结果反映服务器所在网络的可达性。</p>
         </div>
         <n-tag :type="scanning ? 'warning' : scanFinished ? 'success' : 'default'" round>
           {{ scanning ? '扫描中' : scanFinished ? '扫描完成' : '等待扫描' }}

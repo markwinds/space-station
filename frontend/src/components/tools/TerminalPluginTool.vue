@@ -12,10 +12,6 @@
       </div>
     </header>
 
-    <n-alert type="info" :show-icon="false">
-      插件运行在后端 QuickJS 沙箱中。服务器串口、SSH 和已开启共享通道的浏览器串口均可触发；纯浏览器本地串口不会把数据发送给后端。
-    </n-alert>
-
     <div v-if="loading && plugins.length === 0" class="terminal-plugin-state"><n-spin size="large" /></div>
     <n-empty v-else-if="plugins.length === 0" class="terminal-plugin-state" description="还没有终端插件">
       <template #extra><n-button type="primary" @click="openCreate">创建第一个插件</n-button></template>
@@ -99,7 +95,6 @@
 <script setup lang="ts">
 import axios from "axios";
 import {
-  NAlert,
   NButton,
   NEmpty,
   NForm,

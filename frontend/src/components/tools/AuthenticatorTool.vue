@@ -3,15 +3,10 @@
     <header class="authenticator-toolbar">
       <div>
         <strong>{{ entries.length }} 个账号</strong>
-        <span>密钥由后端加密保存</span>
       </div>
       <n-input v-model:value="keyword" clearable placeholder="搜索服务或账号" />
       <n-button type="primary" @click="openEditor()">添加账号</n-button>
     </header>
-
-    <n-alert type="info" :show-icon="false">
-      验证码根据服务器时间生成。密钥使用独立的 AES-256-GCM 密钥加密存储，不会通过列表接口返回前端。
-    </n-alert>
 
     <div v-if="loading" class="authenticator-state"><n-spin size="large" /></div>
     <n-empty v-else-if="filteredEntries.length === 0" class="authenticator-state" :description="entries.length ? '没有匹配的账号' : '还没有认证器账号'">
@@ -85,7 +80,6 @@
 
 <script setup lang="ts">
 import {
-  NAlert,
   NButton,
   NEmpty,
   NForm,
