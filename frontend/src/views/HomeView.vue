@@ -139,15 +139,15 @@ function handleDisabledClick(event: MouseEvent, disabled?: boolean) {
 
 <style scoped>
 .quick-access,
-.all-tools { display: grid; gap: 14px; }
+.all-tools { display: grid; gap: 14px; min-width: 0; }
 
 .home-section-heading,
-.quick-group-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
+.quick-group-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; min-width: 0; }
 .home-section-heading h3 { margin: 0; color: #172632; font-size: 21px; }
 .home-section-heading > small,
 .quick-group-heading span { color: #71808d; font-size: 11px; }
-.quick-groups { display: grid; gap: 18px; }
-.quick-group { display: grid; gap: 9px; }
+.quick-groups { display: grid; gap: 18px; min-width: 0; }
+.quick-group { display: grid; gap: 9px; min-width: 0; }
 .quick-group-heading h4 { margin: 0; color: #344754; font-size: 13px; }
 
 .tool-card-shell { position: relative; min-width: 0; }
@@ -204,10 +204,11 @@ function handleDisabledClick(event: MouseEvent, disabled?: boolean) {
   .home-section-heading > small { max-width: 120px; text-align: right; }
   .favorite-grid { grid-template-columns: 1fr; }
   .recent-strip {
-    margin-right: -28px;
-    padding-right: 28px;
+    max-width: 100%;
+    min-width: 0;
     display: flex;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     scroll-snap-type: x proximity;
   }
   .recent-tool { min-width: 170px; flex: 0 0 170px; scroll-snap-align: start; }
