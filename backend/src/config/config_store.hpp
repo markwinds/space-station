@@ -44,6 +44,15 @@ class ConfigStore
     nlohmann::json LoadTcpSerialTargets();
     nlohmann::json SaveTcpSerialTargets(const nlohmann::json& json);
     bool SaveSshHostFingerprint(const std::string& id, const std::string& fingerprint);
+    void MigrateLegacySshCredentials();
+    nlohmann::json LoadSshCredentialProfiles();
+    nlohmann::json SaveSshCredentialProfile(const nlohmann::json& profile);
+    bool DeleteSshCredentialProfile(const std::string& id);
+    bool HostHasSshCredential(const nlohmann::json& host);
+    std::optional<nlohmann::json> LoadSshCredentialForHost(const nlohmann::json& host,
+                                                           std::string* resolved_username = nullptr);
+    std::string SaveHostSessionCredential(const std::string& host_id, const nlohmann::json& credential);
+    void UnbindHostCredential(const std::string& host_id);
     bool HasSshCredential(const std::string& host_id);
     std::optional<nlohmann::json> LoadSshCredential(const std::string& host_id);
     void SaveSshCredential(const std::string& host_id, const nlohmann::json& credential);

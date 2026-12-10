@@ -190,7 +190,7 @@ const props = defineProps<{ host: SshHost; compact?: boolean }>();
 defineEmits<{ (event: "request-credentials"): void }>();
 
 const message = useMessage();
-const canAuthenticate = computed(() => Boolean(props.host.hasCredential || props.host.useAgent));
+const canAuthenticate = computed(() => Boolean(props.host.credentialId || props.host.hasCredential || props.host.useAgent));
 const items = ref<SftpItem[]>([]);
 const currentPath = ref("/");
 const parentPath = ref("/");
@@ -376,8 +376,8 @@ watch(() => props.host.id, () => {
   errorMessage.value = "";
   if (canAuthenticate.value) void refresh();
 });
-watch(() => props.host.hasCredential, (hasCredential) => {
-  if (hasCredential) void refresh();
+watch(() => [props.host.hasCredential, props.host.credentialId, props.host.useAgent], ([hasCredential, credentialId, useAgent]) => {
+  if (hasCredential || credentialId || useAgent) void refresh();
 });
 
 async function refresh() {

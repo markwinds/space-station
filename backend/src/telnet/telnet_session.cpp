@@ -274,10 +274,14 @@ void TelnetSession::Run(std::stop_token stop_token, TelnetConnectOptions options
 
         if (options.save_credential && !options.password.empty())
         {
-            config_store_.SaveSshCredential(options.host_id, {{"method", "password"},
-                                                              {"password", options.password},
-                                                              {"privateKey", ""},
-                                                              {"passphrase", ""}});
+            const auto saved_credential_id = config_store_.SaveHostSessionCredential(
+                options.host_id, {{"method", "password"},
+                                  {"password", options.password},
+                                  {"privateKey", ""},
+                                  {"passphrase", ""}});
+            SendEvent({{"type", "credential-saved"},
+                       {"hostId", options.host_id},
+                       {"credentialId", saved_credential_id}});
         }
 
         // Offer capabilities; wait for peer's IAC DO NAWS before sending subnegotiation (RFC 1073).

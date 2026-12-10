@@ -148,15 +148,20 @@ void TelnetWebSocketController::handleNewMessage(const drogon::WebSocketConnecti
         options.save_credential = payload.value("saveCredential", false);
         options.columns = std::clamp(payload.value("columns", 100), 2, 1000);
         options.rows = std::clamp(payload.value("rows", 30), 2, 1000);
-        if (options.password.empty())
+        try
         {
-            try
+            std::string resolved_username;
+            const auto saved = config_store_.LoadSshCredentialForHost(selected, &resolved_username);
+            if (!resolved_username.empty())
             {
-                if (const auto saved = config_store_.LoadSshCredential(host_id))
-                    options.password = saved->value("password", "");
+                options.username = resolved_username;
             }
-            catch (const std::exception& error) { SendError(connection, error.what()); return; }
+            if (options.password.empty() && saved && saved->value("method", "") == "password")
+            {
+                options.password = saved->value("password", "");
+            }
         }
+        catch (const std::exception& error) { SendError(connection, error.what()); return; }
         if (options.host.empty()) { SendError(connection, "Telnet 主机不能为空。"); return; }
         auto session = std::make_shared<TelnetSession>(config_store_, connection);
         {

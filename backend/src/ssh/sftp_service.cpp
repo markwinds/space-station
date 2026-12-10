@@ -761,9 +761,11 @@ Connection OpenConnection(ConfigStore& store, const std::string& host_id, bool i
     EnsureLibssh2Initialized();
     const auto deadline = NewDeadline(kConnectionTimeout);
     const auto host = FindHost(store, host_id);
-    const auto credential = store.LoadSshCredential(host_id);
+    std::string target_username;
+    const auto credential = store.LoadSshCredentialForHost(host, &target_username);
     const auto use_agent = host.value("useAgent", false);
-    if (!credential && !use_agent) throw std::runtime_error("使用 SFTP 前请先加密保存该主机的凭据。");
+    if (!credential && !use_agent) throw std::runtime_error("使用 SFTP 前请先为该主机绑定凭据或启用 SSH Agent。");
+    if (target_username.empty()) throw std::runtime_error("该主机缺少用户名配置。");
 
     Connection connection;
     const auto jump_host_id = host.value("jumpHostId", "");
@@ -773,10 +775,14 @@ Connection OpenConnection(ConfigStore& store, const std::string& host_id, bool i
         const auto route_message = "SFTP route: target=" + host_id + " via=" + jump_host_id;
         logI(route_message.c_str());
         const auto jump_fingerprint = jump_host.value("hostKeySha256", "");
-        if (jump_fingerprint.empty()) throw std::runtime_error("请先直接连接并信任跳板机主机指纹。");
-        const auto jump_credential = store.LoadSshCredential(jump_host_id);
+        const auto jump_skip_host_key_check = jump_host.value("skipHostKeyCheck", false);
+        if (!jump_skip_host_key_check && jump_fingerprint.empty())
+            throw std::runtime_error("请先直接连接并信任跳板机主机指纹。");
+        std::string jump_username;
+        const auto jump_credential = store.LoadSshCredentialForHost(jump_host, &jump_username);
         const auto jump_use_agent = jump_host.value("useAgent", false);
         if (!jump_credential && !jump_use_agent) throw std::runtime_error("请先保存跳板机凭据或启用 SSH Agent。");
+        if (jump_username.empty()) throw std::runtime_error("跳板机缺少用户名配置。");
 
         connection.socket = ConnectSocket(jump_host.value("host", ""), std::clamp(jump_host.value("port", 22), 1, 65535),
                                           stop_token, deadline);
@@ -800,10 +806,10 @@ Connection OpenConnection(ConfigStore& store, const std::string& host_id, bool i
                                    IsRetryableLibssh2Code(rc));
         }
 
-        if (Fingerprint(connection.jump_session.get()) != jump_fingerprint)
+        if (!jump_skip_host_key_check && Fingerprint(connection.jump_session.get()) != jump_fingerprint)
             throw std::runtime_error("跳板机主机指纹已经变化，连接已中止。");
 
-        AuthenticateNonBlocking(connection, connection.jump_session.get(), jump_host.value("username", ""),
+        AuthenticateNonBlocking(connection, connection.jump_session.get(), jump_username,
                                 jump_credential, jump_use_agent, stop_token, deadline, "跳板机认证失败。");
 
         LIBSSH2_CHANNEL* raw_jump_channel = nullptr;
@@ -867,12 +873,13 @@ Connection OpenConnection(ConfigStore& store, const std::string& host_id, bool i
     }
 
     const auto expected = host.value("hostKeySha256", "");
-    if (expected.empty() || expected != Fingerprint(connection.session.get()))
+    const auto skip_host_key_check = host.value("skipHostKeyCheck", false);
+    if (!skip_host_key_check && (expected.empty() || expected != Fingerprint(connection.session.get())))
     {
         throw std::runtime_error("SFTP 主机指纹未确认或已经变化。");
     }
 
-    AuthenticateNonBlocking(connection, connection.session.get(), host.value("username", ""), credential, use_agent,
+    AuthenticateNonBlocking(connection, connection.session.get(), target_username, credential, use_agent,
                             stop_token, deadline, "SFTP SSH 认证失败。");
 
     if (initialize_sftp)

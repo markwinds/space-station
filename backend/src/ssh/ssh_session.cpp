@@ -643,10 +643,14 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             const auto route_message = "SSH route: target=" + options.host_id + " via=" + options.jump_host_id;
             logI(route_message.c_str());
             const auto jump_fingerprint = jump_host.value("hostKeySha256", "");
-            if (jump_fingerprint.empty()) throw std::runtime_error("请先直接连接并信任跳板机主机指纹。");
-            const auto jump_credential = config_store_.LoadSshCredential(options.jump_host_id);
+            const auto jump_skip_host_key_check = jump_host.value("skipHostKeyCheck", false);
+            if (!jump_skip_host_key_check && jump_fingerprint.empty())
+                throw std::runtime_error("请先直接连接并信任跳板机主机指纹。");
+            std::string jump_username;
+            const auto jump_credential = config_store_.LoadSshCredentialForHost(jump_host, &jump_username);
             const auto jump_use_agent = jump_host.value("useAgent", false);
             if (!jump_credential && !jump_use_agent) throw std::runtime_error("请先保存跳板机凭据或启用 SSH Agent。");
+            if (jump_username.empty()) throw std::runtime_error("跳板机缺少用户名配置。");
             socket = SocketHandle(network::ConnectTcp(jump_host.value("host", ""),
                                                       std::clamp(jump_host.value("port", 22), 1, 65535),
                                                       stop_token, NewDeadline(), "SSH 连接已取消。",
@@ -660,7 +664,7 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             if (Retry(socket.value, jump_session.get(), nullptr, stop_token, NewDeadline(), "跳板机 SSH 握手超时。",
                       [&] { return libssh2_session_handshake(jump_session.get(), socket.value); }) != 0)
                 throw std::runtime_error(LastSessionError(jump_session.get(), "跳板机 SSH 握手失败。"));
-            if (HostFingerprint(jump_session.get()) != jump_fingerprint)
+            if (!jump_skip_host_key_check && HostFingerprint(jump_session.get()) != jump_fingerprint)
                 throw std::runtime_error("跳板机主机指纹已经变化，连接已中止。");
 
             std::string jump_pw = jump_credential ? jump_credential->value("password", "") : "";
@@ -668,7 +672,7 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             std::string jump_pass = jump_credential ? jump_credential->value("passphrase", "") : "";
             const auto jump_auth_rc =
                 Authenticate(jump_session.get(), jump_session.get(), nullptr, socket.value, stop_token,
-                             jump_host.value("username", ""), jump_pw, jump_key, jump_pass, jump_use_agent,
+                             jump_username, jump_pw, jump_key, jump_pass, jump_use_agent,
                              NewDeadline());
             WipeString(jump_pw);
             WipeString(jump_key);
@@ -731,36 +735,39 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             throw std::runtime_error(LastSessionError(session.get(), "SSH 握手失败。"));
         }
 
-        const auto fingerprint = HostFingerprint(session.get());
-        if (!options.expected_fingerprint.empty() && options.expected_fingerprint != fingerprint)
+        if (!options.skip_host_key_check)
         {
-            SendEvent({
-                {"type", "host-key-mismatch"},
-                {"expected", options.expected_fingerprint},
-                {"actual", fingerprint},
-                {"message", "主机密钥已变化，连接已中止。"},
-            });
-            return;
-        }
-        if (options.expected_fingerprint.empty())
-        {
-            log_stage("host-key-confirmation");
-            SendEvent({
-                {"type", "host-key"},
-                {"fingerprint", fingerprint},
-                {"host", options.host},
-                {"port", options.port},
-            });
-            std::unique_lock lock(mutex_);
-            condition_.wait(lock, [&] { return trust_answered_ || stop_token.stop_requested(); });
-            const bool trusted = host_trusted_;
-            lock.unlock();
-            if (stop_token.stop_requested() || !trusted)
+            const auto fingerprint = HostFingerprint(session.get());
+            if (!options.expected_fingerprint.empty() && options.expected_fingerprint != fingerprint)
             {
-                SendEvent({{"type", "status"}, {"status", "closed"}, {"message", "未信任主机密钥。"}});
+                SendEvent({
+                    {"type", "host-key-mismatch"},
+                    {"expected", options.expected_fingerprint},
+                    {"actual", fingerprint},
+                    {"message", "主机密钥已变化，连接已中止。"},
+                });
                 return;
             }
-            config_store_.SaveSshHostFingerprint(options.host_id, fingerprint);
+            if (options.expected_fingerprint.empty())
+            {
+                log_stage("host-key-confirmation");
+                SendEvent({
+                    {"type", "host-key"},
+                    {"fingerprint", fingerprint},
+                    {"host", options.host},
+                    {"port", options.port},
+                });
+                std::unique_lock lock(mutex_);
+                condition_.wait(lock, [&] { return trust_answered_ || stop_token.stop_requested(); });
+                const bool trusted = host_trusted_;
+                lock.unlock();
+                if (stop_token.stop_requested() || !trusted)
+                {
+                    SendEvent({{"type", "status"}, {"status", "closed"}, {"message", "未信任主机密钥。"}});
+                    return;
+                }
+                config_store_.SaveSshHostFingerprint(options.host_id, fingerprint);
+            }
         }
 
         log_stage("authentication");
@@ -776,12 +783,15 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
         {
             try
             {
-                config_store_.SaveSshCredential(options.host_id, {
+                const auto saved_credential_id = config_store_.SaveHostSessionCredential(options.host_id, {
                     {"method", options.private_key.empty() ? "password" : "privateKey"},
                     {"password", options.password},
                     {"privateKey", options.private_key},
                     {"passphrase", options.passphrase},
                 });
+                SendEvent({{"type", "credential-saved"},
+                           {"hostId", options.host_id},
+                           {"credentialId", saved_credential_id}});
             }
             catch (const std::exception& error)
             {

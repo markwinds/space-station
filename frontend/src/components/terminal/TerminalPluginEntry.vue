@@ -90,18 +90,18 @@ watch(() => [props.transport, props.target], () => void refresh(), { immediate: 
 .terminal-plugin-popover { width: min(320px, calc(100vw - 40px)); display: grid; gap: 10px; }
 .terminal-plugin-count { min-width: 16px; height: 16px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: 999px; background: rgba(255, 255, 255, .12); font-size: 10px; line-height: 1; }
 .terminal-plugin-popover header { min-width: 0; display: grid; gap: 2px; }
-.terminal-plugin-popover header > strong { color: #1d303e; font-size: 14px; }
-.terminal-plugin-popover header small { overflow: hidden; color: #778792; font: 11px/1.4 monospace; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-plugin-popover header > strong { color: #edf4f7; font-size: 14px; }
+.terminal-plugin-popover header small { overflow: hidden; color: #93a6b2; font: 11px/1.4 monospace; text-overflow: ellipsis; white-space: nowrap; }
 .terminal-plugin-popover p { margin: 0; font-size: 12px; line-height: 1.55; }
-.terminal-plugin-muted { color: #6c7d88; }
-.terminal-plugin-error { color: #b4453c; }
+.terminal-plugin-muted { color: #9fb1bd; }
+.terminal-plugin-error { color: #f29b9b; }
 .terminal-plugin-popover ul { max-height: 220px; margin: 0; padding: 0; display: grid; gap: 8px; overflow: auto; list-style: none; }
 .terminal-plugin-popover li { display: flex; align-items: center; gap: 9px; }
-.terminal-plugin-popover li > span { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: #43aa72; box-shadow: 0 0 0 3px rgba(67, 170, 114, .13); }
+.terminal-plugin-popover li > span { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: #4fc583; box-shadow: 0 0 0 3px rgba(79, 197, 131, .16); }
 .terminal-plugin-popover li > div { min-width: 0; display: grid; }
 .terminal-plugin-popover li strong, .terminal-plugin-popover li small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.terminal-plugin-popover li strong { color: #243845; font-size: 13px; }
-.terminal-plugin-popover li small { color: #82909a; font: 11px/1.4 monospace; }
-.terminal-plugin-manage { padding-top: 9px; border-top: 1px solid #e2e8eb; color: #287c78; font-size: 12px; font-weight: 700; text-decoration: none; }
-.terminal-plugin-manage:hover { color: #175b58; }
+.terminal-plugin-popover li strong { color: #e6eff3; font-size: 13px; }
+.terminal-plugin-popover li small { color: #8fa4b1; font: 11px/1.4 monospace; }
+.terminal-plugin-manage { padding-top: 9px; border-top: 1px solid #2e3d47; color: #8ec5c2; font-size: 12px; font-weight: 700; text-decoration: none; }
+.terminal-plugin-manage:hover { color: #b5e0dd; }
 </style>

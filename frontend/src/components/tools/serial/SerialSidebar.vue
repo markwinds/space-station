@@ -25,7 +25,7 @@
       <div class="serial-field-heading">
         <span>已授权设备</span>
         <n-button class="serial-refresh-button" size="tiny" secondary circle :disabled="!browserSupported" aria-label="刷新已授权设备" title="刷新已授权设备" @click="emit('refresh-browser-ports')">
-          <template #icon><n-icon><RefreshOutline /></n-icon></template>
+          <template #icon><n-icon :size="15"><ReloadOutline /></n-icon></template>
         </n-button>
       </div>
       <n-select :value="browserPortId" :options="browserPortOptions" placeholder="先选择一个串口" @update:value="emit('update:browserPortId', $event)" />
@@ -44,7 +44,7 @@
       <div class="serial-field-heading">
         <span>在线浏览器共享</span>
         <n-button class="serial-refresh-button" size="tiny" secondary circle :loading="loadingSharedPorts" aria-label="刷新在线浏览器共享" title="刷新在线浏览器共享" @click="emit('refresh-shared-ports')">
-          <template #icon><n-icon><RefreshOutline /></n-icon></template>
+          <template #icon><n-icon :size="15"><ReloadOutline /></n-icon></template>
         </n-button>
       </div>
       <n-select :value="sharedPortId" filterable :options="sharedPortOptions" placeholder="选择其他客户端共享的串口" @update:value="emit('update:sharedPortId', $event)" />
@@ -57,7 +57,7 @@
       <div class="serial-field-heading">
         <span>服务器设备</span>
         <n-button class="serial-refresh-button" size="tiny" secondary circle :loading="loadingServerPorts" aria-label="刷新服务器设备" title="刷新服务器设备" @click="emit('refresh-server-ports')">
-          <template #icon><n-icon><RefreshOutline /></n-icon></template>
+          <template #icon><n-icon :size="15"><ReloadOutline /></n-icon></template>
         </n-button>
       </div>
       <n-select :value="serverPortId" filterable :options="serverPortOptions" placeholder="选择服务器串口" @update:value="emit('update:serverPortId', $event)" />
@@ -71,7 +71,7 @@
             <template #icon><n-icon><AddOutline /></n-icon></template>
           </n-button>
           <n-button class="serial-refresh-button" size="tiny" secondary circle :loading="loadingTcpTargets" aria-label="刷新 TCP 模块列表" title="刷新 TCP 模块列表" @click="emit('refresh-tcp-targets')">
-            <template #icon><n-icon><RefreshOutline /></n-icon></template>
+            <template #icon><n-icon :size="15"><ReloadOutline /></n-icon></template>
           </n-button>
         </div>
       </div>
@@ -159,7 +159,7 @@
 </template>
 
 <script setup lang="ts">
-import { AddOutline, ChevronBackOutline, CreateOutline, RefreshOutline, TrashOutline } from "@vicons/ionicons5";
+import { AddOutline, ChevronBackOutline, CreateOutline, ReloadOutline, TrashOutline } from "@vicons/ionicons5";
 import { NAlert, NButton, NCheckbox, NIcon, NInput, NInputNumber, NPopconfirm, NSelect, type SelectOption } from "naive-ui";
 import type { TcpSerialTarget } from "@/api";
 import {
@@ -291,7 +291,7 @@ const emit = defineEmits<{
 .serial-field-heading :deep(.n-button:not(.n-button--disabled):active) { color: #102027; background: #78aaa7; border-color: #9bc7c4; }
 .serial-field-heading :deep(.n-button:focus-visible) { box-shadow: 0 0 0 2px #151d23, 0 0 0 4px #9bc7c4; }
 .serial-field-heading :deep(.n-button.n-button--disabled) { color: #8999a3; background: #202b32; border-color: #394852; opacity: 1; }
-.serial-field-heading :deep(.serial-refresh-button) { width: 28px; min-width: 28px; height: 28px; padding: 0; }
+.serial-field-heading :deep(.serial-refresh-button) { width: 28px; min-width: 28px; height: 28px; padding: 0; border-radius: 999px; --n-icon-size: 15px; }
 .serial-hint { margin: -4px 0 0; font-size: 12px; line-height: 1.55; }
 .serial-divider { height: 1px; background: #2a3841; }
 .serial-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

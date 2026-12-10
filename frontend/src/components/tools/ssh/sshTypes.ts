@@ -1,5 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
-import type { SshHost } from "@/api";
+import type { SshCredentialProfile, SshHost } from "@/api";
 import type { TerminalRecordingTarget } from "@/components/terminal/terminalRecording";
 import type { WebTerminalHandle } from "@/components/terminal/WebTerminal.types";
 export {
@@ -93,11 +93,34 @@ export function emptyHost(): SshHost {
     username: "root",
     group: "",
     hostKeySha256: "",
+    skipHostKeyCheck: false,
+    credentialId: "",
+    hasCredential: false,
     useAgent: false,
     jumpHostId: "",
     favorite: false,
     lastUsedAt: "",
   };
+}
+
+export function effectiveHostUsername(
+  host: Pick<SshHost, "username" | "credentialId">,
+  credentials: SshCredentialProfile[],
+): string {
+  const own = host.username.trim();
+  if (own) return own;
+  if (!host.credentialId) return "";
+  return credentials.find((item) => item.id === host.credentialId)?.username.trim() || "";
+}
+
+export function credentialMethodLabel(method: SshCredentialProfile["method"]): string {
+  return method === "privateKey" ? "私钥" : "密码";
+}
+
+export function credentialOptionLabel(credential: SshCredentialProfile): string {
+  const parts = [credential.name, credentialMethodLabel(credential.method)];
+  if (credential.username.trim()) parts.push(credential.username.trim());
+  return parts.join(" · ");
 }
 
 export function isTelnet(host: Pick<SshHost, "protocol">): boolean {
