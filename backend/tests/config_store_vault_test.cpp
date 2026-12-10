@@ -96,6 +96,7 @@ int main()
                 {"port", 22},
                 {"username", "target-user"},
                 {"jumpHostId", "jump-1"},
+                {"skipHostKeyCheck", true},
             },
         }));
         const auto hosts = store.LoadSshHosts();
@@ -104,6 +105,7 @@ int main()
         Expect(hosts[0].value("favorite", false), "SSH favorite setting was not persisted");
         Expect(hosts[0].value("lastUsedAt", "") == "2026-07-26T12:34:56.000Z", "SSH recent-use timestamp was not persisted");
         Expect(hosts[1].value("jumpHostId", "") == "jump-1", "jump host setting was not persisted");
+        Expect(hosts[1].value("skipHostKeyCheck", false), "skipHostKeyCheck setting was not persisted");
 
         store.SaveSshCredential("target-1", {{"method", "password"}, {"password", "retained-secret"}});
         store.SaveSshHosts(hosts);
@@ -171,6 +173,89 @@ int main()
         ExpectThrows([&] {
             store.SavePartial({{"httpEnabled", true}, {"port", 8443}, {"httpPort", 8443}});
         }, "conflicting HTTP and HTTPS ports were accepted");
+
+        // Shared SSH credential profiles: create, reuse across hosts, username fallback/override, update, delete, migration
+        const auto shared_cred = store.SaveSshCredentialProfile({
+            {"name", "Prod Ops"},
+            {"method", "password"},
+            {"username", "ops"},
+            {"password", "shared-secret-1"},
+        });
+        const auto shared_cred_id = shared_cred.value("id", "");
+        Expect(!shared_cred_id.empty(), "shared credential id was empty");
+        Expect(shared_cred.value("username", "") == "ops", "shared credential username was not saved");
+        Expect(!shared_cred.contains("password"), "shared credential metadata leaked password");
+
+        store.SaveSshHosts(nlohmann::json::array({
+            {
+                {"id", "shared-h1"},
+                {"name", "App 1"},
+                {"host", "192.0.2.101"},
+                {"port", 22},
+                {"username", ""},
+                {"credentialId", shared_cred_id},
+            },
+            {
+                {"id", "shared-h2"},
+                {"name", "App 2"},
+                {"host", "192.0.2.102"},
+                {"port", 22},
+                {"username", "ubuntu"},
+                {"credentialId", shared_cred_id},
+            },
+        }));
+        const auto shared_hosts = store.LoadSshHosts();
+        Expect(shared_hosts.size() == 2, "hosts using shared credential were not saved");
+        std::string resolved_user_1;
+        const auto resolved_cred_1 = store.LoadSshCredentialForHost(shared_hosts[0], &resolved_user_1);
+        Expect(resolved_cred_1.has_value() && resolved_cred_1->value("password", "") == "shared-secret-1",
+               "host 1 could not load shared credential");
+        Expect(resolved_user_1 == "ops", "host 1 did not inherit credential default username");
+        std::string resolved_user_2;
+        const auto resolved_cred_2 = store.LoadSshCredentialForHost(shared_hosts[1], &resolved_user_2);
+        Expect(resolved_cred_2.has_value() && resolved_cred_2->value("password", "") == "shared-secret-1",
+               "host 2 could not load shared credential");
+        Expect(resolved_user_2 == "ubuntu", "host 2 username override did not take precedence");
+
+        const auto profiles_before = store.LoadSshCredentialProfiles();
+        Expect(profiles_before.size() == 1 && profiles_before[0].value("usedByCount", 0) == 2,
+               "shared credential usedByCount was wrong");
+
+        // Deleting one referencing host must keep the shared credential intact
+        store.SaveSshHosts(nlohmann::json::array({shared_hosts[0]}));
+        Expect(store.HostHasSshCredential(shared_hosts[0]), "deleting sibling host removed shared credential");
+
+        // Updating profile metadata without resending secret keeps secret
+        store.SaveSshCredentialProfile({
+            {"id", shared_cred_id},
+            {"name", "Prod Ops Renamed"},
+            {"method", "password"},
+            {"username", "ops2"},
+        });
+        const auto after_rename = store.LoadSshCredentialForHost(shared_hosts[0], &resolved_user_1);
+        Expect(after_rename.has_value() && after_rename->value("password", "") == "shared-secret-1",
+               "updating profile metadata wiped saved password");
+        Expect(resolved_user_1 == "ops2", "updated credential default username did not take effect");
+
+        // Deleting shared credential detaches host and backfills username so host remains valid
+        Expect(store.DeleteSshCredentialProfile(shared_cred_id), "shared credential profile was not deleted");
+        const auto detached_hosts = store.LoadSshHosts();
+        Expect(detached_hosts.size() == 1, "host disappeared after deleting shared credential");
+        Expect(detached_hosts[0].value("credentialId", "").empty(), "deleted credentialId was not cleared from host");
+        Expect(detached_hosts[0].value("username", "") == "ops2",
+               "host with empty username did not receive backfilled default username");
+
+        // Legacy migration promotes host-bound secret into shared profile
+        store.SaveSshCredential("shared-h1", {{"method", "password"}, {"password", "legacy-pw"}});
+        store.MigrateLegacySshCredentials();
+        const auto migrated_hosts = store.LoadSshHosts();
+        const auto migrated_profiles = store.LoadSshCredentialProfiles();
+        Expect(migrated_profiles.size() == 1, "legacy credential was not migrated to profile");
+        Expect(migrated_hosts[0].value("credentialId", "") == migrated_profiles[0].value("id", ""),
+               "migrated host did not bind migrated credentialId");
+        const auto migrated_secret = store.LoadSshCredentialForHost(migrated_hosts[0], &resolved_user_1);
+        Expect(migrated_secret.has_value() && migrated_secret->value("password", "") == "legacy-pw",
+               "migrated credential secret was lost");
 
         // Regression: UTF-8 multi-byte truncation in TCP serial targets must produce valid UTF-8 JSON
         std::string long_chinese_note;

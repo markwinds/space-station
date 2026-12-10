@@ -103,7 +103,7 @@
             :unavailable-hint="activePluginContext.hint"
           />
           <n-button v-if="activeSession.status === 'error' || activeSession.status === 'closed'" size="tiny" secondary title="重新连接当前串口" @click="reconnectActive">
-            <template #icon><n-icon><RefreshOutline /></n-icon></template>
+            <template #icon><n-icon :size="15"><ReloadOutline /></n-icon></template>
             重连
           </n-button>
           <n-dropdown v-if="mobileActionOptions.length" trigger="click" :options="mobileActionOptions" @select="handleMobileAction">
@@ -297,7 +297,7 @@
 </template>
 
 <script setup lang="ts">
-import { MenuOutline, RefreshOutline } from "@vicons/ionicons5";
+import { MenuOutline, ReloadOutline } from "@vicons/ionicons5";
 import { NButton, NConfigProvider, NDropdown, NIcon, useMessage } from "naive-ui";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
@@ -1698,29 +1698,34 @@ function handleMobileAction(key: string) {
   else if (key === "settings") settingsController.openTerminalSettings();
 }
 
-async function sendFromComposer(view: SerialView) {
+async function sendRawCommand(view: SerialView, rawCommand: string) {
   const session = sessions.get(view.sessionKey);
-  if (!session || !view.command) return;
+  if (!session || !rawCommand) return false;
   try {
-    const rawCommand = view.command;
     const data = encodeSerialComposerPayload(rawCommand, view.sendMode, view.lineEnding);
     await writeSession(session, data);
     rememberCommand(view, rawCommand);
-    if (!view.repeatEnabled) view.command = "";
+    return true;
   } catch (error) {
     message.error(errorMessage(error));
+    return false;
   }
 }
 
+async function sendFromComposer(view: SerialView) {
+  const sent = await sendRawCommand(view, view.command);
+  if (sent && !view.repeatEnabled) view.command = "";
+}
+
 async function useSnippet(view: SerialView, snippet: CommandSnippet) {
-  view.command = snippet.command;
   snippetsController.showSnippets.value = false;
   if (snippet.action === "insert") {
+    view.command = snippet.command;
     settingsController.setShowCommandComposer(true);
     nextTick(() => view.terminalView?.fit());
     return;
   }
-  await sendFromComposer(view);
+  await sendRawCommand(view, snippet.command);
   view.terminalView?.focus();
 }
 

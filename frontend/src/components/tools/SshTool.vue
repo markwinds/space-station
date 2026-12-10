@@ -3,6 +3,7 @@
   <div class="ssh-app" :class="{ 'ssh-app--terminal-open': activeTabId, 'ssh-app--sidebar-collapsed': sidebarCollapsed }" :style="mobileViewportStyle">
     <ssh-host-sidebar
       :hosts="hosts"
+      :credentials="credentials"
       :tabs="tabs"
       :loading="loading"
       @collapse="collapseSidebar"
@@ -10,6 +11,7 @@
       @edit-host="openHostEditor"
       @connect-host="openCredentials"
       @toggle-favorite="toggleHostFavorite"
+      @open-credentials="openCredentialsManager"
       @open-port-forwards="showPortForwards = true"
       @open-settings="settingsController.openTerminalSettings"
       @export-config="exportConfiguration"
@@ -303,15 +305,36 @@
       :editing-id="editingId"
       :draft="hostDraft"
       :hosts="hosts"
+      :credentials="credentials"
       :saving="saving"
       @save="saveHost"
       @delete="deleteHost"
       @forget-credential="forgetCredential"
+      @create-credential="openCreateCredentialFromHost"
+      @edit-credential="openEditCredential"
+    />
+
+    <ssh-credentials-modal
+      v-model:show="showCredentialsManager"
+      :credentials="credentials"
+      @create="openCreateCredential"
+      @edit="openEditCredential"
+      @deleted="handleCredentialDeleted"
+    />
+
+    <ssh-credential-editor-modal
+      v-model:show="showCredentialEditor"
+      :credential="editingCredential"
+      :password-only="credentialEditorPasswordOnly"
+      :initial-name="credentialEditorInitialName"
+      :initial-username="credentialEditorInitialUsername"
+      @saved="handleCredentialSaved"
     />
 
     <ssh-credential-modal
       v-model:show="showCredentials"
       :host="selectedHost"
+      :credentials="credentials"
       :draft="credentialDraft"
       @connect="connect"
     />
@@ -365,7 +388,15 @@ import { AddOutline, CloseOutline, MenuOutline, RefreshOutline } from "@vicons/i
 import { NButton, NConfigProvider, NDropdown, NIcon, NInput, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
-import { deleteSshCredential, fetchSshHosts, prewarmSftp, saveSshHosts, type SshHost } from "@/api";
+import {
+  deleteSshCredential,
+  fetchSshCredentials,
+  fetchSshHosts,
+  prewarmSftp,
+  saveSshHosts,
+  type SshCredentialProfile,
+  type SshHost,
+} from "@/api";
 import { writeClipboard } from "@/utils/clipboard";
 import type { CommandSnippet } from "@/utils/commandSnippets";
 import SftpPanel from "./SftpPanel.vue";
@@ -406,7 +437,9 @@ import type {
   WebTerminalResizeEvent,
   WebTerminalSearchResult,
 } from "../terminal/WebTerminal.types";
+import SshCredentialEditorModal from "./ssh/SshCredentialEditorModal.vue";
 import SshCredentialModal from "./ssh/SshCredentialModal.vue";
+import SshCredentialsModal from "./ssh/SshCredentialsModal.vue";
 import SshFingerprintModal from "./ssh/SshFingerprintModal.vue";
 import SshHostEditorModal from "./ssh/SshHostEditorModal.vue";
 import SshHostSidebar from "./ssh/SshHostSidebar.vue";
@@ -416,6 +449,7 @@ import {
   applyTerminalModifiers,
   buildSpecialKeySequence,
   createSshId,
+  effectiveHostUsername,
   emptyHost,
   hostProtocolLabel,
   isTelnet,
@@ -435,6 +469,7 @@ const route = useRoute();
 const { mobileViewportStyle } = useMobileVisualViewport();
 
 const hosts = ref<SshHost[]>([]);
+const credentials = ref<SshCredentialProfile[]>([]);
 const tabs = ref<TerminalTab[]>([]);
 const activeTabId = ref("");
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId.value));
@@ -489,6 +524,13 @@ function setSearchInputRef(instance: unknown) {
 }
 
 const showPortForwards = ref(false);
+const showCredentialsManager = ref(false);
+const showCredentialEditor = ref(false);
+const editingCredential = ref<SshCredentialProfile | null>(null);
+const credentialEditorPasswordOnly = ref(false);
+const credentialEditorInitialName = ref("");
+const credentialEditorInitialUsername = ref("");
+const bindCreatedCredentialToHost = ref(false);
 const showRecordingOptions = ref(false);
 const recordingTargetId = ref("");
 const loading = ref(true);
@@ -555,7 +597,7 @@ onMounted(() => {
   setThemeColor("#101418");
   document.documentElement.classList.add("ssh-page-lock");
   document.body.classList.add("ssh-page-lock");
-  void loadHosts().then(() => openHostFromRoute());
+  void Promise.all([loadHosts(), loadCredentials()]).then(() => openHostFromRoute());
   void settingsController.refreshClipboardPermission();
   window.addEventListener("keydown", handleGlobalShortcut, true);
   window.addEventListener("pointerdown", closeTabContextMenu);
@@ -599,12 +641,88 @@ function enqueueHostSave(snapshot = hosts.value.map((host) => ({ ...host }))) {
 
 async function loadHosts() {
   try {
-    hosts.value = (await fetchSshHosts()).hosts.map((host) => ({ ...host, protocol: host.protocol || "ssh" }));
+    const loaded = (await fetchSshHosts()).hosts.map((host) => ({
+      ...host,
+      protocol: host.protocol || "ssh",
+      credentialId: host.credentialId || "",
+    }));
+    hosts.value = loaded;
+    tabs.value.forEach((tab) => {
+      const updated = loaded.find((item) => item.id === tab.host.id);
+      if (updated) tab.host = updated;
+    });
   } catch (error) {
     message.error(error instanceof Error ? error.message : "远程主机加载失败");
   } finally {
     loading.value = false;
   }
+}
+
+async function loadCredentials() {
+  try {
+    credentials.value = (await fetchSshCredentials()).credentials;
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "认证凭据加载失败");
+  }
+}
+
+function openCredentialsManager() {
+  void loadCredentials();
+  showCredentialsManager.value = true;
+}
+
+function openCreateCredential() {
+  editingCredential.value = null;
+  credentialEditorPasswordOnly.value = false;
+  credentialEditorInitialName.value = "";
+  credentialEditorInitialUsername.value = "";
+  bindCreatedCredentialToHost.value = false;
+  showCredentialEditor.value = true;
+}
+
+function openCreateCredentialFromHost() {
+  editingCredential.value = null;
+  credentialEditorPasswordOnly.value = isTelnet(hostDraft);
+  credentialEditorInitialName.value = hostDraft.name.trim() || hostDraft.host.trim();
+  credentialEditorInitialUsername.value = hostDraft.username.trim();
+  bindCreatedCredentialToHost.value = true;
+  showCredentialEditor.value = true;
+}
+
+function openEditCredential(credential: SshCredentialProfile) {
+  editingCredential.value = credential;
+  credentialEditorPasswordOnly.value = hosts.value.some((host) => isTelnet(host) && host.credentialId === credential.id);
+  credentialEditorInitialName.value = "";
+  credentialEditorInitialUsername.value = "";
+  bindCreatedCredentialToHost.value = false;
+  showCredentialEditor.value = true;
+}
+
+async function handleCredentialSaved(credential: SshCredentialProfile) {
+  hosts.value.forEach((host) => {
+    if (host.credentialId === credential.id) credentialCache.delete(host.id);
+  });
+  await Promise.all([loadCredentials(), loadHosts()]);
+  if (bindCreatedCredentialToHost.value) {
+    hostDraft.credentialId = credential.id;
+    hostDraft.useAgent = false;
+    hostDraft.hasCredential = true;
+    if (!editingId.value && credential.username.trim() && hostDraft.username.trim() === "root") {
+      hostDraft.username = "";
+    }
+    bindCreatedCredentialToHost.value = false;
+  }
+}
+
+async function handleCredentialDeleted(deletedId: string) {
+  hosts.value.forEach((host) => {
+    if (host.credentialId === deletedId) credentialCache.delete(host.id);
+  });
+  if (hostDraft.credentialId === deletedId) {
+    hostDraft.credentialId = "";
+    hostDraft.hasCredential = false;
+  }
+  await Promise.all([loadCredentials(), loadHosts()]);
 }
 
 function openHostFromRoute() {
@@ -626,6 +744,7 @@ function openHostFromRoute() {
     hostDraft.useAgent = false;
     hostDraft.jumpHostId = "";
     hostDraft.hostKeySha256 = "";
+    hostDraft.skipHostKeyCheck = false;
   }
 }
 
@@ -649,18 +768,26 @@ function markHostUsed(host: SshHost) {
 
 function openHostEditor(host?: SshHost) {
   editingId.value = host?.id ?? "";
-  Object.assign(hostDraft, host ? { ...host, protocol: host.protocol || "ssh" } : emptyHost());
+  Object.assign(
+    hostDraft,
+    host ? { ...emptyHost(), ...host, protocol: host.protocol || "ssh", credentialId: host.credentialId || "" } : emptyHost(),
+  );
   showHostEditor.value = true;
 }
 
 async function saveHost() {
   const hostAddress = hostDraft.host.trim();
-  if (!hostAddress || (!isTelnet(hostDraft) && !hostDraft.username.trim())) {
+  const useAgent = isTelnet(hostDraft) ? false : Boolean(hostDraft.useAgent);
+  const credentialId = useAgent ? "" : (hostDraft.credentialId || "");
+  const effectiveUsername = effectiveHostUsername({ username: hostDraft.username, credentialId }, credentials.value);
+  if (!hostAddress || (!isTelnet(hostDraft) && !effectiveUsername)) {
     message.warning(isTelnet(hostDraft) ? "请填写主机地址" : "请填写主机地址和用户名");
     return;
   }
   saving.value = true;
   try {
+    const previousHost = editingId.value ? hosts.value.find((host) => host.id === editingId.value) : null;
+    const hadLegacyOnlyCredential = Boolean(previousHost?.hasCredential && !previousHost.credentialId);
     const value: SshHost = {
       ...hostDraft,
       protocol: isTelnet(hostDraft) ? "telnet" : "ssh",
@@ -670,9 +797,12 @@ async function saveHost() {
       username: hostDraft.username.trim(),
       group: hostDraft.group.trim(),
       port: Math.max(1, Math.min(65535, Number(hostDraft.port) || (isTelnet(hostDraft) ? 23 : 22))),
-      useAgent: isTelnet(hostDraft) ? false : Boolean(hostDraft.useAgent),
+      credentialId,
+      hasCredential: Boolean(credentialId) || (!useAgent && hadLegacyOnlyCredential && Boolean(hostDraft.hasCredential)),
+      useAgent,
       jumpHostId: isTelnet(hostDraft) ? "" : hostDraft.jumpHostId || "",
       hostKeySha256: isTelnet(hostDraft) ? "" : hostDraft.hostKeySha256,
+      skipHostKeyCheck: isTelnet(hostDraft) ? false : Boolean(hostDraft.skipHostKeyCheck),
     };
     const next = editingId.value ? hosts.value.map((host) => (host.id === editingId.value ? value : host)) : [value, ...hosts.value];
     if (value.jumpHostId === value.id) {
@@ -686,10 +816,19 @@ async function saveHost() {
     }
     await enqueueHostSave(next);
     hosts.value = next;
+    credentialCache.delete(value.id);
     tabs.value.forEach((tab) => {
-      if (tab.host.id === value.id) tab.host = value;
+      if (tab.host.id === value.id) {
+        tab.host = value;
+        if (value.useAgent) {
+          tab.pendingCredential = { method: "agent", password: "", privateKey: "", passphrase: "" };
+        } else if (value.credentialId) {
+          tab.pendingCredential = { method: "stored", password: "", privateKey: "", passphrase: "" };
+        }
+      }
     });
     showHostEditor.value = false;
+    void loadCredentials();
   } catch (error) {
     message.error(error instanceof Error ? error.message : "远程主机保存失败");
   } finally {
@@ -698,7 +837,7 @@ async function saveHost() {
 }
 
 async function deleteHost() {
-  if (!window.confirm(`确定删除远程主机“${hostDraft.name}”吗？保存的凭据也会一并删除。`)) return;
+  if (!window.confirm(`确定删除远程主机“${hostDraft.name}”吗？凭据库中的共享凭据会保留。`)) return;
   try {
     const removedId = editingId.value;
     const next = hosts.value.filter((host) => host.id !== removedId);
@@ -706,6 +845,7 @@ async function deleteHost() {
     hosts.value = next;
     if (removedId) credentialCache.delete(removedId);
     showHostEditor.value = false;
+    void loadCredentials();
   } catch (error) {
     message.error(error instanceof Error ? error.message : "远程主机删除失败");
   }
@@ -715,13 +855,18 @@ async function forgetCredential() {
   if (!editingId.value) return;
   try {
     await deleteSshCredential(editingId.value);
+    hostDraft.credentialId = "";
     hostDraft.hasCredential = false;
     const host = hosts.value.find((item) => item.id === editingId.value);
-    if (host) host.hasCredential = false;
+    if (host) {
+      host.credentialId = "";
+      host.hasCredential = false;
+    }
     credentialCache.delete(editingId.value);
-    message.success("已删除保存的凭据");
+    void loadCredentials();
+    message.success("已解绑保存的凭据");
   } catch (error) {
-    message.error(error instanceof Error ? error.message : "凭据删除失败");
+    message.error(error instanceof Error ? error.message : "凭据解绑失败");
   }
 }
 
@@ -736,7 +881,7 @@ function openCredentials(host: SshHost) {
     void openTerminal(host, { ...cached }, true, false);
     return;
   }
-  if (host.hasCredential) {
+  if (host.credentialId || host.hasCredential) {
     void openTerminal(host, { method: "stored", password: "", privateKey: "", passphrase: "" }, false, false);
     return;
   }
@@ -1100,13 +1245,24 @@ function handleSocketMessage(tab: TerminalTab, event: MessageEvent) {
       fingerprintRequest.value = request;
       showFingerprint.value = true;
     }
+  } else if (payload.type === "credential-saved") {
+    const savedHostId = String(payload.hostId ?? tab.host.id);
+    const savedCredentialId = String(payload.credentialId ?? "");
+    const host = hosts.value.find((item) => item.id === savedHostId);
+    if (host) {
+      host.credentialId = savedCredentialId;
+      host.hasCredential = Boolean(savedCredentialId);
+      host.useAgent = false;
+      if (tab.host.id === host.id) tab.host = host;
+    }
+    void loadCredentials();
   } else if (payload.type === "warning") {
     message.warning(String(payload.message ?? "SSH 操作未完全成功"));
   } else if (payload.type === "host-key-mismatch" || payload.type === "error") {
     const errorText = String(payload.message ?? "SSH 连接失败");
     if (payload.type === "error" && isTransientSshError(errorText) && scheduleAutomaticReconnect(tab)) return;
     credentialCache.delete(tab.host.id);
-    if (tab.usedStoredCredential && /authentication|认证/i.test(errorText)) {
+    if (tab.usedStoredCredential && !tab.host.credentialId && /authentication|认证/i.test(errorText)) {
       void deleteSshCredential(tab.host.id).then(() => {
         const host = hosts.value.find((item) => item.id === tab.host.id);
         if (host) host.hasCredential = false;
@@ -1664,7 +1820,7 @@ async function importConfigurationFile(file: File) {
       terminalSettings?: Partial<TerminalPreferences>;
     };
     if (!Array.isArray(data.hosts)) throw new Error("配置中缺少主机列表");
-    const importedHosts = data.hosts.map((host) => ({ ...host, hasCredential: false }));
+    const importedHosts = data.hosts.map((host) => ({ ...host, credentialId: "", hasCredential: false }));
     await enqueueHostSave(importedHosts);
     hosts.value = importedHosts;
     if (Array.isArray(data.snippets)) {

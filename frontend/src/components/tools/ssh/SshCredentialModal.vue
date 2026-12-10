@@ -8,7 +8,7 @@
     @update:show="emit('update:show', $event)"
   >
     <p class="ssh-connect-target">
-      <template v-if="host?.username">{{ host.username }}@</template>{{ host?.host }}:{{ host?.port }}
+      <template v-if="displayUsername">{{ displayUsername }}@</template>{{ host?.host }}:{{ host?.port }}
     </p>
     <n-alert v-if="host && isTelnet(host)" type="warning" :show-icon="true">
       Telnet 会以明文传输登录信息和终端内容。密码可留空直接连接。
@@ -46,7 +46,7 @@
     </n-tabs>
     <n-checkbox v-if="draft.method !== 'agent'" v-model:checked="draft.remember">本次打开期间记住凭据</n-checkbox>
     <n-checkbox v-if="draft.method !== 'agent'" v-model:checked="draft.persist" class="ssh-persist-credential">
-      加密保存凭据，刷新页面后仍可直接连接
+      加密保存到凭据库，刷新后可直接连接并可供其他主机复用
     </n-checkbox>
     <template #footer>
       <div class="ssh-dialog-actions">
@@ -59,14 +59,18 @@
 
 <script setup lang="ts">
 import { NAlert, NButton, NCheckbox, NFormItem, NInput, NModal, NTabPane, NTabs, NUpload, useMessage, type UploadFileInfo } from "naive-ui";
-import type { SshHost } from "@/api";
-import { isTelnet, type CredentialDraft } from "./sshTypes";
+import { computed } from "vue";
+import type { SshCredentialProfile, SshHost } from "@/api";
+import { effectiveHostUsername, isTelnet, type CredentialDraft } from "./sshTypes";
 
 const props = defineProps<{
   show: boolean;
   host: SshHost | null;
+  credentials: SshCredentialProfile[];
   draft: CredentialDraft;
 }>();
+
+const displayUsername = computed(() => (props.host ? effectiveHostUsername(props.host, props.credentials) : ""));
 
 const emit = defineEmits<{
   "update:show": [value: boolean];

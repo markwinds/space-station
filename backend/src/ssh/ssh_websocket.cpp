@@ -318,29 +318,33 @@ void SshWebSocketController::HandleConnect(const drogon::WebSocketConnectionPtr&
     options.port = std::clamp(selected.value("port", 22), 1, 65535);
     options.username = selected.value("username", "");
     options.expected_fingerprint = selected.value("hostKeySha256", "");
+    options.skip_host_key_check = selected.value("skipHostKeyCheck", false);
     options.jump_host_id = selected.value("jumpHostId", "");
     options.password = message.value("password", "");
     options.private_key = message.value("privateKey", "");
     options.passphrase = message.value("passphrase", "");
     options.save_credential = message.value("saveCredential", false);
     options.use_agent = message.value("useAgent", selected.value("useAgent", false));
-    if (!options.use_agent && options.password.empty() && options.private_key.empty())
+    try
     {
-        try
+        std::string resolved_username;
+        const auto saved = config_store_.LoadSshCredentialForHost(selected, &resolved_username);
+        if (!resolved_username.empty())
         {
-            if (const auto saved = config_store_.LoadSshCredential(host_id))
-            {
-                options.password = saved->value("password", "");
-                options.private_key = saved->value("privateKey", "");
-                options.passphrase = saved->value("passphrase", "");
-                options.save_credential = false;
-            }
+            options.username = resolved_username;
         }
-        catch (const std::exception& error)
+        if (!options.use_agent && options.password.empty() && options.private_key.empty() && saved)
         {
-            SendError(connection, error.what());
-            return;
+            options.password = saved->value("password", "");
+            options.private_key = saved->value("privateKey", "");
+            options.passphrase = saved->value("passphrase", "");
+            options.save_credential = false;
         }
+    }
+    catch (const std::exception& error)
+    {
+        SendError(connection, error.what());
+        return;
     }
     options.columns = std::clamp(message.value("columns", 100), 2, 1000);
     options.rows = std::clamp(message.value("rows", 30), 2, 1000);

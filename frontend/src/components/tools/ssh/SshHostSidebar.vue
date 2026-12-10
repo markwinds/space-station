@@ -130,7 +130,7 @@
                 <span class="ssh-host-copy">
                   <strong>{{ host.name }} <span class="ssh-protocol-badge">{{ hostProtocolLabel(host) }}</span></strong>
                   <small>
-                    <template v-if="host.username">{{ host.username }}@</template>{{ host.host }}:{{ host.port }}
+                    <template v-if="hostUsername(host)">{{ hostUsername(host) }}@</template>{{ host.host }}:{{ host.port }}
                     <template v-if="jumpHostName(host)"> · 经 {{ jumpHostName(host) }}</template>
                   </small>
                 </span>
@@ -170,8 +170,9 @@ import {
 } from "@vicons/ionicons5";
 import { NButton, NDropdown, NIcon, NInput, NScrollbar } from "naive-ui";
 import { computed, reactive, ref } from "vue";
-import type { SshHost } from "@/api";
+import type { SshCredentialProfile, SshHost } from "@/api";
 import {
+  effectiveHostUsername,
   hostProtocolLabel,
   tabTitle,
   type HostSortConfiguration,
@@ -182,6 +183,7 @@ import {
 
 const props = defineProps<{
   hosts: SshHost[];
+  credentials: SshCredentialProfile[];
   tabs: TerminalTab[];
   loading: boolean;
 }>();
@@ -192,6 +194,7 @@ const emit = defineEmits<{
   "edit-host": [host: SshHost];
   "connect-host": [host: SshHost];
   "toggle-favorite": [host: SshHost];
+  "open-credentials": [];
   "open-port-forwards": [];
   "open-settings": [];
   "export-config": [];
@@ -244,6 +247,7 @@ const hostScrollbarTheme = {
 };
 
 const configurationActionOptions = [
+  { label: "凭据管理", key: "credentials" },
   { label: "端口转发", key: "port-forwards" },
   { label: "终端设置", key: "terminal-settings" },
   { type: "divider" as const, key: "configuration-divider" },
@@ -294,6 +298,10 @@ function jumpHostName(host: SshHost) {
   return props.hosts.find((candidate) => candidate.id === host.jumpHostId)?.name || "未知跳板机";
 }
 
+function hostUsername(host: SshHost) {
+  return effectiveHostUsername(host, props.credentials);
+}
+
 function sortHostList(source: SshHost[], recent = false) {
   const result = source.slice();
   if (hostSort.mode === "name") {
@@ -325,7 +333,7 @@ const filteredHosts = computed(() => {
   const query = keyword.value.trim().toLowerCase();
   const source = hostView.value === "favorites" ? favoriteHosts.value : hostView.value === "recent" ? recentHosts.value : sortHostList(props.hosts);
   if (!query) return source;
-  return source.filter((host) => [host.name, host.host, host.username, host.group || "", jumpHostName(host)].some((part) => part.toLowerCase().includes(query)));
+  return source.filter((host) => [host.name, host.host, hostUsername(host), host.group || "", jumpHostName(host)].some((part) => part.toLowerCase().includes(query)));
 });
 const hostSections = computed(() => {
   const query = keyword.value.trim();
@@ -348,7 +356,8 @@ const hostSections = computed(() => {
 });
 
 function handleConfigurationAction(key: string | number) {
-  if (key === "port-forwards") emit("open-port-forwards");
+  if (key === "credentials") emit("open-credentials");
+  else if (key === "port-forwards") emit("open-port-forwards");
   else if (key === "terminal-settings") emit("open-settings");
   else if (key === "export") emit("export-config");
   else if (key === "import") configurationInput.value?.click();

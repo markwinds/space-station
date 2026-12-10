@@ -1205,12 +1205,13 @@ void HttpServer::RegisterRoutes()
             {
                 return;
             }
+            config_store_.MigrateLegacySshCredentials();
             auto hosts = config_store_.LoadSshHosts();
             for (auto& host : hosts)
             {
                 if (host.is_object())
                 {
-                    host["hasCredential"] = config_store_.HasSshCredential(host.value("id", ""));
+                    host["hasCredential"] = config_store_.HostHasSshCredential(host);
                 }
             }
             callback(JsonResponse({{"hosts", hosts}}));
@@ -1255,6 +1256,61 @@ void HttpServer::RegisterRoutes()
         {drogon::Put});
 
     drogon::app().registerHandler(
+        "/api/tools/ssh/credentials",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback))
+            {
+                return;
+            }
+            config_store_.MigrateLegacySshCredentials();
+            callback(JsonResponse({{"credentials", config_store_.LoadSshCredentialProfiles()}}));
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/credentials",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback))
+            {
+                return;
+            }
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback))
+            {
+                return;
+            }
+            try
+            {
+                const auto saved = config_store_.SaveSshCredentialProfile(body);
+                callback(JsonResponse({{"ok", true}, {"credential", saved}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Put});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/credentials",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback))
+            {
+                return;
+            }
+            const auto id = req->getParameter("id");
+            if (id.empty())
+            {
+                callback(JsonResponse({{"code", "missing_credential_id"}, {"message", "缺少凭据 ID。"}},
+                                      drogon::k400BadRequest));
+                return;
+            }
+            config_store_.DeleteSshCredentialProfile(id);
+            callback(JsonResponse({{"ok", true}}));
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
         "/api/tools/ssh/credential",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback))
@@ -1267,7 +1323,7 @@ void HttpServer::RegisterRoutes()
                 callback(JsonResponse({{"code", "missing_host_id"}}, drogon::k400BadRequest));
                 return;
             }
-            config_store_.DeleteSshCredential(host_id);
+            config_store_.UnbindHostCredential(host_id);
             callback(JsonResponse({{"ok", true}}));
         },
         {drogon::Delete});

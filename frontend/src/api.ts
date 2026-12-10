@@ -288,11 +288,35 @@ export interface SshHost {
   username: string;
   group: string;
   hostKeySha256: string;
+  skipHostKeyCheck?: boolean;
+  credentialId?: string;
   hasCredential?: boolean;
   useAgent?: boolean;
   jumpHostId?: string;
   favorite?: boolean;
   lastUsedAt?: string;
+}
+
+export interface SshCredentialProfile {
+  id: string;
+  name: string;
+  method: "password" | "privateKey";
+  username: string;
+  hasPassphrase: boolean;
+  usedByCount: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SaveSshCredentialPayload {
+  id?: string;
+  name: string;
+  method: "password" | "privateKey";
+  username?: string;
+  password?: string;
+  privateKey?: string;
+  passphrase?: string;
+  clearPassphrase?: boolean;
 }
 
 export interface SftpItem {
@@ -683,6 +707,22 @@ export async function fetchSshHosts(): Promise<{ hosts: SshHost[] }> {
 
 export async function saveSshHosts(hosts: SshHost[]): Promise<void> {
   await api.put("/tools/ssh/hosts", { hosts });
+}
+
+export async function fetchSshCredentials(): Promise<{ credentials: SshCredentialProfile[] }> {
+  const { data } = await api.get<{ credentials: SshCredentialProfile[] }>("/tools/ssh/credentials");
+  return data;
+}
+
+export async function saveSshCredential(
+  payload: SaveSshCredentialPayload,
+): Promise<{ ok: boolean; credential: SshCredentialProfile }> {
+  const { data } = await api.put<{ ok: boolean; credential: SshCredentialProfile }>("/tools/ssh/credentials", payload);
+  return data;
+}
+
+export async function deleteSshCredentialProfile(id: string): Promise<void> {
+  await api.delete("/tools/ssh/credentials", { params: { id } });
 }
 
 export async function deleteSshCredential(hostId: string): Promise<void> {

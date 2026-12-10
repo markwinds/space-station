@@ -10,6 +10,7 @@
     <n-input
       :value="command"
       class="serial-command"
+      :class="{ 'is-empty': !command }"
       size="small"
       type="textarea"
       :autosize="{ minRows: 1, maxRows: 3 }"
@@ -35,6 +36,7 @@
     </n-dropdown>
     <div class="serial-repeat-box" title="按固定周期重复发送当前内容">
       <n-checkbox
+        class="serial-repeat-checkbox"
         :checked="repeatEnabled"
         :disabled="!canWrite || !command.trim()"
         @update:checked="emit('update:repeatEnabled', $event)"
@@ -122,10 +124,20 @@ function handleKeydown(event: KeyboardEvent) {
 .serial-command {
   min-width: 120px;
   flex: 1;
+  --n-padding-vertical: 5px;
+  --n-line-height-textarea: 22px;
 }
 
-.serial-command :deep(textarea) {
+.serial-command :deep(textarea),
+.serial-command :deep(.n-input__textarea-mirror) {
   font-family: "SFMono-Regular", Consolas, monospace;
+}
+
+.serial-command.is-empty :deep(.n-input__textarea-mirror) {
+  height: 32px !important;
+  min-height: 32px !important;
+  max-height: 32px !important;
+  overflow: hidden !important;
 }
 
 .serial-line-ending {
@@ -138,23 +150,58 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 .serial-repeat-box {
-  padding: 0 7px;
-  height: 28px;
+  box-sizing: border-box;
+  padding: 0 6px 0 8px;
+  height: 32px;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   border: 1px solid #30414c;
   border-radius: 6px;
   background: #121a20;
 }
 
+.serial-repeat-checkbox {
+  flex: 0 0 auto;
+  align-items: center;
+  line-height: 1;
+  --n-label-padding: 0 0 0 6px;
+}
+
+.serial-repeat-checkbox :deep(.n-checkbox-box-wrapper) {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+}
+
+.serial-repeat-checkbox :deep(.n-checkbox__label) {
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .serial-repeat-ms {
-  width: 74px;
+  width: 88px;
+  flex: 0 0 auto;
 }
 
 .serial-repeat-ms :deep(.n-input) {
+  min-height: 22px !important;
+  height: 22px;
   --n-height: 22px;
+  --n-padding-left: 6px;
+  --n-padding-right: 6px;
+}
+
+.serial-repeat-ms :deep(.n-input__input-el) {
+  height: 22px;
+  line-height: 22px;
+}
+
+.serial-repeat-ms :deep(.n-input__suffix) {
+  margin-left: 3px;
+  color: #8ea0ac;
+  font-size: 11px;
 }
 
 @media (max-width: 760px) {
