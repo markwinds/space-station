@@ -95,7 +95,11 @@ watch(() => [props.transport, props.target], () => void refresh(), { immediate: 
 .terminal-plugin-popover p { margin: 0; font-size: 12px; line-height: 1.55; }
 .terminal-plugin-muted { color: #9fb1bd; }
 .terminal-plugin-error { color: #f29b9b; }
-.terminal-plugin-popover ul { max-height: 220px; margin: 0; padding: 0; display: grid; gap: 8px; overflow: auto; list-style: none; }
+.terminal-plugin-popover ul { max-height: 220px; margin: 0; padding: 0 4px 0 0; display: grid; gap: 8px; overflow: auto; list-style: none; color-scheme: dark; scrollbar-width: thin; scrollbar-color: #4a6470 #192229; }
+.terminal-plugin-popover ul::-webkit-scrollbar { width: 6px; }
+.terminal-plugin-popover ul::-webkit-scrollbar-track { border-radius: 999px; background: #192229; }
+.terminal-plugin-popover ul::-webkit-scrollbar-thumb { border-radius: 999px; background: #4a6470; }
+.terminal-plugin-popover ul::-webkit-scrollbar-thumb:hover { background: #6f98a0; }
 .terminal-plugin-popover li { display: flex; align-items: center; gap: 9px; }
 .terminal-plugin-popover li > span { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: #4fc583; box-shadow: 0 0 0 3px rgba(79, 197, 131, .16); }
 .terminal-plugin-popover li > div { min-width: 0; display: grid; }
