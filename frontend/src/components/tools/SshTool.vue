@@ -312,7 +312,6 @@
       :saving="saving"
       @save="saveHost"
       @delete="deleteHost"
-      @forget-credential="forgetCredential"
       @create-credential="openCreateCredentialFromHost"
       @edit-credential="openEditCredential"
       @create-proxy="openCreateProxyFromHost"
@@ -408,7 +407,6 @@ import { NButton, NConfigProvider, NDropdown, NIcon, NInput, useMessage } from "
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
 import {
-  deleteSshCredential,
   fetchSshCredentials,
   fetchSshHosts,
   fetchSshProxies,
@@ -863,8 +861,6 @@ async function saveHost() {
   }
   saving.value = true;
   try {
-    const previousHost = editingId.value ? hosts.value.find((host) => host.id === editingId.value) : null;
-    const hadLegacyOnlyCredential = Boolean(previousHost?.hasCredential && !previousHost.credentialId);
     const value: SshHost = {
       ...hostDraft,
       protocol: isTelnet(hostDraft) ? "telnet" : "ssh",
@@ -876,7 +872,7 @@ async function saveHost() {
       port: Math.max(1, Math.min(65535, Number(hostDraft.port) || (isTelnet(hostDraft) ? 23 : 22))),
       credentialId,
       proxyId: hostDraft.proxyId || "",
-      hasCredential: Boolean(credentialId) || (!useAgent && hadLegacyOnlyCredential && Boolean(hostDraft.hasCredential)),
+      hasCredential: Boolean(credentialId),
       useAgent,
       jumpHostId: isTelnet(hostDraft) ? "" : hostDraft.jumpHostId || "",
       hostKeySha256: isTelnet(hostDraft) ? "" : hostDraft.hostKeySha256,
@@ -926,25 +922,6 @@ async function deleteHost() {
     void Promise.all([loadCredentials(), loadProxies()]);
   } catch (error) {
     message.error(error instanceof Error ? error.message : "远程主机删除失败");
-  }
-}
-
-async function forgetCredential() {
-  if (!editingId.value) return;
-  try {
-    await deleteSshCredential(editingId.value);
-    hostDraft.credentialId = "";
-    hostDraft.hasCredential = false;
-    const host = hosts.value.find((item) => item.id === editingId.value);
-    if (host) {
-      host.credentialId = "";
-      host.hasCredential = false;
-    }
-    credentialCache.delete(editingId.value);
-    void loadCredentials();
-    message.success("已解绑保存的凭据");
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : "凭据解绑失败");
   }
 }
 
@@ -1340,12 +1317,6 @@ function handleSocketMessage(tab: TerminalTab, event: MessageEvent) {
     const errorText = String(payload.message ?? "SSH 连接失败");
     if (payload.type === "error" && isTransientSshError(errorText) && scheduleAutomaticReconnect(tab)) return;
     credentialCache.delete(tab.host.id);
-    if (tab.usedStoredCredential && !tab.host.credentialId && /authentication|认证/i.test(errorText)) {
-      void deleteSshCredential(tab.host.id).then(() => {
-        const host = hosts.value.find((item) => item.id === tab.host.id);
-        if (host) host.hasCredential = false;
-      });
-    }
     updateTab(tab, "error", errorText);
     writeTabLine(tab, `\r\n\x1b[31m${errorText}\x1b[0m`);
     terminateServerSession(tab);

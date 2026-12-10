@@ -766,10 +766,6 @@ export async function deleteSshProxyProfile(id: string): Promise<void> {
   await api.delete("/tools/ssh/proxies", { params: { id } });
 }
 
-export async function deleteSshCredential(hostId: string): Promise<void> {
-  await api.delete("/tools/ssh/credential", { params: { hostId } });
-}
-
 export async function listLocalFiles(path = ""): Promise<LocalFileListResponse> {
   const { data } = await api.get<LocalFileListResponse>("/tools/files/list", { params: { path }, timeout: 30000 });
   return data;

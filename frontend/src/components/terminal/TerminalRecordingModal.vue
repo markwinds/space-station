@@ -77,6 +77,37 @@ function confirm() {
 
 :global(.terminal-dialog) {
   --terminal-dialog-width: min(560px, calc(100vw - 32px));
+  color-scheme: dark;
+}
+
+:global(.terminal-dialog textarea),
+:global(.terminal-dialog .n-card__content) {
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: #4a6470 #151d23;
+}
+
+:global(.terminal-dialog textarea::-webkit-scrollbar),
+:global(.terminal-dialog .n-card__content::-webkit-scrollbar) {
+  width: 7px;
+  height: 7px;
+}
+
+:global(.terminal-dialog textarea::-webkit-scrollbar-track),
+:global(.terminal-dialog .n-card__content::-webkit-scrollbar-track) {
+  border-radius: 999px;
+  background: #151d23;
+}
+
+:global(.terminal-dialog textarea::-webkit-scrollbar-thumb),
+:global(.terminal-dialog .n-card__content::-webkit-scrollbar-thumb) {
+  border-radius: 999px;
+  background: #4a6470;
+}
+
+:global(.terminal-dialog textarea::-webkit-scrollbar-thumb:hover),
+:global(.terminal-dialog .n-card__content::-webkit-scrollbar-thumb:hover) {
+  background: #6f98a0;
 }
 
 @media (max-width: 760px) {

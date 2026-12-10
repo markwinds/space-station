@@ -97,7 +97,29 @@ async function handleDelete(item: SshProxyProfile) {
   display: grid;
   gap: 8px;
   max-height: min(56vh, 420px);
+  padding-right: 4px;
   overflow-y: auto;
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: #4a6470 #151d23;
+}
+
+.ssh-proxies-list::-webkit-scrollbar {
+  width: 7px;
+}
+
+.ssh-proxies-list::-webkit-scrollbar-track {
+  border-radius: 999px;
+  background: #151d23;
+}
+
+.ssh-proxies-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #4a6470;
+}
+
+.ssh-proxies-list::-webkit-scrollbar-thumb:hover {
+  background: #6f98a0;
 }
 
 .ssh-proxy-row {

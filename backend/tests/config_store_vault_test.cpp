@@ -40,22 +40,25 @@ int main()
     {
         spacestation::ConfigStore store(root / "config.json");
         store.SavePartial({{"dataPath", (root / "data").string()}});
-        store.SaveSshCredential("host-1", {
+        const auto basic_cred = store.SaveSshCredentialProfile({
+            {"name", "Basic Vault Cred"},
             {"method", "password"},
+            {"username", "root"},
             {"password", "correct horse battery staple"},
-            {"privateKey", ""},
-            {"passphrase", ""},
         });
-        Expect(store.HasSshCredential("host-1"), "saved credential was not found");
-        const auto credential = store.LoadSshCredential("host-1");
+        const auto basic_cred_id = basic_cred.value("id", "");
+        Expect(!basic_cred_id.empty(), "saved credential profile id was empty");
+        const auto basic_host = nlohmann::json{{"id", "host-1"}, {"username", ""}, {"credentialId", basic_cred_id}};
+        Expect(store.HostHasSshCredential(basic_host), "saved credential was not found");
+        const auto credential = store.LoadSshCredentialForHost(basic_host);
         Expect(credential.has_value(), "saved credential could not be decrypted");
         Expect(credential->value("password", "") == "correct horse battery staple", "credential changed after decrypt");
         const auto database = root / "data" / "space-station.db";
         const auto key = root / "data" / "ssh" / "vault.key";
         Expect(std::filesystem::is_regular_file(database), "vault database was not created");
         Expect(std::filesystem::file_size(key) == 32, "vault key has the wrong size");
-        store.DeleteSshCredential("host-1");
-        Expect(!store.HasSshCredential("host-1"), "credential was not deleted");
+        Expect(store.DeleteSshCredentialProfile(basic_cred_id), "credential was not deleted");
+        Expect(!store.HostHasSshCredential(basic_host), "deleted credential was still found");
 
         store.SaveAuthenticatorEntry({
             {"id", "otp-1"},
@@ -106,14 +109,6 @@ int main()
         Expect(hosts[0].value("lastUsedAt", "") == "2026-07-26T12:34:56.000Z", "SSH recent-use timestamp was not persisted");
         Expect(hosts[1].value("jumpHostId", "") == "jump-1", "jump host setting was not persisted");
         Expect(hosts[1].value("skipHostKeyCheck", false), "skipHostKeyCheck setting was not persisted");
-
-        store.SaveSshCredential("target-1", {{"method", "password"}, {"password", "retained-secret"}});
-        store.SaveSshHosts(hosts);
-        Expect(store.LoadSshCredential("target-1")->value("password", "") == "retained-secret",
-               "saving existing hosts changed their credential");
-        store.SaveSshHosts(nlohmann::json::array({hosts[0]}));
-        Expect(!store.HasSshCredential("target-1"), "removing a host did not remove its credential");
-        store.SaveSshHosts(hosts);
 
         const auto saved_snippet = store.SaveCommandSnippet({
             {"id", "snippet-1"},
@@ -244,18 +239,6 @@ int main()
         Expect(detached_hosts[0].value("credentialId", "").empty(), "deleted credentialId was not cleared from host");
         Expect(detached_hosts[0].value("username", "") == "ops2",
                "host with empty username did not receive backfilled default username");
-
-        // Legacy migration promotes host-bound secret into shared profile
-        store.SaveSshCredential("shared-h1", {{"method", "password"}, {"password", "legacy-pw"}});
-        store.MigrateLegacySshCredentials();
-        const auto migrated_hosts = store.LoadSshHosts();
-        const auto migrated_profiles = store.LoadSshCredentialProfiles();
-        Expect(migrated_profiles.size() == 1, "legacy credential was not migrated to profile");
-        Expect(migrated_hosts[0].value("credentialId", "") == migrated_profiles[0].value("id", ""),
-               "migrated host did not bind migrated credentialId");
-        const auto migrated_secret = store.LoadSshCredentialForHost(migrated_hosts[0], &resolved_user_1);
-        Expect(migrated_secret.has_value() && migrated_secret->value("password", "") == "legacy-pw",
-               "migrated credential secret was lost");
 
         // Shared SSH proxy profiles: create, encrypt password, bind host, update keeping password, delete detaches host
         const auto saved_proxy = store.SaveSshProxyProfile({

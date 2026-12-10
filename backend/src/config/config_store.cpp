@@ -1330,18 +1330,6 @@ void ConfigStore::SaveSshHosts(const nlohmann::json& json)
             throw std::runtime_error("跳板机必须使用 SSH 协议。");
     }
     SaveBusinessJsonUnlocked("sshHosts", hosts);
-    auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-    if (vault.is_object())
-    {
-        const auto previous_size = vault.size();
-        for (auto item = vault.begin(); item != vault.end();)
-        {
-            const bool keep = ids.contains(item.key()) || profile_map.contains(item.key());
-            item = keep ? std::next(item) : vault.erase(item);
-        }
-        if (vault.size() != previous_size)
-            SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
-    }
     ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -1364,96 +1352,6 @@ bool ConfigStore::SaveSshHostFingerprint(const std::string& id, const std::strin
         }
     }
     return false;
-}
-
-void ConfigStore::MigrateLegacySshCredentials()
-{
-    std::lock_guard lock(mutex_);
-    auto hosts = LoadBusinessJsonUnlocked("sshHosts", nlohmann::json::array());
-    auto profiles = LoadBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), nlohmann::json::array());
-    auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-    if (!hosts.is_array() || !vault.is_object())
-    {
-        return;
-    }
-    if (!profiles.is_array())
-    {
-        profiles = nlohmann::json::array();
-    }
-    std::unordered_set<std::string> profile_ids;
-    for (const auto& profile : profiles)
-    {
-        if (profile.is_object())
-        {
-            const auto id = TrimWhitespace(JsonString(profile, "id"));
-            if (!id.empty()) profile_ids.insert(id);
-        }
-    }
-    const auto key_path = DatabasePathForConfigJson(LoadJsonUnlocked()).parent_path() / "ssh" / "vault.key";
-    bool changed = false;
-    const auto now = CurrentIsoUtcTimestamp();
-    for (auto& host : hosts)
-    {
-        if (!host.is_object()) continue;
-        const auto host_id = JsonString(host, "id");
-        const auto existing_credential_id = TrimWhitespace(JsonString(host, "credentialId"));
-        if (host_id.empty() || !existing_credential_id.empty()) continue;
-        if (profile_ids.contains(host_id) || !vault.contains(host_id) || !vault[host_id].is_object()) continue;
-        try
-        {
-            auto decrypted = DecryptCredential(key_path, host_id, vault[host_id]);
-            const auto method = JsonString(decrypted, "method");
-            const auto password = JsonString(decrypted, "password");
-            const auto private_key = JsonString(decrypted, "privateKey");
-            const auto passphrase = JsonString(decrypted, "passphrase");
-            if ((method != "password" && method != "privateKey") ||
-                (method == "password" && password.empty()) ||
-                (method == "privateKey" && private_key.empty()))
-            {
-                continue;
-            }
-            std::string new_id;
-            do
-            {
-                new_id = RandomCredentialId();
-            } while (profile_ids.contains(new_id) || vault.contains(new_id));
-
-            vault[new_id] = EncryptCredential(key_path, new_id, {
-                {"method", method},
-                {"password", method == "password" ? password : ""},
-                {"privateKey", method == "privateKey" ? private_key : ""},
-                {"passphrase", method == "privateKey" ? passphrase : ""},
-            });
-            vault.erase(host_id);
-
-            auto name = TrimWhitespace(JsonString(host, "name"));
-            if (name.empty()) name = TrimWhitespace(JsonString(host, "host"));
-            if (name.empty()) name = host_id;
-            profiles.push_back({
-                {"id", new_id},
-                {"name", TruncateUtf8(name, 120)},
-                {"method", method},
-                {"username", TruncateUtf8(TrimWhitespace(JsonString(host, "username")), 128)},
-                {"hasPassphrase", method == "privateKey" && !passphrase.empty()},
-                {"createdAt", now},
-                {"updatedAt", now},
-            });
-            profile_ids.insert(new_id);
-            host["credentialId"] = new_id;
-            changed = true;
-        }
-        catch (const std::exception&)
-        {
-            // Keep unreadable legacy entry untouched rather than blocking host loading.
-        }
-    }
-    if (changed)
-    {
-        SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
-        SaveBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), profiles);
-        SaveBusinessJsonUnlocked("sshHosts", hosts);
-        ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
-    }
 }
 
 nlohmann::json ConfigStore::LoadSshCredentialProfiles()
@@ -2015,19 +1913,14 @@ bool ConfigStore::HostHasSshCredential(const nlohmann::json& host)
     {
         return false;
     }
-    std::lock_guard lock(mutex_);
-    const auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-    if (!vault.is_object())
+    const auto credential_id = TrimWhitespace(JsonString(host, "credentialId"));
+    if (credential_id.empty())
     {
         return false;
     }
-    const auto credential_id = TrimWhitespace(JsonString(host, "credentialId"));
-    if (!credential_id.empty())
-    {
-        return vault.contains(credential_id) && vault[credential_id].is_object();
-    }
-    const auto host_id = JsonString(host, "id");
-    return !host_id.empty() && vault.contains(host_id) && vault[host_id].is_object();
+    std::lock_guard lock(mutex_);
+    const auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
+    return vault.is_object() && vault.contains(credential_id) && vault[credential_id].is_object();
 }
 
 std::optional<nlohmann::json> ConfigStore::LoadSshCredentialForHost(const nlohmann::json& host,
@@ -2041,46 +1934,36 @@ std::optional<nlohmann::json> ConfigStore::LoadSshCredentialForHost(const nlohma
     std::lock_guard lock(mutex_);
     const auto host_username = TrimWhitespace(JsonString(host, "username"));
     const auto credential_id = TrimWhitespace(JsonString(host, "credentialId"));
-    const auto host_id = JsonString(host, "id");
-    const auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-    const auto database_path = DatabasePathForConfigJson(LoadJsonUnlocked());
-    const auto key_path = database_path.parent_path() / "ssh" / "vault.key";
-
-    if (!credential_id.empty())
+    if (credential_id.empty())
     {
-        std::string profile_username;
-        const auto profiles = LoadBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), nlohmann::json::array());
-        if (profiles.is_array())
+        if (resolved_username) *resolved_username = host_username;
+        return std::nullopt;
+    }
+
+    std::string profile_username;
+    const auto profiles = LoadBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), nlohmann::json::array());
+    if (profiles.is_array())
+    {
+        for (const auto& profile : profiles)
         {
-            for (const auto& profile : profiles)
+            if (profile.is_object() && TrimWhitespace(JsonString(profile, "id")) == credential_id)
             {
-                if (profile.is_object() && TrimWhitespace(JsonString(profile, "id")) == credential_id)
-                {
-                    profile_username = TrimWhitespace(JsonString(profile, "username"));
-                    break;
-                }
+                profile_username = TrimWhitespace(JsonString(profile, "username"));
+                break;
             }
         }
-        if (resolved_username)
-        {
-            *resolved_username = !host_username.empty() ? host_username : profile_username;
-        }
-        if (!vault.is_object() || !vault.contains(credential_id) || !vault[credential_id].is_object())
-        {
-            return std::nullopt;
-        }
-        return DecryptCredential(key_path, credential_id, vault[credential_id]);
     }
-
     if (resolved_username)
     {
-        *resolved_username = host_username;
+        *resolved_username = !host_username.empty() ? host_username : profile_username;
     }
-    if (host_id.empty() || !vault.is_object() || !vault.contains(host_id) || !vault[host_id].is_object())
+    const auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
+    if (!vault.is_object() || !vault.contains(credential_id) || !vault[credential_id].is_object())
     {
         return std::nullopt;
     }
-    return DecryptCredential(key_path, host_id, vault[host_id]);
+    const auto key_path = DatabasePathForConfigJson(LoadJsonUnlocked()).parent_path() / "ssh" / "vault.key";
+    return DecryptCredential(key_path, credential_id, vault[credential_id]);
 }
 
 std::string ConfigStore::SaveHostSessionCredential(const std::string& host_id, const nlohmann::json& credential)
@@ -2138,20 +2021,6 @@ std::string ConfigStore::SaveHostSessionCredential(const std::string& host_id, c
         {"passphrase", method == "privateKey" ? passphrase : ""},
     });
 
-    bool host_id_is_profile = false;
-    for (const auto& profile : profiles)
-    {
-        if (profile.is_object() && TrimWhitespace(JsonString(profile, "id")) == host_id)
-        {
-            host_id_is_profile = true;
-            break;
-        }
-    }
-    if (!host_id_is_profile)
-    {
-        vault.erase(host_id);
-    }
-
     const auto now = CurrentIsoUtcTimestamp();
     profiles.push_back({
         {"id", new_id},
@@ -2173,130 +2042,6 @@ std::string ConfigStore::SaveHostSessionCredential(const std::string& host_id, c
     SaveBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), profiles);
     ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
     return new_id;
-}
-
-void ConfigStore::UnbindHostCredential(const std::string& host_id)
-{
-    if (host_id.empty()) return;
-    std::lock_guard lock(mutex_);
-    auto hosts = LoadBusinessJsonUnlocked("sshHosts", nlohmann::json::array());
-    const auto profiles = LoadBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), nlohmann::json::array());
-    auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-
-    bool changed = false;
-    if (hosts.is_array())
-    {
-        for (auto& host : hosts)
-        {
-            if (host.is_object() && JsonString(host, "id") == host_id)
-            {
-                const auto credential_id = TrimWhitespace(JsonString(host, "credentialId"));
-                if (!credential_id.empty())
-                {
-                    host["credentialId"] = "";
-                    if (TrimWhitespace(JsonString(host, "username")).empty() && profiles.is_array())
-                    {
-                        for (const auto& profile : profiles)
-                        {
-                            if (profile.is_object() && TrimWhitespace(JsonString(profile, "id")) == credential_id)
-                            {
-                                const auto fallback_username = TrimWhitespace(JsonString(profile, "username"));
-                                if (!fallback_username.empty()) host["username"] = fallback_username;
-                                break;
-                            }
-                        }
-                    }
-                    changed = true;
-                }
-                break;
-            }
-        }
-    }
-
-    bool host_id_is_profile = false;
-    if (profiles.is_array())
-    {
-        for (const auto& profile : profiles)
-        {
-            if (profile.is_object() && TrimWhitespace(JsonString(profile, "id")) == host_id)
-            {
-                host_id_is_profile = true;
-                break;
-            }
-        }
-    }
-    if (!host_id_is_profile && vault.is_object() && vault.erase(host_id) > 0)
-    {
-        SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
-        changed = true;
-    }
-    if (changed)
-    {
-        if (hosts.is_array()) SaveBusinessJsonUnlocked("sshHosts", hosts);
-        ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
-    }
-}
-
-bool ConfigStore::HasSshCredential(const std::string& host_id)
-{
-    std::lock_guard lock(mutex_);
-    const auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-    return vault.is_object() && vault.contains(host_id) && vault[host_id].is_object();
-}
-
-std::optional<nlohmann::json> ConfigStore::LoadSshCredential(const std::string& host_id)
-{
-    std::lock_guard lock(mutex_);
-    const auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-    if (!vault.is_object() || !vault.contains(host_id) || !vault[host_id].is_object())
-    {
-        return std::nullopt;
-    }
-    const auto database_path = DatabasePathForConfigJson(LoadJsonUnlocked());
-    return DecryptCredential(database_path.parent_path() / "ssh" / "vault.key", host_id, vault[host_id]);
-}
-
-void ConfigStore::SaveSshCredential(const std::string& host_id, const nlohmann::json& credential)
-{
-    if (host_id.empty() || !credential.is_object())
-    {
-        throw std::invalid_argument("SSH 凭据不能为空。");
-    }
-    const auto method = JsonString(credential, "method");
-    const auto password = JsonString(credential, "password");
-    const auto private_key = JsonString(credential, "privateKey");
-    if ((method != "password" && method != "privateKey") ||
-        (method == "password" && password.empty()) || (method == "privateKey" && private_key.empty()))
-    {
-        throw std::invalid_argument("SSH 凭据内容无效。");
-    }
-    std::lock_guard lock(mutex_);
-    auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-    if (!vault.is_object())
-    {
-        vault = nlohmann::json::object();
-    }
-    const auto database_path = DatabasePathForConfigJson(LoadJsonUnlocked());
-    vault[host_id] = EncryptCredential(database_path.parent_path() / "ssh" / "vault.key", host_id, {
-        {"method", method},
-        {"password", method == "password" ? password : ""},
-        {"privateKey", method == "privateKey" ? private_key : ""},
-        {"passphrase", JsonString(credential, "passphrase")},
-    });
-    SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
-    ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
-}
-
-void ConfigStore::DeleteSshCredential(const std::string& host_id)
-{
-    std::lock_guard lock(mutex_);
-    auto vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
-    if (!vault.is_object() || vault.erase(host_id) == 0)
-    {
-        return;
-    }
-    SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), vault);
-    ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::uint64_t ConfigStore::SshConfigRevision() const noexcept
