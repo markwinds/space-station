@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -44,6 +45,17 @@ std::vector<ResolvedAddress> Resolve(const std::string& host,
                                      const char* timeout_message,
                                      const char* failure_message);
 
+struct ProxyConfig
+{
+    std::string type; // "", "socks5", "http"
+    std::string host;
+    int port = 0;
+    std::string username;
+    std::string password;
+
+    bool Enabled() const noexcept { return (type == "socks5" || type == "http") && !host.empty() && port >= 1 && port <= 65535; }
+};
+
 NativeSocket ConnectTcp(const std::string& host,
                         int port,
                         std::stop_token stop_token,
@@ -53,6 +65,17 @@ NativeSocket ConnectTcp(const std::string& host,
                         const char* dns_failure_message,
                         const char* connect_timeout_message,
                         const char* connect_failure_message);
+
+NativeSocket ConnectTcpViaProxy(const std::string& host,
+                                int port,
+                                const std::optional<ProxyConfig>& proxy,
+                                std::stop_token stop_token,
+                                std::chrono::steady_clock::time_point deadline,
+                                const char* cancelled_message,
+                                const char* dns_timeout_message,
+                                const char* dns_failure_message,
+                                const char* connect_timeout_message,
+                                const char* connect_failure_message);
 
 class WakeupPipe
 {

@@ -651,11 +651,22 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
             const auto jump_use_agent = jump_host.value("useAgent", false);
             if (!jump_credential && !jump_use_agent) throw std::runtime_error("请先保存跳板机凭据或启用 SSH Agent。");
             if (jump_username.empty()) throw std::runtime_error("跳板机缺少用户名配置。");
-            socket = SocketHandle(network::ConnectTcp(jump_host.value("host", ""),
-                                                      std::clamp(jump_host.value("port", 22), 1, 65535),
-                                                      stop_token, NewDeadline(), "SSH 连接已取消。",
-                                                      "跳板机 DNS 解析超时。", "无法解析跳板机地址。",
-                                                      "跳板机 TCP 连接超时。", "无法连接跳板机。"));
+            std::optional<network::ProxyConfig> jump_proxy;
+            if (const auto proxy_json = config_store_.LoadSshProxyForHost(jump_host))
+            {
+                network::ProxyConfig proxy;
+                proxy.type = proxy_json->value("type", "");
+                proxy.host = proxy_json->value("host", "");
+                proxy.port = proxy_json->value("port", 0);
+                proxy.username = proxy_json->value("username", "");
+                proxy.password = proxy_json->value("password", "");
+                if (proxy.Enabled()) jump_proxy = std::move(proxy);
+            }
+            socket = SocketHandle(network::ConnectTcpViaProxy(jump_host.value("host", ""),
+                                                              std::clamp(jump_host.value("port", 22), 1, 65535),
+                                                              jump_proxy, stop_token, NewDeadline(), "SSH 连接已取消。",
+                                                              "跳板机 DNS 解析超时。", "无法解析跳板机地址。",
+                                                              "跳板机 TCP 连接超时。", "无法连接跳板机。"));
             jump_session.reset(libssh2_session_init());
             if (!jump_session) throw std::runtime_error("无法创建跳板机 SSH 会话。");
             libssh2_session_set_blocking(jump_session.get(), 0);
@@ -700,11 +711,25 @@ void SshSession::Run(std::stop_token stop_token, SshConnectOptions options)
         }
         else
         {
-            const auto route_message = "SSH route: target=" + options.host_id + " direct";
+            const auto route_message = options.proxy && options.proxy->Enabled()
+                                           ? ("SSH route: target=" + options.host_id + " via proxy=" +
+                                              options.proxy->type + "://" + options.proxy->host + ":" +
+                                              std::to_string(options.proxy->port))
+                                           : ("SSH route: target=" + options.host_id + " direct");
             logI(route_message.c_str());
-            socket = SocketHandle(network::ConnectTcp(options.host, options.port, stop_token, NewDeadline(),
-                                                      "SSH 连接已取消。", "SSH DNS 解析超时。", "无法解析 SSH 主机地址。",
-                                                      "SSH TCP 连接超时。", "无法连接 SSH 主机。"));
+            if (options.proxy && options.proxy->Enabled())
+            {
+                SendEvent({{"type", "status"}, {"status", "connecting"}, {"message", "正在通过代理连接 SSH…"}});
+            }
+            socket = SocketHandle(network::ConnectTcpViaProxy(options.host, options.port, options.proxy, stop_token,
+                                                              NewDeadline(), "SSH 连接已取消。", "SSH DNS 解析超时。",
+                                                              "无法解析 SSH 主机地址。", "SSH TCP 连接超时。",
+                                                              "无法连接 SSH 主机。"));
+            if (options.proxy)
+            {
+                WipeString(options.proxy->password);
+                options.proxy.reset();
+            }
         }
 
         log_stage("handshake");

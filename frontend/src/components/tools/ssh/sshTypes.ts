@@ -1,5 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
-import type { SshCredentialProfile, SshHost } from "@/api";
+import type { SshCredentialProfile, SshHost, SshProxyProfile } from "@/api";
 import type { TerminalRecordingTarget } from "@/components/terminal/terminalRecording";
 import type { WebTerminalHandle } from "@/components/terminal/WebTerminal.types";
 export {
@@ -95,6 +95,7 @@ export function emptyHost(): SshHost {
     hostKeySha256: "",
     skipHostKeyCheck: false,
     credentialId: "",
+    proxyId: "",
     hasCredential: false,
     useAgent: false,
     jumpHostId: "",
@@ -121,6 +122,14 @@ export function credentialOptionLabel(credential: SshCredentialProfile): string 
   const parts = [credential.name, credentialMethodLabel(credential.method)];
   if (credential.username.trim()) parts.push(credential.username.trim());
   return parts.join(" · ");
+}
+
+export function proxyTypeLabel(type: SshProxyProfile["type"]): string {
+  return type === "http" ? "HTTP" : "SOCKS5";
+}
+
+export function proxyOptionLabel(proxy: SshProxyProfile): string {
+  return `${proxy.name} · ${proxyTypeLabel(proxy.type)} · ${proxy.host}:${proxy.port}`;
 }
 
 export function isTelnet(host: Pick<SshHost, "protocol">): boolean {

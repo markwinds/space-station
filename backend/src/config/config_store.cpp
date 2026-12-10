@@ -64,6 +64,8 @@ using SqliteStatement = std::unique_ptr<sqlite3_stmt, StatementDeleter>;
 
 inline constexpr std::string_view kSshCredentialVaultKey = "sshCredentials";
 inline constexpr std::string_view kSshCredentialProfilesKey = "sshCredentialProfiles";
+inline constexpr std::string_view kSshProxyProfilesKey = "sshProxyProfiles";
+inline constexpr std::string_view kSshProxyVaultKey = "sshProxySecrets";
 inline constexpr std::string_view kAuthenticatorVaultKey = "authenticatorEntries";
 
 struct CipherContextDeleter
@@ -104,6 +106,16 @@ std::string RandomCredentialId()
         throw std::runtime_error("SSH 凭据 ID 生成失败。");
     }
     return "cred-" + HexEncode(bytes.data(), bytes.size());
+}
+
+std::string RandomProxyId()
+{
+    std::array<unsigned char, 16> bytes{};
+    if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1)
+    {
+        throw std::runtime_error("SSH 代理 ID 生成失败。");
+    }
+    return "proxy-" + HexEncode(bytes.data(), bytes.size());
 }
 
 std::string CurrentIsoUtcTimestamp()
@@ -1220,6 +1232,19 @@ void ConfigStore::SaveSshHosts(const nlohmann::json& json)
             }
         }
     }
+    const auto proxy_profiles = LoadBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), nlohmann::json::array());
+    std::unordered_set<std::string> proxy_ids;
+    if (proxy_profiles.is_array())
+    {
+        for (const auto& proxy : proxy_profiles)
+        {
+            if (proxy.is_object())
+            {
+                const auto proxy_id = TrimWhitespace(JsonString(proxy, "id"));
+                if (!proxy_id.empty()) proxy_ids.insert(proxy_id);
+            }
+        }
+    }
 
     auto hosts = nlohmann::json::array();
     std::unordered_set<std::string> ids;
@@ -1257,6 +1282,11 @@ void ConfigStore::SaveSshHosts(const nlohmann::json& json)
                     profile_username = TrimWhitespace(JsonString(found->second, "username"));
                 }
             }
+            auto proxy_id = TrimWhitespace(JsonString(item, "proxyId"));
+            if (!proxy_id.empty() && !proxy_ids.contains(proxy_id))
+            {
+                proxy_id.clear();
+            }
             const auto effective_username = !username.empty() ? username : profile_username;
             if (id.empty() || name.empty() || host.empty() ||
                 (protocol == std::string("ssh") && effective_username.empty()) || !ids.insert(id).second)
@@ -1274,6 +1304,7 @@ void ConfigStore::SaveSshHosts(const nlohmann::json& json)
                 {"hostKeySha256", JsonString(item, "hostKeySha256")},
                 {"skipHostKeyCheck", protocol == std::string("ssh") && JsonBool(item, "skipHostKeyCheck", false)},
                 {"credentialId", credential_id},
+                {"proxyId", proxy_id},
                 {"useAgent", use_agent},
                 {"jumpHostId", protocol == std::string("ssh") ? JsonString(item, "jumpHostId") : std::string{}},
                 {"favorite", JsonBool(item, "favorite", false)},
@@ -1728,6 +1759,254 @@ bool ConfigStore::DeleteSshCredentialProfile(const std::string& id)
     }
     ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
     return true;
+}
+
+nlohmann::json ConfigStore::LoadSshProxyProfiles()
+{
+    std::lock_guard lock(mutex_);
+    const auto proxies = LoadBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), nlohmann::json::array());
+    const auto hosts = LoadBusinessJsonUnlocked("sshHosts", nlohmann::json::array());
+    const auto vault = LoadBusinessJsonUnlocked(std::string(kSshProxyVaultKey), nlohmann::json::object());
+
+    std::unordered_map<std::string, int> usage_counts;
+    if (hosts.is_array())
+    {
+        for (const auto& host : hosts)
+        {
+            if (!host.is_object()) continue;
+            const auto proxy_id = TrimWhitespace(JsonString(host, "proxyId"));
+            if (!proxy_id.empty()) usage_counts[proxy_id] += 1;
+        }
+    }
+
+    auto result = nlohmann::json::array();
+    if (proxies.is_array())
+    {
+        for (const auto& item : proxies)
+        {
+            if (!item.is_object()) continue;
+            const auto id = TrimWhitespace(JsonString(item, "id"));
+            const auto type = JsonString(item, "type");
+            const auto host = TrimWhitespace(JsonString(item, "host"));
+            const auto port = std::clamp(JsonInt(item, "port", 0), 0, 65535);
+            if (id.empty() || (type != "socks5" && type != "http") || host.empty() || port < 1) continue;
+            const bool has_password = vault.is_object() && vault.contains(id) && vault[id].is_object();
+            result.push_back({
+                {"id", id},
+                {"name", TruncateUtf8(TrimWhitespace(JsonString(item, "name")), 120)},
+                {"type", type},
+                {"host", host},
+                {"port", port},
+                {"username", TruncateUtf8(TrimWhitespace(JsonString(item, "username")), 128)},
+                {"hasPassword", has_password},
+                {"usedByCount", usage_counts[id]},
+                {"createdAt", JsonString(item, "createdAt")},
+                {"updatedAt", JsonString(item, "updatedAt")},
+            });
+        }
+    }
+    return result;
+}
+
+nlohmann::json ConfigStore::SaveSshProxyProfile(const nlohmann::json& profile)
+{
+    if (!profile.is_object())
+    {
+        throw std::invalid_argument("代理配置参数无效。");
+    }
+    const auto requested_id = TrimWhitespace(JsonString(profile, "id"));
+    auto name = TruncateUtf8(TrimWhitespace(JsonString(profile, "name")), 120);
+    const auto type = JsonString(profile, "type");
+    const auto host = TruncateUtf8(TrimWhitespace(JsonString(profile, "host")), 255);
+    const auto port = JsonInt(profile, "port", 0);
+    const auto username = TruncateUtf8(TrimWhitespace(JsonString(profile, "username")), 128);
+    const auto password = JsonString(profile, "password");
+    const auto clear_password = JsonBool(profile, "clearPassword", false);
+
+    if (type != "socks5" && type != "http")
+    {
+        throw std::invalid_argument("不支持的代理协议类型，仅支持 SOCKS5 和 HTTP。");
+    }
+    if (host.empty())
+    {
+        throw std::invalid_argument("代理服务器地址不能为空。");
+    }
+    if (port < 1 || port > 65535)
+    {
+        throw std::invalid_argument("代理端口必须在 1 到 65535 之间。");
+    }
+    if (name.empty())
+    {
+        name = TruncateUtf8(host + ":" + std::to_string(port), 120);
+    }
+
+    std::lock_guard lock(mutex_);
+    auto proxies = LoadBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), nlohmann::json::array());
+    if (!proxies.is_array()) proxies = nlohmann::json::array();
+    auto vault = LoadBusinessJsonUnlocked(std::string(kSshProxyVaultKey), nlohmann::json::object());
+    if (!vault.is_object()) vault = nlohmann::json::object();
+    const auto hosts = LoadBusinessJsonUnlocked("sshHosts", nlohmann::json::array());
+
+    auto found = proxies.end();
+    if (!requested_id.empty())
+    {
+        found = std::find_if(proxies.begin(), proxies.end(), [&](const auto& item) {
+            return item.is_object() && TrimWhitespace(JsonString(item, "id")) == requested_id;
+        });
+    }
+
+    const auto key_path = DatabasePathForConfigJson(LoadJsonUnlocked()).parent_path() / "ssh" / "vault.key";
+    const auto now = CurrentIsoUtcTimestamp();
+
+    std::string final_id;
+    std::string created_at = now;
+    if (found != proxies.end())
+    {
+        final_id = requested_id;
+        created_at = JsonString(*found, "createdAt", now);
+    }
+    else
+    {
+        final_id = requested_id.empty() ? RandomProxyId() : requested_id;
+        while (std::any_of(proxies.begin(), proxies.end(), [&](const auto& item) {
+            return item.is_object() && TrimWhitespace(JsonString(item, "id")) == final_id;
+        }))
+        {
+            final_id = RandomProxyId();
+        }
+    }
+
+    const std::string aad = "proxy:" + final_id;
+    if (clear_password)
+    {
+        vault.erase(final_id);
+    }
+    else if (!password.empty())
+    {
+        vault[final_id] = EncryptCredential(key_path, aad, {{"password", password}});
+    }
+    const bool has_password = vault.contains(final_id) && vault[final_id].is_object();
+
+    nlohmann::json stored = {
+        {"id", final_id},
+        {"name", name},
+        {"type", type},
+        {"host", host},
+        {"port", port},
+        {"username", username},
+        {"hasPassword", has_password},
+        {"createdAt", created_at},
+        {"updatedAt", now},
+    };
+    if (found != proxies.end())
+    {
+        *found = stored;
+    }
+    else
+    {
+        proxies.push_back(stored);
+    }
+
+    int used_by_count = 0;
+    if (hosts.is_array())
+    {
+        for (const auto& item : hosts)
+        {
+            if (item.is_object() && TrimWhitespace(JsonString(item, "proxyId")) == final_id)
+            {
+                used_by_count += 1;
+            }
+        }
+    }
+
+    SaveBusinessJsonUnlocked(std::string(kSshProxyVaultKey), vault);
+    SaveBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), proxies);
+    ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
+
+    stored["usedByCount"] = used_by_count;
+    return stored;
+}
+
+bool ConfigStore::DeleteSshProxyProfile(const std::string& id)
+{
+    const auto target_id = TrimWhitespace(id);
+    if (target_id.empty()) return false;
+    std::lock_guard lock(mutex_);
+    auto proxies = LoadBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), nlohmann::json::array());
+    auto vault = LoadBusinessJsonUnlocked(std::string(kSshProxyVaultKey), nlohmann::json::object());
+    auto hosts = LoadBusinessJsonUnlocked("sshHosts", nlohmann::json::array());
+
+    bool deleted = false;
+    if (proxies.is_array())
+    {
+        const auto original_size = proxies.size();
+        proxies.erase(std::remove_if(proxies.begin(), proxies.end(), [&](const auto& item) {
+            return item.is_object() && TrimWhitespace(JsonString(item, "id")) == target_id;
+        }), proxies.end());
+        deleted = proxies.size() != original_size;
+    }
+    if (vault.is_object() && vault.erase(target_id) > 0)
+    {
+        deleted = true;
+    }
+    bool hosts_changed = false;
+    if (hosts.is_array())
+    {
+        for (auto& host : hosts)
+        {
+            if (host.is_object() && TrimWhitespace(JsonString(host, "proxyId")) == target_id)
+            {
+                host["proxyId"] = "";
+                hosts_changed = true;
+            }
+        }
+    }
+    if (!deleted && !hosts_changed) return false;
+    SaveBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), proxies);
+    SaveBusinessJsonUnlocked(std::string(kSshProxyVaultKey), vault);
+    if (hosts_changed)
+    {
+        SaveBusinessJsonUnlocked("sshHosts", hosts);
+    }
+    ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+std::optional<nlohmann::json> ConfigStore::LoadSshProxyForHost(const nlohmann::json& host)
+{
+    if (!host.is_object()) return std::nullopt;
+    const auto proxy_id = TrimWhitespace(JsonString(host, "proxyId"));
+    if (proxy_id.empty()) return std::nullopt;
+
+    std::lock_guard lock(mutex_);
+    const auto proxies = LoadBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), nlohmann::json::array());
+    if (!proxies.is_array()) return std::nullopt;
+    for (const auto& item : proxies)
+    {
+        if (!item.is_object() || TrimWhitespace(JsonString(item, "id")) != proxy_id) continue;
+        const auto type = JsonString(item, "type");
+        const auto proxy_host = TrimWhitespace(JsonString(item, "host"));
+        const auto port = std::clamp(JsonInt(item, "port", 0), 0, 65535);
+        if ((type != "socks5" && type != "http") || proxy_host.empty() || port < 1) return std::nullopt;
+        std::string password;
+        const auto vault = LoadBusinessJsonUnlocked(std::string(kSshProxyVaultKey), nlohmann::json::object());
+        if (vault.is_object() && vault.contains(proxy_id) && vault[proxy_id].is_object())
+        {
+            const auto key_path = DatabasePathForConfigJson(LoadJsonUnlocked()).parent_path() / "ssh" / "vault.key";
+            const auto decrypted = DecryptCredential(key_path, "proxy:" + proxy_id, vault[proxy_id]);
+            password = JsonString(decrypted, "password");
+        }
+        return nlohmann::json{
+            {"id", proxy_id},
+            {"name", JsonString(item, "name")},
+            {"type", type},
+            {"host", proxy_host},
+            {"port", port},
+            {"username", TrimWhitespace(JsonString(item, "username"))},
+            {"password", password},
+        };
+    }
+    return std::nullopt;
 }
 
 bool ConfigStore::HostHasSshCredential(const nlohmann::json& host)

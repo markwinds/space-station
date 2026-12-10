@@ -76,6 +76,34 @@
       <n-form-item v-if="!isTelnet(draft)" label="跳板机（可选）">
         <n-select v-model:value="draft.jumpHostId" clearable :options="jumpHostOptions" placeholder="直接连接" />
       </n-form-item>
+      <n-form-item label="网络代理（可选）">
+        <div class="ssh-credential-picker">
+          <div class="ssh-credential-picker-row">
+            <n-select
+              :value="draft.proxyId || null"
+              :options="proxyOptions"
+              :disabled="!isTelnet(draft) && Boolean(draft.jumpHostId)"
+              filterable
+              clearable
+              placeholder="直连（不使用代理）"
+              @update:value="handleProxyChange"
+            />
+            <n-button secondary :disabled="!isTelnet(draft) && Boolean(draft.jumpHostId)" @click="emit('create-proxy')">新建</n-button>
+            <n-button
+              v-if="selectedProxy && (isTelnet(draft) || !draft.jumpHostId)"
+              secondary
+              @click="emit('edit-proxy', selectedProxy)"
+            >编辑</n-button>
+          </div>
+          <p v-if="!isTelnet(draft) && draft.jumpHostId" class="ssh-field-hint">
+            已配置跳板机，实际连接将使用跳板机的代理设置。
+          </p>
+          <p v-else-if="selectedProxy" class="ssh-field-hint">
+            {{ proxyTypeLabel(selectedProxy.type) }} · {{ selectedProxy.host }}:{{ selectedProxy.port }}
+            <template v-if="selectedProxy.username"> · 用户 {{ selectedProxy.username }}</template>
+          </p>
+        </div>
+      </n-form-item>
       <div v-if="!isTelnet(draft)" class="ssh-host-key-policy">
         <n-checkbox v-model:checked="draft.skipHostKeyCheck">不校验远程主机指纹</n-checkbox>
         <p class="ssh-field-hint">
@@ -101,8 +129,8 @@
 <script setup lang="ts">
 import { NAlert, NButton, NCheckbox, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";
-import type { SshCredentialProfile, SshHost } from "@/api";
-import { credentialMethodLabel, credentialOptionLabel, effectiveHostUsername, isTelnet } from "./sshTypes";
+import type { SshCredentialProfile, SshHost, SshProxyProfile } from "@/api";
+import { credentialMethodLabel, credentialOptionLabel, effectiveHostUsername, isTelnet, proxyOptionLabel, proxyTypeLabel } from "./sshTypes";
 
 type HostAuthMode = "prompt" | "credential" | "agent";
 
@@ -112,6 +140,7 @@ const props = defineProps<{
   draft: SshHost;
   hosts: SshHost[];
   credentials: SshCredentialProfile[];
+  proxies: SshProxyProfile[];
   saving: boolean;
 }>();
 
@@ -122,6 +151,8 @@ const emit = defineEmits<{
   "forget-credential": [];
   "create-credential": [];
   "edit-credential": [credential: SshCredentialProfile];
+  "create-proxy": [];
+  "edit-proxy": [proxy: SshProxyProfile];
 }>();
 
 const message = useMessage();
@@ -163,6 +194,19 @@ const credentialOptions = computed(() =>
 const selectedCredential = computed(() =>
   props.draft.credentialId
     ? availableCredentials.value.find((item) => item.id === props.draft.credentialId) ?? null
+    : null,
+);
+
+const proxyOptions = computed(() =>
+  props.proxies.map((item) => ({
+    label: proxyOptionLabel(item),
+    value: item.id,
+  })),
+);
+
+const selectedProxy = computed(() =>
+  props.draft.proxyId
+    ? props.proxies.find((item) => item.id === props.draft.proxyId) ?? null
     : null,
 );
 
@@ -235,6 +279,10 @@ function handleCredentialChange(value: string | null) {
       props.draft.username = "";
     }
   }
+}
+
+function handleProxyChange(value: string | null) {
+  props.draft.proxyId = value || "";
 }
 
 function handleProtocolChange(protocol: string) {
