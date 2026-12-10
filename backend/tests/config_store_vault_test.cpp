@@ -257,6 +257,47 @@ int main()
         Expect(migrated_secret.has_value() && migrated_secret->value("password", "") == "legacy-pw",
                "migrated credential secret was lost");
 
+        // Shared SSH proxy profiles: create, encrypt password, bind host, update keeping password, delete detaches host
+        const auto saved_proxy = store.SaveSshProxyProfile({
+            {"name", "Local Clash"},
+            {"type", "socks5"},
+            {"host", "127.0.0.1"},
+            {"port", 7890},
+            {"username", "proxy-user"},
+            {"password", "proxy-pass-1"},
+        });
+        const auto proxy_id = saved_proxy.value("id", "");
+        Expect(!proxy_id.empty(), "proxy id was empty");
+        Expect(saved_proxy.value("hasPassword", false), "proxy password flag was false");
+        Expect(!saved_proxy.contains("password"), "proxy profile leaked plaintext password");
+
+        auto hosts_with_proxy = store.LoadSshHosts();
+        hosts_with_proxy[0]["proxyId"] = proxy_id;
+        store.SaveSshHosts(hosts_with_proxy);
+        const auto loaded_proxies = store.LoadSshProxyProfiles();
+        Expect(loaded_proxies.size() == 1 && loaded_proxies[0].value("usedByCount", 0) == 1,
+               "proxy usedByCount was wrong");
+        const auto resolved_proxy = store.LoadSshProxyForHost(store.LoadSshHosts()[0]);
+        Expect(resolved_proxy.has_value() && resolved_proxy->value("password", "") == "proxy-pass-1",
+               "resolved proxy password did not match");
+
+        store.SaveSshProxyProfile({
+            {"id", proxy_id},
+            {"name", "Local Clash Updated"},
+            {"type", "http"},
+            {"host", "127.0.0.1"},
+            {"port", 7891},
+            {"username", "proxy-user"},
+        });
+        const auto updated_proxy = store.LoadSshProxyForHost(store.LoadSshHosts()[0]);
+        Expect(updated_proxy.has_value() && updated_proxy->value("type", "") == "http" &&
+                   updated_proxy->value("port", 0) == 7891 && updated_proxy->value("password", "") == "proxy-pass-1",
+               "updating proxy metadata did not preserve saved password");
+
+        Expect(store.DeleteSshProxyProfile(proxy_id), "proxy profile was not deleted");
+        Expect(store.LoadSshHosts()[0].value("proxyId", "").empty(), "deleted proxyId was not cleared from host");
+        Expect(!store.LoadSshProxyForHost(store.LoadSshHosts()[0]).has_value(), "deleted proxy still resolved");
+
         // Regression: UTF-8 multi-byte truncation in TCP serial targets must produce valid UTF-8 JSON
         std::string long_chinese_note;
         for (int i = 0; i < 120; ++i) long_chinese_note += "中文";

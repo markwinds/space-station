@@ -4,6 +4,7 @@
     <ssh-host-sidebar
       :hosts="hosts"
       :credentials="credentials"
+      :proxies="proxies"
       :tabs="tabs"
       :loading="loading"
       @collapse="collapseSidebar"
@@ -12,6 +13,7 @@
       @connect-host="openCredentials"
       @toggle-favorite="toggleHostFavorite"
       @open-credentials="openCredentialsManager"
+      @open-proxies="openProxiesManager"
       @open-port-forwards="showPortForwards = true"
       @open-settings="settingsController.openTerminalSettings"
       @export-config="exportConfiguration"
@@ -306,12 +308,15 @@
       :draft="hostDraft"
       :hosts="hosts"
       :credentials="credentials"
+      :proxies="proxies"
       :saving="saving"
       @save="saveHost"
       @delete="deleteHost"
       @forget-credential="forgetCredential"
       @create-credential="openCreateCredentialFromHost"
       @edit-credential="openEditCredential"
+      @create-proxy="openCreateProxyFromHost"
+      @edit-proxy="openEditProxy"
     />
 
     <ssh-credentials-modal
@@ -329,6 +334,20 @@
       :initial-name="credentialEditorInitialName"
       :initial-username="credentialEditorInitialUsername"
       @saved="handleCredentialSaved"
+    />
+
+    <ssh-proxies-modal
+      v-model:show="showProxiesManager"
+      :proxies="proxies"
+      @create="openCreateProxy"
+      @edit="openEditProxy"
+      @deleted="handleProxyDeleted"
+    />
+
+    <ssh-proxy-editor-modal
+      v-model:show="showProxyEditor"
+      :proxy="editingProxy"
+      @saved="handleProxySaved"
     />
 
     <ssh-credential-modal
@@ -392,10 +411,12 @@ import {
   deleteSshCredential,
   fetchSshCredentials,
   fetchSshHosts,
+  fetchSshProxies,
   prewarmSftp,
   saveSshHosts,
   type SshCredentialProfile,
   type SshHost,
+  type SshProxyProfile,
 } from "@/api";
 import { writeClipboard } from "@/utils/clipboard";
 import type { CommandSnippet } from "@/utils/commandSnippets";
@@ -444,6 +465,8 @@ import SshFingerprintModal from "./ssh/SshFingerprintModal.vue";
 import SshHostEditorModal from "./ssh/SshHostEditorModal.vue";
 import SshHostSidebar from "./ssh/SshHostSidebar.vue";
 import SshPortForwardModal from "./ssh/SshPortForwardModal.vue";
+import SshProxiesModal from "./ssh/SshProxiesModal.vue";
+import SshProxyEditorModal from "./ssh/SshProxyEditorModal.vue";
 import SshTabContextMenu from "./ssh/SshTabContextMenu.vue";
 import {
   applyTerminalModifiers,
@@ -470,6 +493,7 @@ const { mobileViewportStyle } = useMobileVisualViewport();
 
 const hosts = ref<SshHost[]>([]);
 const credentials = ref<SshCredentialProfile[]>([]);
+const proxies = ref<SshProxyProfile[]>([]);
 const tabs = ref<TerminalTab[]>([]);
 const activeTabId = ref("");
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId.value));
@@ -531,6 +555,10 @@ const credentialEditorPasswordOnly = ref(false);
 const credentialEditorInitialName = ref("");
 const credentialEditorInitialUsername = ref("");
 const bindCreatedCredentialToHost = ref(false);
+const showProxiesManager = ref(false);
+const showProxyEditor = ref(false);
+const editingProxy = ref<SshProxyProfile | null>(null);
+const bindCreatedProxyToHost = ref(false);
 const showRecordingOptions = ref(false);
 const recordingTargetId = ref("");
 const loading = ref(true);
@@ -597,7 +625,7 @@ onMounted(() => {
   setThemeColor("#101418");
   document.documentElement.classList.add("ssh-page-lock");
   document.body.classList.add("ssh-page-lock");
-  void Promise.all([loadHosts(), loadCredentials()]).then(() => openHostFromRoute());
+  void Promise.all([loadHosts(), loadCredentials(), loadProxies()]).then(() => openHostFromRoute());
   void settingsController.refreshClipboardPermission();
   window.addEventListener("keydown", handleGlobalShortcut, true);
   window.addEventListener("pointerdown", closeTabContextMenu);
@@ -645,6 +673,7 @@ async function loadHosts() {
       ...host,
       protocol: host.protocol || "ssh",
       credentialId: host.credentialId || "",
+      proxyId: host.proxyId || "",
     }));
     hosts.value = loaded;
     tabs.value.forEach((tab) => {
@@ -664,6 +693,52 @@ async function loadCredentials() {
   } catch (error) {
     message.error(error instanceof Error ? error.message : "认证凭据加载失败");
   }
+}
+
+async function loadProxies() {
+  try {
+    proxies.value = (await fetchSshProxies()).proxies;
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "网络代理加载失败");
+  }
+}
+
+function openProxiesManager() {
+  void loadProxies();
+  showProxiesManager.value = true;
+}
+
+function openCreateProxy() {
+  editingProxy.value = null;
+  bindCreatedProxyToHost.value = false;
+  showProxyEditor.value = true;
+}
+
+function openCreateProxyFromHost() {
+  editingProxy.value = null;
+  bindCreatedProxyToHost.value = true;
+  showProxyEditor.value = true;
+}
+
+function openEditProxy(proxy: SshProxyProfile) {
+  editingProxy.value = proxy;
+  bindCreatedProxyToHost.value = false;
+  showProxyEditor.value = true;
+}
+
+async function handleProxySaved(proxy: SshProxyProfile) {
+  await loadProxies();
+  if (bindCreatedProxyToHost.value) {
+    hostDraft.proxyId = proxy.id;
+    bindCreatedProxyToHost.value = false;
+  }
+}
+
+async function handleProxyDeleted(deletedId: string) {
+  if (hostDraft.proxyId === deletedId) {
+    hostDraft.proxyId = "";
+  }
+  await Promise.all([loadProxies(), loadHosts()]);
 }
 
 function openCredentialsManager() {
@@ -770,7 +845,9 @@ function openHostEditor(host?: SshHost) {
   editingId.value = host?.id ?? "";
   Object.assign(
     hostDraft,
-    host ? { ...emptyHost(), ...host, protocol: host.protocol || "ssh", credentialId: host.credentialId || "" } : emptyHost(),
+    host
+      ? { ...emptyHost(), ...host, protocol: host.protocol || "ssh", credentialId: host.credentialId || "", proxyId: host.proxyId || "" }
+      : emptyHost(),
   );
   showHostEditor.value = true;
 }
@@ -798,6 +875,7 @@ async function saveHost() {
       group: hostDraft.group.trim(),
       port: Math.max(1, Math.min(65535, Number(hostDraft.port) || (isTelnet(hostDraft) ? 23 : 22))),
       credentialId,
+      proxyId: hostDraft.proxyId || "",
       hasCredential: Boolean(credentialId) || (!useAgent && hadLegacyOnlyCredential && Boolean(hostDraft.hasCredential)),
       useAgent,
       jumpHostId: isTelnet(hostDraft) ? "" : hostDraft.jumpHostId || "",
@@ -828,7 +906,7 @@ async function saveHost() {
       }
     });
     showHostEditor.value = false;
-    void loadCredentials();
+    void Promise.all([loadCredentials(), loadProxies()]);
   } catch (error) {
     message.error(error instanceof Error ? error.message : "远程主机保存失败");
   } finally {
@@ -845,7 +923,7 @@ async function deleteHost() {
     hosts.value = next;
     if (removedId) credentialCache.delete(removedId);
     showHostEditor.value = false;
-    void loadCredentials();
+    void Promise.all([loadCredentials(), loadProxies()]);
   } catch (error) {
     message.error(error instanceof Error ? error.message : "远程主机删除失败");
   }
@@ -1820,7 +1898,7 @@ async function importConfigurationFile(file: File) {
       terminalSettings?: Partial<TerminalPreferences>;
     };
     if (!Array.isArray(data.hosts)) throw new Error("配置中缺少主机列表");
-    const importedHosts = data.hosts.map((host) => ({ ...host, credentialId: "", hasCredential: false }));
+    const importedHosts = data.hosts.map((host) => ({ ...host, credentialId: "", proxyId: "", hasCredential: false }));
     await enqueueHostSave(importedHosts);
     hosts.value = importedHosts;
     if (Array.isArray(data.snippets)) {

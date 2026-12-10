@@ -267,10 +267,17 @@ void TelnetSession::Run(std::stop_token stop_token, TelnetConnectOptions options
     SocketHandle socket_handle;
     try
     {
-        SendEvent({{"type", "status"}, {"status", "connecting"}, {"message", "正在连接 Telnet…"}});
-        socket_handle.value = ssh::network::ConnectTcp(
-            options.host, options.port, stop_token, Clock::now() + 15s, "Telnet 连接已取消。",
+        SendEvent({{"type", "status"},
+                   {"status", "connecting"},
+                   {"message", options.proxy && options.proxy->Enabled() ? "正在通过代理连接 Telnet…" : "正在连接 Telnet…"}});
+        socket_handle.value = ssh::network::ConnectTcpViaProxy(
+            options.host, options.port, options.proxy, stop_token, Clock::now() + 15s, "Telnet 连接已取消。",
             "Telnet DNS 解析超时。", "无法解析 Telnet 主机。", "Telnet TCP 连接超时。", "无法连接 Telnet 主机。");
+        if (options.proxy)
+        {
+            WipeString(options.proxy->password);
+            options.proxy.reset();
+        }
 
         if (options.save_credential && !options.password.empty())
         {

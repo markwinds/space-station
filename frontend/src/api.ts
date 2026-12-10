@@ -290,6 +290,7 @@ export interface SshHost {
   hostKeySha256: string;
   skipHostKeyCheck?: boolean;
   credentialId?: string;
+  proxyId?: string;
   hasCredential?: boolean;
   useAgent?: boolean;
   jumpHostId?: string;
@@ -317,6 +318,30 @@ export interface SaveSshCredentialPayload {
   privateKey?: string;
   passphrase?: string;
   clearPassphrase?: boolean;
+}
+
+export interface SshProxyProfile {
+  id: string;
+  name: string;
+  type: "socks5" | "http";
+  host: string;
+  port: number;
+  username: string;
+  hasPassword: boolean;
+  usedByCount: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SaveSshProxyPayload {
+  id?: string;
+  name: string;
+  type: "socks5" | "http";
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+  clearPassword?: boolean;
 }
 
 export interface SftpItem {
@@ -723,6 +748,22 @@ export async function saveSshCredential(
 
 export async function deleteSshCredentialProfile(id: string): Promise<void> {
   await api.delete("/tools/ssh/credentials", { params: { id } });
+}
+
+export async function fetchSshProxies(): Promise<{ proxies: SshProxyProfile[] }> {
+  const { data } = await api.get<{ proxies: SshProxyProfile[] }>("/tools/ssh/proxies");
+  return data;
+}
+
+export async function saveSshProxy(
+  payload: SaveSshProxyPayload,
+): Promise<{ ok: boolean; proxy: SshProxyProfile }> {
+  const { data } = await api.put<{ ok: boolean; proxy: SshProxyProfile }>("/tools/ssh/proxies", payload);
+  return data;
+}
+
+export async function deleteSshProxyProfile(id: string): Promise<void> {
+  await api.delete("/tools/ssh/proxies", { params: { id } });
 }
 
 export async function deleteSshCredential(hostId: string): Promise<void> {

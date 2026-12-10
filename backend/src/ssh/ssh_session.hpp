@@ -35,6 +35,7 @@ struct SshConnectOptions
     std::string passphrase;
     std::string expected_fingerprint;
     std::string jump_host_id;
+    std::optional<network::ProxyConfig> proxy;
     bool skip_host_key_check = false;
     bool save_credential = false;
     bool use_agent = false;

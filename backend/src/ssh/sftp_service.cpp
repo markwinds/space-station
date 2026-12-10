@@ -427,14 +427,32 @@ void TuneSocketOptions(libssh2_socket_t socket_value)
     network::TuneTcpSocket(socket_value);
 }
 
-SocketHandle ConnectSocket(const std::string& host, int port, std::stop_token stop_token, TimePoint deadline)
+std::optional<network::ProxyConfig> LoadProxyConfig(ConfigStore& store, const nlohmann::json& host)
+{
+    const auto proxy_json = store.LoadSshProxyForHost(host);
+    if (!proxy_json) return std::nullopt;
+    network::ProxyConfig proxy;
+    proxy.type = proxy_json->value("type", "");
+    proxy.host = proxy_json->value("host", "");
+    proxy.port = proxy_json->value("port", 0);
+    proxy.username = proxy_json->value("username", "");
+    proxy.password = proxy_json->value("password", "");
+    if (!proxy.Enabled()) return std::nullopt;
+    return proxy;
+}
+
+SocketHandle ConnectSocket(const std::string& host,
+                           int port,
+                           const std::optional<network::ProxyConfig>& proxy,
+                           std::stop_token stop_token,
+                           TimePoint deadline)
 {
     try
     {
         SocketHandle handle;
-        handle.value = network::ConnectTcp(host, port, stop_token, deadline, "SSH 连接已取消。",
-                                           "SSH DNS 解析超时。", "无法解析 SFTP 主机地址。",
-                                           "SSH TCP 连接超时。", "无法连接 SFTP 主机。");
+        handle.value = network::ConnectTcpViaProxy(host, port, proxy, stop_token, deadline, "SSH 连接已取消。",
+                                                   "SSH DNS 解析超时。", "无法解析 SFTP 主机地址。",
+                                                   "SSH TCP 连接超时。", "无法连接 SFTP 主机。");
         return handle;
     }
     catch (const std::exception& error)
@@ -784,8 +802,9 @@ Connection OpenConnection(ConfigStore& store, const std::string& host_id, bool i
         if (!jump_credential && !jump_use_agent) throw std::runtime_error("请先保存跳板机凭据或启用 SSH Agent。");
         if (jump_username.empty()) throw std::runtime_error("跳板机缺少用户名配置。");
 
+        const auto jump_proxy = LoadProxyConfig(store, jump_host);
         connection.socket = ConnectSocket(jump_host.value("host", ""), std::clamp(jump_host.value("port", 22), 1, 65535),
-                                          stop_token, deadline);
+                                          jump_proxy, stop_token, deadline);
         connection.jump_session.reset(libssh2_session_init());
         if (!connection.jump_session) throw std::runtime_error("无法创建跳板机 SSH 会话。");
         libssh2_session_set_blocking(connection.jump_session.get(), 0);
@@ -836,10 +855,14 @@ Connection OpenConnection(ConfigStore& store, const std::string& host_id, bool i
     }
     else
     {
-        const auto route_message = "SFTP route: target=" + host_id + " direct";
+        const auto host_proxy = LoadProxyConfig(store, host);
+        const auto route_message = host_proxy
+                                       ? ("SFTP route: target=" + host_id + " via proxy=" + host_proxy->type + "://" +
+                                          host_proxy->host + ":" + std::to_string(host_proxy->port))
+                                       : ("SFTP route: target=" + host_id + " direct");
         logI(route_message.c_str());
         connection.socket = ConnectSocket(host.value("host", ""), std::clamp(host.value("port", 22), 1, 65535),
-                                          stop_token, deadline);
+                                          host_proxy, stop_token, deadline);
     }
 
     connection.session.reset(jump_host_id.empty()

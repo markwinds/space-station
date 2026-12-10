@@ -20,6 +20,7 @@ struct TelnetConnectOptions
     std::string host;
     std::string username;
     std::string password;
+    std::optional<ssh::network::ProxyConfig> proxy;
     bool save_credential = false;
     int port = 23;
     int columns = 100;

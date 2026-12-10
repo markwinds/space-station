@@ -48,6 +48,10 @@ class ConfigStore
     nlohmann::json LoadSshCredentialProfiles();
     nlohmann::json SaveSshCredentialProfile(const nlohmann::json& profile);
     bool DeleteSshCredentialProfile(const std::string& id);
+    nlohmann::json LoadSshProxyProfiles();
+    nlohmann::json SaveSshProxyProfile(const nlohmann::json& profile);
+    bool DeleteSshProxyProfile(const std::string& id);
+    std::optional<nlohmann::json> LoadSshProxyForHost(const nlohmann::json& host);
     bool HostHasSshCredential(const nlohmann::json& host);
     std::optional<nlohmann::json> LoadSshCredentialForHost(const nlohmann::json& host,
                                                            std::string* resolved_username = nullptr);

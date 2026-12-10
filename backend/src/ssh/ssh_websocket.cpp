@@ -340,6 +340,19 @@ void SshWebSocketController::HandleConnect(const drogon::WebSocketConnectionPtr&
             options.passphrase = saved->value("passphrase", "");
             options.save_credential = false;
         }
+        if (const auto proxy_json = config_store_.LoadSshProxyForHost(selected))
+        {
+            network::ProxyConfig proxy;
+            proxy.type = proxy_json->value("type", "");
+            proxy.host = proxy_json->value("host", "");
+            proxy.port = proxy_json->value("port", 0);
+            proxy.username = proxy_json->value("username", "");
+            proxy.password = proxy_json->value("password", "");
+            if (proxy.Enabled())
+            {
+                options.proxy = std::move(proxy);
+            }
+        }
     }
     catch (const std::exception& error)
     {

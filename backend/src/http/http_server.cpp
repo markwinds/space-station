@@ -1311,6 +1311,60 @@ void HttpServer::RegisterRoutes()
         {drogon::Delete});
 
     drogon::app().registerHandler(
+        "/api/tools/ssh/proxies",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback))
+            {
+                return;
+            }
+            callback(JsonResponse({{"proxies", config_store_.LoadSshProxyProfiles()}}));
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/proxies",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback))
+            {
+                return;
+            }
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback))
+            {
+                return;
+            }
+            try
+            {
+                const auto saved = config_store_.SaveSshProxyProfile(body);
+                callback(JsonResponse({{"ok", true}, {"proxy", saved}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Put});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/proxies",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback))
+            {
+                return;
+            }
+            const auto id = req->getParameter("id");
+            if (id.empty())
+            {
+                callback(JsonResponse({{"code", "missing_proxy_id"}, {"message", "缺少代理 ID。"}},
+                                      drogon::k400BadRequest));
+                return;
+            }
+            config_store_.DeleteSshProxyProfile(id);
+            callback(JsonResponse({{"ok", true}}));
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
         "/api/tools/ssh/credential",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback))
