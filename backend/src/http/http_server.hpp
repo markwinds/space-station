@@ -2,6 +2,7 @@
 
 #include "authenticator/authenticator_service.hpp"
 #include "config/config_store.hpp"
+#include "docs/docs_service.hpp"
 #include "files/file_manager_service.hpp"
 #include "network/network_scan_websocket.hpp"
 #include "plugins/terminal_plugin_service.hpp"
@@ -43,7 +44,8 @@ class HttpServer
 
   private:
     void RegisterRoutes();
-    void HandleStaticAsset(const std::string& request_path,
+    void HandleStaticAsset(const drogon::HttpRequestPtr& req,
+                           const std::string& request_path,
                            std::function<void(const drogon::HttpResponsePtr&)>&& callback) const;
 
     std::uint16_t port_;
@@ -53,6 +55,7 @@ class HttpServer
     std::string private_key_path_;
     std::string trusted_root_certificate_path_;
     ConfigStore& config_store_;
+    docs::DocsService docs_service_;
     authenticator::AuthenticatorService authenticator_service_;
     transfer::TransferManager transfer_manager_;
     plugins::TerminalPluginService terminal_plugin_service_;

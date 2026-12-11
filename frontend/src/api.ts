@@ -344,6 +344,44 @@ export interface SaveSshProxyPayload {
   clearPassword?: boolean;
 }
 
+export interface DocFolder {
+  id: string;
+  name: string;
+  parentId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocMeta {
+  id: string;
+  title: string;
+  folderId: string;
+  pinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocDetail extends DocMeta {
+  content: string;
+}
+
+export interface DocSearchResult {
+  id: string;
+  title: string;
+  folderId: string;
+  snippet: string;
+  updatedAt: string;
+}
+
+export interface DocAssetResponse {
+  ok: boolean;
+  id?: string;
+  filename: string;
+  kind?: "image" | "drawio";
+  url: string;
+  updatedAt: string;
+}
+
 export interface SftpItem {
   name: string;
   path: string;
@@ -764,6 +802,74 @@ export async function saveSshProxy(
 
 export async function deleteSshProxyProfile(id: string): Promise<void> {
   await api.delete("/tools/ssh/proxies", { params: { id } });
+}
+
+export async function fetchDocsTree(): Promise<{ folders: DocFolder[]; docs: DocMeta[] }> {
+  const { data } = await api.get<{ folders: DocFolder[]; docs: DocMeta[] }>("/tools/docs/tree");
+  return data;
+}
+
+export async function createDocFolder(payload: { name: string; parentId?: string }): Promise<DocFolder> {
+  const { data } = await api.post<{ ok: boolean; folder: DocFolder }>("/tools/docs/folders", payload);
+  return data.folder;
+}
+
+export async function updateDocFolder(payload: { id: string; name?: string; parentId?: string }): Promise<DocFolder> {
+  const { data } = await api.put<{ ok: boolean; folder: DocFolder }>("/tools/docs/folders", payload);
+  return data.folder;
+}
+
+export async function deleteDocFolder(id: string): Promise<void> {
+  await api.delete("/tools/docs/folders", { params: { id } });
+}
+
+export async function fetchDoc(id: string): Promise<DocDetail> {
+  const { data } = await api.get<{ doc: DocDetail }>("/tools/docs/doc", { params: { id } });
+  return data.doc;
+}
+
+export async function createDoc(payload: { title?: string; folderId?: string; content?: string }): Promise<DocDetail> {
+  const { data } = await api.post<{ ok: boolean; doc: DocDetail }>("/tools/docs/doc", payload);
+  return data.doc;
+}
+
+export async function updateDoc(payload: {
+  id: string;
+  title?: string;
+  folderId?: string;
+  pinned?: boolean;
+  content?: string;
+}): Promise<DocDetail> {
+  const { data } = await api.put<{ ok: boolean; doc: DocDetail }>("/tools/docs/doc", payload);
+  return data.doc;
+}
+
+export async function deleteDoc(id: string): Promise<void> {
+  await api.delete("/tools/docs/doc", { params: { id } });
+}
+
+export async function searchDocs(q: string): Promise<DocSearchResult[]> {
+  const { data } = await api.get<{ results: DocSearchResult[] }>("/tools/docs/search", { params: { q } });
+  return data.results;
+}
+
+export async function uploadDocAsset(ext: string, content: Blob | string): Promise<DocAssetResponse> {
+  const contentType = typeof content === "string" ? "image/svg+xml" : (content.type || "application/octet-stream");
+  const { data } = await api.post<DocAssetResponse>("/tools/docs/assets", content, {
+    params: { ext },
+    headers: { "Content-Type": contentType },
+    timeout: 60000,
+  });
+  return data;
+}
+
+export async function updateDocAsset(filename: string, content: Blob | string): Promise<DocAssetResponse> {
+  const contentType = typeof content === "string" ? "image/svg+xml" : (content.type || "application/octet-stream");
+  const { data } = await api.put<DocAssetResponse>(`/tools/docs/assets/${encodeURIComponent(filename)}`, content, {
+    headers: { "Content-Type": contentType },
+    timeout: 60000,
+  });
+  return data;
 }
 
 export async function listLocalFiles(path = ""): Promise<LocalFileListResponse> {

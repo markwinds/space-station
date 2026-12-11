@@ -16,7 +16,9 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
+#include <zlib.h>
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdio>
 #include <filesystem>
@@ -56,12 +58,47 @@ std::string StripPrefix(std::string path, std::string_view prefix)
 
 bool IsStaticAssetRequest(const std::string& path)
 {
-    return path.starts_with("/assets/");
+    return path.starts_with("/assets/") || path.starts_with("/drawio/");
 }
 
 bool ShouldRevalidateStaticAsset(const std::string& path)
 {
-    return path == "/index.html" || path == "/sw.js" || path == "/manifest.webmanifest";
+    return path == "/index.html" || path == "/sw.js" || path == "/manifest.webmanifest" ||
+           path == "/drawio/index.html" || path == "/drawio/js/PreConfig.js";
+}
+
+bool ClientAcceptsGzip(const drogon::HttpRequestPtr& req)
+{
+    if (!req) return false;
+    auto header = req->getHeader("accept-encoding");
+    std::transform(header.begin(), header.end(), header.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return header.find("gzip") != std::string::npos;
+}
+
+std::string GunzipBuffer(const unsigned char* data, std::size_t size)
+{
+    z_stream stream{};
+    stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(data));
+    stream.avail_in = static_cast<uInt>(size);
+    if (inflateInit2(&stream, 16 + MAX_WBITS) != Z_OK)
+    {
+        return {};
+    }
+    std::string output;
+    std::array<char, 16384> chunk{};
+    int ret = Z_OK;
+    while (ret == Z_OK)
+    {
+        stream.next_out = reinterpret_cast<Bytef*>(chunk.data());
+        stream.avail_out = static_cast<uInt>(chunk.size());
+        ret = inflate(&stream, Z_NO_FLUSH);
+        const auto produced = chunk.size() - stream.avail_out;
+        if (produced > 0) output.append(chunk.data(), produced);
+    }
+    inflateEnd(&stream);
+    return ret == Z_STREAM_END ? output : std::string{};
 }
 
 drogon::ContentType StaticAssetContentType(const std::string& path)
@@ -96,6 +133,46 @@ drogon::ContentType StaticAssetContentType(const std::string& path)
         return drogon::CT_IMAGE_XICON;
     }
     return drogon::CT_APPLICATION_OCTET_STREAM;
+}
+
+drogon::HttpResponsePtr BuildEmbeddedAssetResponse(const EmbeddedAsset& asset,
+                                                   const std::string& path,
+                                                   bool accepts_gzip,
+                                                   bool force_no_cache)
+{
+    auto response = drogon::HttpResponse::newHttpResponse();
+    if (asset.gzipped && accepts_gzip)
+    {
+        response->setBody(std::string(reinterpret_cast<const char*>(asset.data), asset.size));
+        response->addHeader("Content-Encoding", "gzip");
+        response->addHeader("Vary", "Accept-Encoding");
+    }
+    else if (asset.gzipped)
+    {
+        response->setBody(GunzipBuffer(asset.data, asset.size));
+        response->addHeader("Vary", "Accept-Encoding");
+    }
+    else
+    {
+        response->setBody(std::string(reinterpret_cast<const char*>(asset.data), asset.size));
+    }
+    if (!asset.content_type.empty())
+    {
+        response->setContentTypeString(std::string(asset.content_type));
+    }
+    else
+    {
+        response->setContentTypeCode(StaticAssetContentType(path));
+    }
+    if (force_no_cache || ShouldRevalidateStaticAsset(path))
+    {
+        response->addHeader("Cache-Control", "no-cache");
+    }
+    else if (path.starts_with("/assets/") || path.starts_with("/drawio/"))
+    {
+        response->addHeader("Cache-Control", "public, max-age=604800");
+    }
+    return response;
 }
 
 const EmbeddedAsset* FindCurrentHashedAsset(const std::string& path)
@@ -496,6 +573,7 @@ HttpServer::HttpServer(ConfigStore& config_store, AppConfig config)
       private_key_path_(std::move(config.private_key_path)),
       trusted_root_certificate_path_(std::move(config.trusted_root_certificate_path)),
       config_store_(config_store),
+      docs_service_(config_store),
       authenticator_service_(config_store),
       transfer_manager_(config_store),
       terminal_plugin_service_(std::filesystem::path(config.data_path) / "plugins"),
@@ -1842,15 +1920,196 @@ void HttpServer::RegisterRoutes()
         },
         {drogon::Get});
 
+    drogon::app().registerHandler(
+        "/api/tools/docs/tree",
+        [this](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            try
+            {
+                callback(JsonResponse(docs_service_.GetTree()));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/folders",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"folder", docs_service_.CreateFolder(body)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/folders",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"folder", docs_service_.UpdateFolder(body)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Put});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/folders",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            const auto id = req->getParameter("id");
+            if (id.empty())
+            {
+                callback(JsonResponse({{"ok", false}, {"message", "缺少目录 ID。"}}, drogon::k400BadRequest));
+                return;
+            }
+            callback(JsonResponse({{"ok", docs_service_.DeleteFolder(id)}}));
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/doc",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            const auto id = req->getParameter("id");
+            try
+            {
+                callback(JsonResponse({{"doc", docs_service_.GetDocument(id)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k404NotFound));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/doc",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"doc", docs_service_.CreateDocument(body)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/doc",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"doc", docs_service_.UpdateDocument(body)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Put});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/doc",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            const auto id = req->getParameter("id");
+            if (id.empty())
+            {
+                callback(JsonResponse({{"ok", false}, {"message", "缺少文档 ID。"}}, drogon::k400BadRequest));
+                return;
+            }
+            callback(JsonResponse({{"ok", docs_service_.DeleteDocument(id)}}));
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/search",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            try
+            {
+                callback(JsonResponse({{"results", docs_service_.SearchDocuments(req->getParameter("q"))}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/docs/assets",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            try
+            {
+                const auto ext = req->getParameter("ext");
+                const auto result = docs_service_.CreateAsset(ext, std::string(req->body()));
+                callback(JsonResponse(result));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandlerViaRegex(
+        "^/api/tools/docs/assets/([A-Za-z0-9._-]+)$",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& filename) {
+            if (req->method() == drogon::Put)
+            {
+                try
+                {
+                    callback(JsonResponse(docs_service_.UpdateAsset(filename, std::string(req->body()))));
+                }
+                catch (const std::exception& error)
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+                return;
+            }
+            const auto asset = docs_service_.ReadAsset(filename);
+            if (!asset)
+            {
+                callback(drogon::HttpResponse::newNotFoundResponse());
+                return;
+            }
+            auto response = drogon::HttpResponse::newHttpResponse();
+            response->setBody(asset->data);
+            response->setContentTypeString(asset->content_type);
+            response->addHeader("Cache-Control", "no-cache");
+            response->addHeader("X-Content-Type-Options", "nosniff");
+            callback(response);
+        },
+        {drogon::Get, drogon::Put});
+
     drogon::app().registerHandlerViaRegex(
         "^/web(?:/.*)?$",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
-            HandleStaticAsset(StripPrefix(req->path(), "/web"), std::move(callback));
+            HandleStaticAsset(req, StripPrefix(req->path(), "/web"), std::move(callback));
         },
         {drogon::Get});
 }
 
-void HttpServer::HandleStaticAsset(const std::string& request_path,
+void HttpServer::HandleStaticAsset(const drogon::HttpRequestPtr& req,
+                                   const std::string& request_path,
                                    std::function<void(const drogon::HttpResponsePtr&)>&& callback) const
 {
     std::string path = request_path;
@@ -1858,17 +2117,15 @@ void HttpServer::HandleStaticAsset(const std::string& request_path,
     {
         path = "/index.html";
     }
+    else if (path == "/drawio" || path == "/drawio/")
+    {
+        path = "/drawio/index.html";
+    }
 
+    const bool accepts_gzip = ClientAcceptsGzip(req);
     if (const auto it = kEmbeddedAssets.find(path); it != kEmbeddedAssets.end())
     {
-        auto response = drogon::HttpResponse::newHttpResponse();
-        response->setBody(std::string(reinterpret_cast<const char*>(it->second.data), it->second.size));
-        response->setContentTypeCode(StaticAssetContentType(path));
-        if (ShouldRevalidateStaticAsset(path))
-        {
-            response->addHeader("Cache-Control", "no-cache");
-        }
-        callback(response);
+        callback(BuildEmbeddedAssetResponse(it->second, path, accepts_gzip, false));
         return;
     }
 
@@ -1876,11 +2133,7 @@ void HttpServer::HandleStaticAsset(const std::string& request_path,
     {
         if (const auto* asset = FindCurrentHashedAsset(path))
         {
-            auto response = drogon::HttpResponse::newHttpResponse();
-            response->setBody(std::string(reinterpret_cast<const char*>(asset->data), asset->size));
-            response->setContentTypeCode(StaticAssetContentType(path));
-            response->addHeader("Cache-Control", "no-cache");
-            callback(response);
+            callback(BuildEmbeddedAssetResponse(*asset, path, accepts_gzip, true));
             return;
         }
         callback(drogon::HttpResponse::newNotFoundResponse());
@@ -1889,11 +2142,7 @@ void HttpServer::HandleStaticAsset(const std::string& request_path,
 
     if (const auto index_it = kEmbeddedAssets.find("/index.html"); index_it != kEmbeddedAssets.end())
     {
-        auto response = drogon::HttpResponse::newHttpResponse();
-        response->setBody(std::string(reinterpret_cast<const char*>(index_it->second.data), index_it->second.size));
-        response->setContentTypeCode(drogon::CT_TEXT_HTML);
-        response->addHeader("Cache-Control", "no-cache");
-        callback(response);
+        callback(BuildEmbeddedAssetResponse(index_it->second, "/index.html", accepts_gzip, true));
         return;
     }
 
