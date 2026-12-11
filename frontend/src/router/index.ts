@@ -43,6 +43,7 @@ const TerminalPluginTool = lazyTool(() => import("@/components/tools/TerminalPlu
 const TextCompareTool = lazyTool(() => import("@/components/tools/TextCompareTool.vue"));
 const ScreenshotTool = lazyTool(() => import("@/components/tools/ScreenshotTool.vue"));
 const FileManagerTool = lazyTool(() => import("@/components/tools/FileManagerTool.vue"));
+const DocsTool = lazyTool(() => import("@/components/tools/DocsTool.vue"));
 
 const router = createRouter({
   history: createWebHistory("/web/"),
@@ -51,6 +52,17 @@ const router = createRouter({
       path: "/",
       name: "home",
       component: HomeView,
+    },
+    {
+      path: "/tools/docs",
+      name: "docs",
+      component: ToolView,
+      meta: { hideChrome: true },
+      props: {
+        tool: findTool("docs"),
+        component: DocsTool,
+        hideHeader: true,
+      },
     },
     {
       path: "/tools/files",

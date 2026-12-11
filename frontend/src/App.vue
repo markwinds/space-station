@@ -1,6 +1,7 @@
 <template>
   <n-config-provider :locale="naiveLocale" :date-locale="naiveDateLocale">
-    <n-message-provider>
+    <n-dialog-provider>
+      <n-message-provider>
       <div class="app-shell">
         <header v-if="isHome" class="app-topbar">
           <router-link class="brand-block" to="/">
@@ -38,13 +39,14 @@
           <router-view />
         </main>
       </div>
-    </n-message-provider>
+      </n-message-provider>
+    </n-dialog-provider>
   </n-config-provider>
 </template>
 
 <script setup lang="ts">
 import { LanguageOutline, SettingsOutline } from "@vicons/ionicons5";
-import { NConfigProvider, NIcon, NMessageProvider } from "naive-ui";
+import { NConfigProvider, NDialogProvider, NIcon, NMessageProvider } from "naive-ui";
 import { computed } from "vue";
 import { useRoute } from "vue-router";
 import { RouterLink, RouterView } from "vue-router";

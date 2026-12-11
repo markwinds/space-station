@@ -39,6 +39,7 @@ add_custom_command(
         -P "${SPACESTATION_EMBED_SCRIPT}"
         DEPENDS
         "${SPACESTATION_EMBED_SCRIPT}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_assets.mjs"
         ${SPACESTATION_FRONTEND_DIST_FILES}
         COMMENT "Embedding frontend assets"
         VERBATIM
@@ -79,6 +80,7 @@ add_executable(space-station
         src/authenticator/authenticator_service.cpp
         src/cert/certificate_service.cpp
         src/config/config_store.cpp
+        src/docs/docs_service.cpp
         src/files/file_manager_service.cpp
         src/http/http_server.cpp
         src/logging/logger.cpp
@@ -201,6 +203,18 @@ if (BUILD_TESTING)
     target_include_directories(file-manager-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(file-manager-service-test PRIVATE nlohmann_json::nlohmann_json)
     add_test(NAME file-manager-service-test COMMAND file-manager-service-test)
+
+    add_executable(docs-service-test
+            tests/docs_service_test.cpp
+            src/docs/docs_service.cpp
+            src/config/config_store.cpp)
+    target_include_directories(docs-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(docs-service-test
+            PRIVATE
+            nlohmann_json::nlohmann_json
+            unofficial::sqlite3::sqlite3
+            OpenSSL::Crypto)
+    add_test(NAME docs-service-test COMMAND docs-service-test)
 endif ()
 
 if (WIN32)

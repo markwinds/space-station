@@ -11,11 +11,12 @@ import {
   HardwareChipOutline,
   ExtensionPuzzleOutline,
   CameraOutline,
+  DocumentTextOutline,
   FolderOpenOutline,
   ScanOutline,
 } from "@vicons/ionicons5";
 
-export type ToolId = "jsonFormatter" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "transfer" | "networkScan" | "ssh" | "serial" | "terminalPlugins" | "runtime";
+export type ToolId = "docs" | "jsonFormatter" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "transfer" | "networkScan" | "ssh" | "serial" | "terminalPlugins" | "runtime";
 
 export interface ToolDefinition {
   id: ToolId;
@@ -28,6 +29,14 @@ export interface ToolDefinition {
 }
 
 export const tools: ToolDefinition[] = [
+  {
+    id: "docs",
+    title: "文档笔记",
+    description: "类 Typora 实时 Markdown 编辑，支持图片标注与离线 draw.io 画图",
+    category: "Notes",
+    icon: DocumentTextOutline,
+    path: "/tools/docs",
+  },
   {
     id: "fileManager",
     title: "文件管理器",
