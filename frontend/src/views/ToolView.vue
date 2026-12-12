@@ -6,10 +6,7 @@
           <n-icon size="16"><ChevronBackOutline /></n-icon>
           <span>工作台</span>
         </router-link>
-        <div>
-          <p class="eyebrow">{{ tool?.category }}</p>
-          <h2>{{ tool?.title }}</h2>
-        </div>
+        <h2>{{ tool?.title }}</h2>
       </div>
     </header>
 

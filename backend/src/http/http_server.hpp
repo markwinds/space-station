@@ -16,6 +16,7 @@
 
 #include <drogon/drogon.h>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <thread>
 
@@ -44,16 +45,20 @@ class HttpServer
 
   private:
     void RegisterRoutes();
+    nlohmann::json BuildRuntimeStatusJson(const AppConfig& saved_config) const;
     void HandleStaticAsset(const drogon::HttpRequestPtr& req,
                            const std::string& request_path,
                            std::function<void(const drogon::HttpResponsePtr&)>&& callback) const;
 
+    std::string data_path_;
     std::uint16_t port_;
     bool http_enabled_;
     std::uint16_t http_port_;
     std::string certificate_path_;
     std::string private_key_path_;
     std::string trusted_root_certificate_path_;
+    std::chrono::steady_clock::time_point started_at_;
+    std::string started_at_iso_;
     ConfigStore& config_store_;
     docs::DocsService docs_service_;
     authenticator::AuthenticatorService authenticator_service_;

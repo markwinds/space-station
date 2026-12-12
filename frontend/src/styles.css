@@ -210,9 +210,10 @@ input {
 
 .tool-header-leading {
   min-width: 0;
-  display: grid;
-  justify-items: start;
-  gap: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 
 .tool-back-link {
@@ -237,19 +238,11 @@ input {
   color: #153243;
 }
 
-.eyebrow {
-  margin: 0 0 6px;
-  color: #657482;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0;
-  text-transform: uppercase;
-}
-
 .home-header h2,
 .tool-header h2 {
   color: #172632;
-  font-size: 30px;
+  font-size: 26px;
+  line-height: 1.2;
 }
 
 .tool-grid {

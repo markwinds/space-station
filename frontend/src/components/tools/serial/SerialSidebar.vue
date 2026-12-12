@@ -4,7 +4,7 @@
       <router-link to="/" aria-label="返回首页" title="返回首页">
         <img src="/pwa-icon-192.png" alt="Space Station" />
       </router-link>
-      <div><strong>串口终端</strong><small>本机 / 共享 / 服务器 / TCP</small></div>
+      <div><strong>串口终端</strong></div>
       <n-button v-if="views.length" class="serial-mobile-return" secondary size="small" @click="emit('return-terminal')">
         返回终端
       </n-button>

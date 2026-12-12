@@ -180,7 +180,11 @@ if (BUILD_TESTING)
     target_link_libraries(certificate-service-test
             PRIVATE
             nlohmann_json::nlohmann_json
+            OpenSSL::SSL
             OpenSSL::Crypto)
+    if (WIN32)
+        target_link_libraries(certificate-service-test PRIVATE ws2_32)
+    endif ()
     add_test(NAME certificate-service-test COMMAND certificate-service-test)
 
     add_executable(terminal-plugin-test

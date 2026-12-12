@@ -847,6 +847,11 @@ nlohmann::json NormalizeCommandSnippets(const nlohmann::json& input)
 }
 } // namespace
 
+std::string ConfigStore::ResolvePath(const std::string& path)
+{
+    return ResolvePathString(path);
+}
+
 ConfigStore::ConfigStore() : ConfigStore(DefaultConfigPath())
 {
 }
