@@ -1,36 +1,61 @@
 <template>
+  <Teleport to="body">
+    <div v-if="show" class="drawio-workspace-overlay" role="dialog" aria-modal="true" aria-label="Draw.io 图表编辑器">
+      <header class="drawio-workspace-header">
+        <div class="drawio-header-left">
+          <button type="button" class="drawio-back-btn" :disabled="saving" @click="handleCloseRequest">
+            <n-icon><ChevronBackOutline /></n-icon>
+            <span>返回文档</span>
+          </button>
+          <strong class="drawio-title">{{ existingFilename ? "编辑 Draw.io 图表" : "新建 Draw.io 图表" }}</strong>
+          <span class="drawio-offline-tag">离线引擎</span>
+          <span v-if="dirty" class="drawio-dirty-tag">未保存</span>
+        </div>
+        <div class="drawio-header-actions">
+          <n-button size="small" secondary :loading="saving && !closeAfterSave" :disabled="!ready || saving" @click="triggerSave(false)">
+            仅保存
+          </n-button>
+          <n-button size="small" type="primary" :loading="saving && closeAfterSave" :disabled="!ready || saving" @click="triggerSave(true)">
+            保存并返回
+          </n-button>
+        </div>
+      </header>
+
+      <div class="drawio-stage">
+        <div v-if="!ready" class="drawio-loading">正在加载离线 Draw.io 编辑器…</div>
+        <iframe
+          ref="iframeRef"
+          class="drawio-iframe"
+          :src="drawioUrl"
+          title="Draw.io 离线图表编辑器"
+        />
+      </div>
+    </div>
+  </Teleport>
+
   <n-modal
-    :show="show"
+    v-model:show="leaveConfirmOpen"
     preset="card"
-    :title="existingFilename ? '编辑 Draw.io 图表' : '新建 Draw.io 图表'"
+    title="有未保存的图表修改"
+    style="width: min(420px, 92vw)"
     :mask-closable="false"
-    :style="modalStyle"
-    content-style="padding: 0; display: flex; flex-direction: column; flex: 1; min-height: 0;"
-    @update:show="handleCloseRequest"
   >
-    <template #header-extra>
-      <div class="drawio-header-actions">
-        <span class="drawio-offline-tag">离线引擎</span>
-        <n-button size="small" type="primary" :loading="saving" :disabled="!ready" @click="triggerSave">
-          保存并插入
-        </n-button>
+    <p class="drawio-leave-text">
+      当前 Draw.io 图表有尚未保存的改动，返回文档前是否保存？
+    </p>
+    <template #footer>
+      <div class="drawio-leave-actions">
+        <n-button size="small" @click="leaveConfirmOpen = false">继续编辑</n-button>
+        <n-button size="small" type="error" secondary @click="discardAndClose">不保存返回</n-button>
+        <n-button size="small" type="primary" :loading="saving" @click="saveAndCloseFromConfirm">保存并返回</n-button>
       </div>
     </template>
-    <div class="drawio-stage">
-      <div v-if="!ready" class="drawio-loading">正在加载离线 Draw.io 编辑器…</div>
-      <iframe
-        v-if="show"
-        ref="iframeRef"
-        class="drawio-iframe"
-        :src="drawioUrl"
-        title="Draw.io 离线图表编辑器"
-      />
-    </div>
   </n-modal>
 </template>
 
 <script setup lang="ts">
-import { NButton, NModal, useMessage } from "naive-ui";
+import { ChevronBackOutline } from "@vicons/ionicons5";
+import { NButton, NIcon, NModal, useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { updateDocAsset, uploadDocAsset } from "@/api";
 import { withCacheBust } from "./docEditorTypes";
@@ -53,23 +78,20 @@ const message = useMessage();
 const iframeRef = ref<HTMLIFrameElement | null>(null);
 const ready = ref(false);
 const saving = ref(false);
+const dirty = ref(false);
+const leaveConfirmOpen = ref(false);
 const closeAfterSave = ref(true);
-
-const modalStyle = {
-  width: "min(1380px, 96vw)",
-  height: "min(880px, 92vh)",
-  display: "flex",
-  flexDirection: "column",
-};
+const currentFilename = ref("");
 
 const drawioUrl = computed(() => {
   const base = `${window.location.origin}/web/drawio/index.html`;
+  const uiTheme = window.innerWidth <= 900 ? "min" : "kennedy";
   const params = new URLSearchParams({
     embed: "1",
     proto: "json",
     spin: "1",
     offline: "1",
-    ui: "min",
+    ui: uiTheme,
     lang: "zh",
     math: "0",
     configure: "1",
@@ -112,10 +134,10 @@ function decodeSvgExport(dataUri: string): string {
   return dataUri;
 }
 
-function triggerSave() {
+function triggerSave(shouldClose = true) {
   if (!ready.value || saving.value) return;
   saving.value = true;
-  closeAfterSave.value = true;
+  closeAfterSave.value = shouldClose;
   postToDrawio({
     action: "export",
     format: "xmlsvg",
@@ -127,7 +149,7 @@ async function handleExportData(data: string) {
   try {
     const svgText = decodeSvgExport(data);
     if (!svgText.trim()) throw new Error("导出的图表数据为空");
-    let filename = props.existingFilename || "";
+    let filename = currentFilename.value || props.existingFilename || "";
     let url = "";
     if (filename) {
       const updated = await updateDocAsset(filename, svgText);
@@ -138,10 +160,13 @@ async function handleExportData(data: string) {
       filename = created.filename;
       url = withCacheBust(created.url);
     }
+    currentFilename.value = filename;
+    dirty.value = false;
+    postToDrawio({ action: "status", message: "已保存", modified: false });
     emit("saved", { filename, url });
     message.success("图表已保存");
     if (closeAfterSave.value) {
-      emit("update:show", false);
+      forceClose();
     }
   } catch (error) {
     message.error(error instanceof Error ? error.message : "图表保存失败");
@@ -174,8 +199,13 @@ async function handleMessage(event: MessageEvent) {
     });
   } else if (msg.event === "init") {
     const xml = await loadInitialXml();
-    postToDrawio({ action: "load", xml, autosave: 0 });
+    postToDrawio({ action: "load", xml, autosave: 1 });
     ready.value = true;
+    dirty.value = false;
+  } else if (msg.event === "autosave") {
+    if (ready.value && !saving.value) {
+      dirty.value = true;
+    }
   } else if (msg.event === "save") {
     saving.value = true;
     closeAfterSave.value = Boolean(msg.exit);
@@ -183,20 +213,46 @@ async function handleMessage(event: MessageEvent) {
   } else if (msg.event === "export" && typeof msg.data === "string") {
     await handleExportData(msg.data);
   } else if (msg.event === "exit") {
-    emit("update:show", false);
+    forceClose();
   }
 }
 
-function handleCloseRequest(visible: boolean) {
-  if (!visible) emit("update:show", false);
+function forceClose() {
+  leaveConfirmOpen.value = false;
+  emit("update:show", false);
+}
+
+function handleCloseRequest() {
+  if (saving.value) return;
+  if (!dirty.value) {
+    forceClose();
+    return;
+  }
+  leaveConfirmOpen.value = true;
+}
+
+function discardAndClose() {
+  forceClose();
+}
+
+function saveAndCloseFromConfirm() {
+  leaveConfirmOpen.value = false;
+  triggerSave(true);
 }
 
 watch(
   () => props.show,
   (visible) => {
-    if (!visible) {
+    if (visible) {
+      currentFilename.value = props.existingFilename || "";
+      dirty.value = false;
+      leaveConfirmOpen.value = false;
+    } else {
       ready.value = false;
       saving.value = false;
+      dirty.value = false;
+      leaveConfirmOpen.value = false;
+      currentFilename.value = "";
     }
   },
 );
@@ -206,10 +262,77 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
 </script>
 
 <style scoped>
-.drawio-header-actions {
+.drawio-workspace-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  width: 100vw;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: #f5f7f9;
+  color: #172632;
+}
+
+.drawio-workspace-header {
+  height: 48px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid #dde5ec;
+  background: #ffffff;
+  box-shadow: 0 2px 10px rgba(24, 39, 51, 0.05);
+}
+
+.drawio-header-left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.drawio-back-btn {
+  height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(30, 48, 62, 0.16);
+  border-radius: 7px;
+  background: #ffffff;
+  color: #273b49;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 140ms ease;
+}
+
+.drawio-back-btn:hover:not(:disabled) {
+  border-color: rgba(25, 64, 86, 0.36);
+  background: #f5f9fb;
+}
+
+.drawio-back-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.drawio-title {
+  overflow: hidden;
+  font-size: 14px;
+  color: #172632;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawio-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .drawio-offline-tag {
@@ -219,11 +342,21 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
   color: #1e6b66;
   font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.drawio-dirty-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .drawio-stage {
   position: relative;
-  flex: 1;
   min-height: 0;
   width: 100%;
   height: 100%;
@@ -241,12 +374,32 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
 }
 
 .drawio-iframe {
-  position: relative;
+  position: absolute;
+  inset: 0;
   z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
   border: 0;
-  background: transparent;
+  background: #ffffff;
+}
+
+.drawio-leave-text {
+  margin: 0;
+  color: #465a69;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.drawio-leave-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .drawio-offline-tag {
+    display: none;
+  }
 }
 </style>

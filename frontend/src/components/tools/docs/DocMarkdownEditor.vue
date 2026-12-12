@@ -1340,4 +1340,84 @@ defineExpose({
 .doc-prosemirror-host :deep(.hljs-function) {
   color: #1d5fa7;
 }
+
+@media (max-width: 760px) {
+  .doc-toolbar {
+    padding: 6px 8px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 4px;
+  }
+
+  .doc-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .doc-toolbar-group,
+  .doc-toolbar-right,
+  .doc-tb-sep {
+    flex: 0 0 auto;
+  }
+
+  .doc-tb-btn {
+    height: 31px;
+    padding: 0 9px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+
+  .doc-mode-switch button {
+    height: 26px;
+    padding: 0 8px;
+    white-space: nowrap;
+  }
+
+  .doc-canvas-paper {
+    padding: 16px 16px calc(96px + env(safe-area-inset-bottom, 0));
+  }
+
+  .doc-source-wrap {
+    padding: 12px 12px calc(16px + env(safe-area-inset-bottom, 0));
+  }
+
+  .doc-source-textarea {
+    min-height: 320px;
+    padding: 12px;
+    font-size: 15px;
+  }
+
+  .doc-prosemirror-host :deep(.doc-tiptap-content) {
+    min-height: 360px;
+    font-size: 15.5px;
+    line-height: 1.72;
+  }
+
+  .doc-prosemirror-host :deep(.doc-tiptap-content h1) {
+    font-size: 1.55em;
+  }
+
+  .doc-prosemirror-host :deep(.doc-tiptap-content h2) {
+    font-size: 1.32em;
+  }
+
+  .doc-prosemirror-host :deep(.doc-tiptap-content h3) {
+    font-size: 1.14em;
+  }
+
+  .doc-prosemirror-host :deep(.doc-tiptap-content table) {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    table-layout: auto;
+  }
+
+  .doc-prosemirror-host :deep(.doc-tiptap-content th),
+  .doc-prosemirror-host :deep(.doc-tiptap-content td) {
+    min-width: 84px;
+    padding: 6px 8px;
+    font-size: 13.5px;
+  }
+}
 </style>

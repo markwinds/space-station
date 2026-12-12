@@ -74,7 +74,17 @@
         </div>
         <div v-if="activeSession" class="serial-tab-actions">
           <span class="serial-location">{{ locationText(activeSession.location) }}</span>
-          <span class="serial-status-label" :class="activeSession.status">{{ statusText(activeSession) }}</span>
+          <button
+            v-if="activeSession.status === 'error' || activeSession.status === 'closed'"
+            type="button"
+            class="serial-status-label is-clickable"
+            :class="activeSession.status"
+            title="点击重新连接当前串口"
+            @click="reconnectActive"
+          >
+            ↻ {{ statusText(activeSession) }}
+          </button>
+          <span v-else class="serial-status-label" :class="activeSession.status">{{ statusText(activeSession) }}</span>
           <terminal-split-button
             class="serial-desktop-actions serial-split-trigger"
             :can-split="terminalSplit.canSplit.value"
@@ -102,10 +112,6 @@
             :target="activePluginContext.target"
             :unavailable-hint="activePluginContext.hint"
           />
-          <n-button v-if="activeSession.status === 'error' || activeSession.status === 'closed'" size="tiny" secondary title="重新连接当前串口" @click="reconnectActive">
-            <template #icon><n-icon :size="15"><ReloadOutline /></n-icon></template>
-            重连
-          </n-button>
           <n-dropdown v-if="mobileActionOptions.length" trigger="click" :options="mobileActionOptions" @select="handleMobileAction">
             <n-button class="serial-mobile-more" secondary size="tiny">更多</n-button>
           </n-dropdown>
@@ -297,7 +303,7 @@
 </template>
 
 <script setup lang="ts">
-import { MenuOutline, ReloadOutline } from "@vicons/ionicons5";
+import { MenuOutline } from "@vicons/ionicons5";
 import { NButton, NConfigProvider, NDropdown, NIcon, useMessage } from "naive-ui";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
@@ -1897,6 +1903,8 @@ onBeforeUnmount(() => {
 .serial-mobile-more { display: none; }
 .serial-status-label.open { background: rgba(39, 135, 83, .26); color: #78d7a1; }
 .serial-status-label.error { background: rgba(169, 62, 62, .28); color: #f0a0a0; }
+.serial-status-label.is-clickable { border: 1px solid transparent; cursor: pointer; transition: filter 0.14s ease, border-color 0.14s ease; }
+.serial-status-label.is-clickable:hover { filter: brightness(1.18); border-color: currentColor; }
 .serial-mobile-menu { display: none; align-self: center; margin-left: 8px; }
 .serial-sidebar-expand {
   display: none;

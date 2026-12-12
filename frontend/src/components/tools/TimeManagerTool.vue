@@ -95,6 +95,9 @@
                     <span class="tm-board-item-name">{{ board.name || "未命名计划表" }}</span>
                     <small>{{ boardTaskCount(board.id) }} 项</small>
                   </button>
+                  <n-button quaternary size="tiny" title="导出该计划表 (JSON)" @click.stop="exportBoard(board.id)">
+                    <template #icon><n-icon><DownloadOutline /></n-icon></template>
+                  </n-button>
                   <n-button quaternary size="tiny" title="重命名" @click.stop="startBoardRename(board.id)">
                     <template #icon><n-icon><CreateOutline /></n-icon></template>
                   </n-button>
@@ -132,6 +135,23 @@
                 新建
               </n-button>
             </n-input-group>
+            <div class="tm-board-menu-io">
+              <n-button size="small" secondary @click="triggerImportFile">
+                <template #icon><n-icon><CloudUploadOutline /></n-icon></template>
+                导入 JSON
+              </n-button>
+              <n-button size="small" secondary @click="exportAllData">
+                <template #icon><n-icon><DownloadOutline /></n-icon></template>
+                导出全部
+              </n-button>
+              <input
+                ref="importFileInput"
+                class="tm-hidden-file-input"
+                type="file"
+                accept=".json,application/json"
+                @change="handleImportFileSelected"
+              />
+            </div>
           </div>
         </n-popover>
         <n-input v-model:value="keyword" clearable placeholder="查找" class="tm-search">
@@ -411,6 +431,86 @@
       <span>✓</span>
     </div>
 
+    <n-modal
+      v-model:show="importDialog.show"
+      preset="card"
+      :title="importDialog.scope === 'board' ? '导入计划表' : '导入时间管理器数据'"
+      style="width: min(460px, 92vw)"
+      :mask-closable="false"
+    >
+      <div v-if="importDialog.show" class="tm-import-dialog">
+        <div class="tm-import-summary">
+          <strong>{{ importDialog.fileName }}</strong>
+          <p v-if="importDialog.scope === 'board'">
+            单表文件：计划表「{{ importDialog.singleBoardName }}」，共 {{ importDialog.singleTaskCount }} 项任务、{{ importDialog.tagCount }} 个标签。
+          </p>
+          <p v-else>
+            全量备份：共 {{ importDialog.fullBoards.length }} 个计划表、{{ importDialog.totalTaskCount }} 项任务、{{ importDialog.tagCount }} 个标签、{{ importDialog.filterCount }} 个过滤器。
+          </p>
+        </div>
+
+        <template v-if="importDialog.scope === 'board'">
+          <n-radio-group v-model:value="importDialog.boardMode" class="tm-import-modes">
+            <n-radio value="new">导入为新计划表（推荐，不影响现有数据）</n-radio>
+            <n-radio value="overwrite">覆盖当前计划表「{{ activeBoard?.name || "未命名计划表" }}」的全部任务</n-radio>
+          </n-radio-group>
+          <label v-if="importDialog.boardMode === 'new'" class="tm-import-field">
+            <span>新计划表名称</span>
+            <n-input v-model:value="importDialog.targetBoardName" placeholder="输入计划表名称" />
+          </label>
+          <p v-else class="tm-import-warning">
+            覆盖将清空当前计划表「{{ activeBoard?.name || "未命名计划表" }}」中现有的 {{ boardTasks.length }} 项任务并替换为导入内容。
+          </p>
+        </template>
+
+        <template v-else>
+          <n-radio-group v-model:value="importDialog.fullMode" class="tm-import-modes">
+            <n-radio value="append-all">追加导入全部计划表（保留现有数据）</n-radio>
+            <n-radio value="single-board">仅从备份中导入某一个计划表</n-radio>
+            <n-radio value="replace-all">完全覆盖全部现有数据（替换所有计划表与设置）</n-radio>
+          </n-radio-group>
+          <template v-if="importDialog.fullMode === 'single-board'">
+            <label class="tm-import-field">
+              <span>选择要导入的计划表</span>
+              <n-select
+                v-model:value="importDialog.selectedSourceBoardId"
+                :options="importSourceBoardOptions"
+                placeholder="选择计划表"
+                @update:value="handleSelectImportSourceBoard"
+              />
+            </label>
+            <n-radio-group v-model:value="importDialog.boardMode" class="tm-import-modes tm-import-modes--sub">
+              <n-radio value="new">作为新计划表导入</n-radio>
+              <n-radio value="overwrite">覆盖当前计划表「{{ activeBoard?.name || "未命名计划表" }}」</n-radio>
+            </n-radio-group>
+            <label v-if="importDialog.boardMode === 'new'" class="tm-import-field">
+              <span>新计划表名称</span>
+              <n-input v-model:value="importDialog.targetBoardName" placeholder="输入计划表名称" />
+            </label>
+            <p v-else class="tm-import-warning">
+              覆盖将清空当前计划表「{{ activeBoard?.name || "未命名计划表" }}」中现有的 {{ boardTasks.length }} 项任务。
+            </p>
+          </template>
+          <p v-else-if="importDialog.fullMode === 'replace-all'" class="tm-import-warning">
+            此操作将替换当前全部 {{ state.boards.length }} 个计划表与 {{ state.tasks.length }} 项任务，请确认已做好备份。
+          </p>
+        </template>
+      </div>
+      <template #footer>
+        <div class="tm-import-footer">
+          <n-button size="small" @click="closeImportDialog">取消</n-button>
+          <n-button
+            size="small"
+            :type="isImportDestructive ? 'error' : 'primary'"
+            :disabled="!canConfirmImport"
+            @click="confirmImport"
+          >
+            {{ isImportDestructive ? "确认覆盖导入" : "确认导入" }}
+          </n-button>
+        </div>
+      </template>
+    </n-modal>
+
   </div>
 </template>
 
@@ -425,7 +525,9 @@ import {
   ChevronDownOutline,
   ChevronForwardOutline,
   CloseOutline,
+  CloudUploadOutline,
   CreateOutline,
+  DownloadOutline,
   EllipseOutline,
   FunnelOutline,
   LayersOutline,
@@ -444,8 +546,10 @@ import {
   NIcon,
   NInput,
   NInputGroup,
+  NModal,
   NPopconfirm,
   NPopover,
+  NRadio,
   NRadioButton,
   NRadioGroup,
   NSelect,
@@ -460,6 +564,7 @@ import {
   type TimeManagerFilterCondition,
   type TimeManagerSavedFilter,
   type TimeManagerState,
+  type TimeManagerTag,
   type TimeManagerTask,
 } from "@/api";
 
@@ -501,6 +606,84 @@ const newBoardName = ref("");
 const editingBoardId = ref<string | null>(null);
 const editingBoardName = ref("");
 const boardRenameInput = ref<InputInst | InputInst[] | null>(null);
+const importFileInput = ref<HTMLInputElement | null>(null);
+
+interface TimeManagerBoardExportPayload {
+  format: "space-station-time-manager";
+  version: 1;
+  scope: "board";
+  exportedAt: string;
+  board: TimeManagerBoard;
+  tasks: TimeManagerTask[];
+  tags: TimeManagerTag[];
+  collapsedNodeIds: string[];
+}
+
+interface TimeManagerFullExportPayload {
+  format: "space-station-time-manager";
+  version: 1;
+  scope: "all";
+  exportedAt: string;
+  data: TimeManagerState;
+}
+
+const importDialog = reactive<{
+  show: boolean;
+  fileName: string;
+  scope: "board" | "all";
+  boardMode: "new" | "overwrite";
+  fullMode: "append-all" | "single-board" | "replace-all";
+  targetBoardName: string;
+  singleBoardName: string;
+  singleTaskCount: number;
+  singlePayload: TimeManagerBoardExportPayload | null;
+  fullState: TimeManagerState | null;
+  fullBoards: TimeManagerBoard[];
+  selectedSourceBoardId: string | null;
+  totalTaskCount: number;
+  tagCount: number;
+  filterCount: number;
+}>({
+  show: false,
+  fileName: "",
+  scope: "board",
+  boardMode: "new",
+  fullMode: "append-all",
+  targetBoardName: "",
+  singleBoardName: "",
+  singleTaskCount: 0,
+  singlePayload: null,
+  fullState: null,
+  fullBoards: [],
+  selectedSourceBoardId: null,
+  totalTaskCount: 0,
+  tagCount: 0,
+  filterCount: 0,
+});
+
+const importSourceBoardOptions = computed(() =>
+  importDialog.fullBoards.map((board) => {
+    const count = importDialog.fullState?.tasks.filter((task) => task.boardId === board.id).length ?? 0;
+    return { label: `${board.name || "未命名计划表"} (${count} 项)`, value: board.id };
+  }),
+);
+const isImportDestructive = computed(() => {
+  if (importDialog.scope === "board") return importDialog.boardMode === "overwrite";
+  if (importDialog.fullMode === "replace-all") return true;
+  if (importDialog.fullMode === "single-board") return importDialog.boardMode === "overwrite";
+  return false;
+});
+const canConfirmImport = computed(() => {
+  if (!importDialog.show) return false;
+  if (importDialog.scope === "board") {
+    return importDialog.boardMode === "overwrite" || Boolean(importDialog.targetBoardName.trim());
+  }
+  if (importDialog.fullMode === "single-board") {
+    if (!importDialog.selectedSourceBoardId) return false;
+    return importDialog.boardMode === "overwrite" || Boolean(importDialog.targetBoardName.trim());
+  }
+  return true;
+});
 const completionEffect = ref<{ id: number; x: number; y: number } | null>(null);
 const activeFilterId = ref<string | null>(null);
 const keyword = ref("");
@@ -1215,6 +1398,394 @@ function deleteBoard(boardId: string) {
   }
   if (wasActive || !state.boards.some((board) => board.id === state.activeBoardId)) {
     state.activeBoardId = state.boards[0].id;
+  }
+}
+
+function sanitizeExportFilename(name: string, fallback: string) {
+  const cleaned = name
+    .trim()
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return cleaned.slice(0, 60) || fallback;
+}
+
+function formatExportTimestamp(date = new Date()) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
+function downloadJsonFile(filename: string, payload: unknown) {
+  const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportBoard(boardId: string) {
+  const board = state.boards.find((item) => item.id === boardId);
+  if (!board) return;
+  const tasks = state.tasks.filter((task) => task.boardId === board.id);
+  const usedTagIds = new Set(tasks.flatMap((task) => task.tagIds));
+  const tags = state.tags.filter((tag) => usedTagIds.has(tag.id));
+  const boardNodeIds = new Set([board.id, ...tasks.map((task) => task.id)]);
+  const collapsedNodeIds = state.collapsedNodeIds.filter((id) => boardNodeIds.has(id));
+  const payload: TimeManagerBoardExportPayload = {
+    format: "space-station-time-manager",
+    version: 1,
+    scope: "board",
+    exportedAt: new Date().toISOString(),
+    board: JSON.parse(JSON.stringify(board)),
+    tasks: JSON.parse(JSON.stringify(tasks)),
+    tags: JSON.parse(JSON.stringify(tags)),
+    collapsedNodeIds,
+  };
+  const safeName = sanitizeExportFilename(board.name, "board");
+  downloadJsonFile(`time-manager-${safeName}-${formatExportTimestamp()}.json`, payload);
+  message.success(`已导出计划表「${board.name || "未命名计划表"}」`);
+}
+
+function exportAllData() {
+  const payload: TimeManagerFullExportPayload = {
+    format: "space-station-time-manager",
+    version: 1,
+    scope: "all",
+    exportedAt: new Date().toISOString(),
+    data: JSON.parse(JSON.stringify(state)),
+  };
+  downloadJsonFile(`time-manager-all-${formatExportTimestamp()}.json`, payload);
+  message.success(`已导出全部 ${state.boards.length} 个计划表`);
+}
+
+function triggerImportFile() {
+  boardMenuOpen.value = false;
+  importFileInput.value?.click();
+}
+
+function normalizeImportedTags(rawTags: unknown): TimeManagerTag[] {
+  if (!Array.isArray(rawTags)) return [];
+  const tags: TimeManagerTag[] = [];
+  rawTags.forEach((item, index) => {
+    if (!item || typeof item !== "object") return;
+    const candidate = item as Partial<TimeManagerTag>;
+    const name = typeof candidate.name === "string" ? candidate.name.trim() : "";
+    if (!name) return;
+    tags.push({
+      id: typeof candidate.id === "string" && candidate.id ? candidate.id : createId(),
+      name,
+      color: typeof candidate.color === "string" && candidate.color ? candidate.color : palette[index % palette.length],
+    });
+  });
+  return tags;
+}
+
+function normalizeImportedBoardTasks(rawTasks: unknown, boardId: string): TimeManagerTask[] {
+  if (!Array.isArray(rawTasks)) return [];
+  const now = new Date().toISOString();
+  return rawTasks
+    .filter((item): item is Partial<TimeManagerTask> => Boolean(item && typeof item === "object"))
+    .map((task, index) => ({
+      id: typeof task.id === "string" && task.id ? task.id : createId(),
+      boardId,
+      title: typeof task.title === "string" ? task.title : "",
+      icon: typeof task.icon === "string" ? task.icon : "",
+      parentId: typeof task.parentId === "string" && task.parentId ? task.parentId : null,
+      tagIds: Array.isArray(task.tagIds) ? task.tagIds.filter((id): id is string => typeof id === "string") : [],
+      scheduledAt: typeof task.scheduledAt === "string" ? task.scheduledAt : "",
+      completed: Boolean(task.completed),
+      notes: typeof task.notes === "string" ? task.notes : "",
+      sortOrder: Number.isFinite(task.sortOrder) ? Number(task.sortOrder) : index,
+      createdAt: typeof task.createdAt === "string" && task.createdAt ? task.createdAt : now,
+      updatedAt: typeof task.updatedAt === "string" && task.updatedAt ? task.updatedAt : now,
+    }));
+}
+
+async function handleImportFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  try {
+    const rawText = await file.text();
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("无效的 JSON 文件");
+    }
+
+    if (parsed.scope === "board" && parsed.board && typeof parsed.board === "object") {
+      const now = new Date().toISOString();
+      const rawBoard = parsed.board as Partial<TimeManagerBoard>;
+      const board: TimeManagerBoard = {
+        id: typeof rawBoard.id === "string" && rawBoard.id ? rawBoard.id : createId(),
+        name: typeof rawBoard.name === "string" && rawBoard.name.trim() ? rawBoard.name.trim() : "导入的计划表",
+        createdAt: typeof rawBoard.createdAt === "string" && rawBoard.createdAt ? rawBoard.createdAt : now,
+        updatedAt: typeof rawBoard.updatedAt === "string" && rawBoard.updatedAt ? rawBoard.updatedAt : now,
+      };
+      const tasks = normalizeImportedBoardTasks(parsed.tasks, board.id);
+      const tags = normalizeImportedTags(parsed.tags);
+      const collapsedNodeIds = Array.isArray(parsed.collapsedNodeIds)
+        ? parsed.collapsedNodeIds.filter((id): id is string => typeof id === "string")
+        : [];
+      importDialog.fileName = file.name;
+      importDialog.scope = "board";
+      importDialog.boardMode = "new";
+      importDialog.singleBoardName = board.name;
+      importDialog.targetBoardName = suggestImportedBoardName(board.name);
+      importDialog.singleTaskCount = tasks.length;
+      importDialog.tagCount = tags.length;
+      importDialog.singlePayload = {
+        format: "space-station-time-manager",
+        version: 1,
+        scope: "board",
+        exportedAt: typeof parsed.exportedAt === "string" ? parsed.exportedAt : now,
+        board,
+        tasks,
+        tags,
+        collapsedNodeIds,
+      };
+      importDialog.fullState = null;
+      importDialog.fullBoards = [];
+      importDialog.selectedSourceBoardId = null;
+      importDialog.show = true;
+      return;
+    }
+
+    const rawState = parsed.scope === "all" && parsed.data && typeof parsed.data === "object"
+      ? (parsed.data as TimeManagerState)
+      : (Array.isArray(parsed.boards) && Array.isArray(parsed.tasks) ? (parsed as unknown as TimeManagerState) : null);
+
+    if (!rawState || !Array.isArray(rawState.boards) || rawState.boards.length === 0) {
+      throw new Error("未识别到有效的时间管理器计划表数据");
+    }
+
+    const normalized = normalizeState(rawState);
+    importDialog.fileName = file.name;
+    importDialog.scope = "all";
+    importDialog.fullMode = "append-all";
+    importDialog.boardMode = "new";
+    importDialog.singlePayload = null;
+    importDialog.fullState = normalized;
+    importDialog.fullBoards = normalized.boards;
+    importDialog.selectedSourceBoardId = normalized.boards[0]?.id ?? null;
+    importDialog.targetBoardName = suggestImportedBoardName(normalized.boards[0]?.name || "导入的计划表");
+    importDialog.totalTaskCount = normalized.tasks.length;
+    importDialog.tagCount = normalized.tags.length;
+    importDialog.filterCount = normalized.filters.length;
+    importDialog.show = true;
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "解析导入文件失败");
+  }
+}
+
+function suggestImportedBoardName(baseName: string) {
+  const trimmed = baseName.trim() || "导入的计划表";
+  const existingNames = new Set(state.boards.map((board) => board.name.trim()));
+  if (!existingNames.has(trimmed)) return trimmed;
+  let suffix = 2;
+  let candidate = `${trimmed} (导入)`;
+  while (existingNames.has(candidate)) {
+    candidate = `${trimmed} (导入 ${suffix})`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+function handleSelectImportSourceBoard(boardId: string | null) {
+  const board = importDialog.fullBoards.find((item) => item.id === boardId);
+  if (board) {
+    importDialog.targetBoardName = suggestImportedBoardName(board.name);
+  }
+}
+
+function closeImportDialog() {
+  importDialog.show = false;
+  importDialog.singlePayload = null;
+  importDialog.fullState = null;
+  importDialog.fullBoards = [];
+  importDialog.selectedSourceBoardId = null;
+}
+
+function mergeImportedTags(importedTags: TimeManagerTag[]) {
+  const tagIdMap = new Map<string, string>();
+  importedTags.forEach((tag) => {
+    const normalizedName = tag.name.trim().toLowerCase();
+    const existing = state.tags.find((item) => item.name.trim().toLowerCase() === normalizedName);
+    if (existing) {
+      tagIdMap.set(tag.id, existing.id);
+    } else {
+      const nextId = state.tags.some((item) => item.id === tag.id) ? createId() : tag.id;
+      state.tags.push({
+        id: nextId,
+        name: tag.name.trim(),
+        color: tag.color || palette[state.tags.length % palette.length],
+      });
+      tagIdMap.set(tag.id, nextId);
+    }
+  });
+  return tagIdMap;
+}
+
+function importSingleBoardData(
+  sourceBoard: TimeManagerBoard,
+  sourceTasks: TimeManagerTask[],
+  sourceTags: TimeManagerTag[],
+  sourceCollapsedIds: string[],
+  mode: "new" | "overwrite",
+  targetName: string,
+) {
+  const now = new Date().toISOString();
+  const tagIdMap = mergeImportedTags(sourceTags);
+  const taskIdMap = new Map<string, string>();
+  sourceTasks.forEach((task) => {
+    taskIdMap.set(task.id, createId());
+  });
+
+  let targetBoardId = rootId.value;
+  if (mode === "new" || !activeBoard.value) {
+    const newBoard: TimeManagerBoard = {
+      id: createId(),
+      name: targetName.trim() || sourceBoard.name || "导入的计划表",
+      createdAt: sourceBoard.createdAt || now,
+      updatedAt: now,
+    };
+    state.boards.push(newBoard);
+    targetBoardId = newBoard.id;
+  } else {
+    targetBoardId = activeBoard.value.id;
+    const removedTaskIds = new Set(state.tasks.filter((task) => task.boardId === targetBoardId).map((task) => task.id));
+    state.tasks = state.tasks.filter((task) => task.boardId !== targetBoardId);
+    state.collapsedNodeIds = state.collapsedNodeIds.filter((id) => id !== targetBoardId && !removedTaskIds.has(id));
+    state.filters.forEach((filter) => {
+      if (filter.nodeId && removedTaskIds.has(filter.nodeId)) {
+        filter.nodeId = null;
+      }
+    });
+    activeBoard.value.updatedAt = now;
+  }
+
+  const remappedTasks: TimeManagerTask[] = sourceTasks.map((task, index) => ({
+    ...task,
+    id: taskIdMap.get(task.id)!,
+    boardId: targetBoardId,
+    parentId: task.parentId ? (taskIdMap.get(task.parentId) ?? null) : null,
+    tagIds: [...new Set(task.tagIds.map((id) => tagIdMap.get(id)).filter((id): id is string => Boolean(id)))],
+    sortOrder: Number.isFinite(task.sortOrder) ? task.sortOrder : index,
+    updatedAt: now,
+  }));
+
+  state.tasks.push(...remappedTasks);
+
+  const remappedCollapsed = sourceCollapsedIds
+    .map((id) => (id === sourceBoard.id ? targetBoardId : taskIdMap.get(id)))
+    .filter((id): id is string => Boolean(id));
+  if (remappedCollapsed.length) {
+    state.collapsedNodeIds = [...new Set([...state.collapsedNodeIds, ...remappedCollapsed])];
+  }
+
+  return targetBoardId;
+}
+
+async function confirmImport() {
+  if (!canConfirmImport.value) return;
+
+  if (importDialog.scope === "board" && importDialog.singlePayload) {
+    const payload = importDialog.singlePayload;
+    const targetBoardId = importSingleBoardData(
+      payload.board,
+      payload.tasks,
+      payload.tags,
+      payload.collapsedNodeIds,
+      importDialog.boardMode,
+      importDialog.targetBoardName,
+    );
+    resetBoardView();
+    state.activeBoardId = targetBoardId;
+    pendingScaleFit = true;
+    closeImportDialog();
+    await nextTick();
+    refreshMind();
+    void persistStateNow();
+    message.success(importDialog.boardMode === "overwrite" ? "已覆盖当前计划表" : "已导入为新计划表");
+    return;
+  }
+
+  if (importDialog.scope === "all" && importDialog.fullState) {
+    const full = importDialog.fullState;
+    if (importDialog.fullMode === "replace-all") {
+      resetBoardView();
+      const next = normalizeState(JSON.parse(JSON.stringify(full)));
+      state.boards = next.boards;
+      state.activeBoardId = next.activeBoardId;
+      state.tasks = next.tasks;
+      state.tags = next.tags;
+      state.filters = next.filters;
+      state.collapsedNodeIds = next.collapsedNodeIds;
+      state.settings = next.settings;
+      pendingScaleFit = true;
+      closeImportDialog();
+      await nextTick();
+      refreshMind();
+      void persistStateNow();
+      message.success(`已覆盖导入 ${next.boards.length} 个计划表`);
+      return;
+    }
+
+    if (importDialog.fullMode === "single-board") {
+      const sourceBoard = full.boards.find((item) => item.id === importDialog.selectedSourceBoardId);
+      if (!sourceBoard) return;
+      const sourceTasks = full.tasks.filter((task) => task.boardId === sourceBoard.id);
+      const usedTagIds = new Set(sourceTasks.flatMap((task) => task.tagIds));
+      const sourceTags = full.tags.filter((tag) => usedTagIds.has(tag.id));
+      const boardNodeIds = new Set([sourceBoard.id, ...sourceTasks.map((task) => task.id)]);
+      const sourceCollapsed = full.collapsedNodeIds.filter((id) => boardNodeIds.has(id));
+      const targetBoardId = importSingleBoardData(
+        sourceBoard,
+        sourceTasks,
+        sourceTags,
+        sourceCollapsed,
+        importDialog.boardMode,
+        importDialog.targetBoardName,
+      );
+      resetBoardView();
+      state.activeBoardId = targetBoardId;
+      pendingScaleFit = true;
+      closeImportDialog();
+      await nextTick();
+      refreshMind();
+      void persistStateNow();
+      message.success(importDialog.boardMode === "overwrite" ? "已从备份覆盖当前计划表" : "已从备份导入所选计划表");
+      return;
+    }
+
+    // append-all
+    let lastImportedBoardId = state.activeBoardId;
+    full.boards.forEach((sourceBoard) => {
+      const sourceTasks = full.tasks.filter((task) => task.boardId === sourceBoard.id);
+      const usedTagIds = new Set(sourceTasks.flatMap((task) => task.tagIds));
+      const sourceTags = full.tags.filter((tag) => usedTagIds.has(tag.id));
+      const boardNodeIds = new Set([sourceBoard.id, ...sourceTasks.map((task) => task.id)]);
+      const sourceCollapsed = full.collapsedNodeIds.filter((id) => boardNodeIds.has(id));
+      lastImportedBoardId = importSingleBoardData(
+        sourceBoard,
+        sourceTasks,
+        sourceTags,
+        sourceCollapsed,
+        "new",
+        suggestImportedBoardName(sourceBoard.name),
+      );
+    });
+    resetBoardView();
+    state.activeBoardId = lastImportedBoardId;
+    pendingScaleFit = true;
+    closeImportDialog();
+    await nextTick();
+    refreshMind();
+    void persistStateNow();
+    message.success(`已追加导入 ${full.boards.length} 个计划表`);
   }
 }
 
@@ -1937,6 +2508,81 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
 .tm-board-item.active .tm-board-item-name {
   color: #1d4ed8;
   font-weight: 600;
+}
+
+.tm-board-menu-io {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(54, 77, 99, 0.1);
+}
+
+.tm-hidden-file-input {
+  display: none;
+}
+
+.tm-import-dialog {
+  display: grid;
+  gap: 14px;
+}
+
+.tm-import-summary {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f3f7fa;
+  border: 1px solid rgba(54, 77, 99, 0.12);
+}
+
+.tm-import-summary strong {
+  display: block;
+  font-size: 13px;
+  color: #172632;
+  word-break: break-all;
+}
+
+.tm-import-summary p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #5b6e7c;
+  line-height: 1.5;
+}
+
+.tm-import-modes {
+  display: grid;
+  gap: 8px;
+}
+
+.tm-import-modes--sub {
+  padding-left: 4px;
+}
+
+.tm-import-field {
+  display: grid;
+  gap: 6px;
+}
+
+.tm-import-field span {
+  font-size: 12px;
+  font-weight: 600;
+  color: #465a69;
+}
+
+.tm-import-warning {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.tm-import-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .tm-settings-popover {
