@@ -3,6 +3,7 @@
     <n-dialog-provider>
       <n-message-provider>
       <div class="app-shell">
+        <div class="ios-pwa-statusbar-plate" aria-hidden="true" />
         <header v-if="isHome" class="app-topbar">
           <router-link class="brand-block" to="/">
             <div class="brand-mark">
@@ -18,6 +19,7 @@
               trigger="click"
               placement="bottom-end"
               :options="localeMenuOptions"
+              :menu-props="() => ({ style: 'max-height: min(70vh, 420px); overflow-y: auto;' })"
               @select="handleLocaleSelect"
             >
               <button class="topbar-action locale-action" type="button" aria-label="切换语言" title="切换语言">
@@ -54,7 +56,7 @@
 <script setup lang="ts">
 import { LanguageOutline, SettingsOutline } from "@vicons/ionicons5";
 import { NConfigProvider, NDialogProvider, NDropdown, NIcon, NMessageProvider } from "naive-ui";
-import { computed, h } from "vue";
+import { computed, h, watch } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 import {
   appLocale,
@@ -69,6 +71,37 @@ import {
 const route = useRoute();
 const isHome = computed(() => route.name === "home");
 const isFullscreen = computed(() => route.meta.hideChrome === true);
+
+function resolveStatusBarBg(routeName: unknown): string {
+  if (routeName === "docs") return "#ffffff";
+  if (routeName === "ssh" || routeName === "serial") return "#151a1f";
+  if (routeName === "file-manager") return "#fafbfc";
+  if (routeName === "home") return "#ffffff";
+  return "#edf1f5";
+}
+
+function applySurfaceChrome(bg: string) {
+  document.documentElement.style.setProperty("--pwa-statusbar-bg", bg);
+  document.documentElement.style.backgroundColor = bg;
+  if (document.body) document.body.style.backgroundColor = bg;
+  const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.content = bg;
+  } else {
+    const meta = document.createElement("meta");
+    meta.name = "theme-color";
+    meta.content = bg;
+    document.head.appendChild(meta);
+  }
+}
+
+watch(
+  () => route.name,
+  (name) => {
+    applySurfaceChrome(resolveStatusBarBg(name));
+  },
+  { immediate: true },
+);
 
 const localeMenuOptions = computed(() =>
   appLocaleOptions.map((option) => ({

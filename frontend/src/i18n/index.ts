@@ -2,16 +2,26 @@ import { computed, ref, watch } from "vue";
 import {
   dateDeDE,
   dateEnUS,
+  dateEsAR,
   dateFrFR,
+  dateItIT,
   dateJaJP,
   dateKoKR,
+  datePtBR,
+  dateRuRU,
   dateZhCN,
+  dateZhTW,
   deDE,
   enUS,
+  esAR,
   frFR,
+  itIT,
   jaJP,
   koKR,
+  ptBR,
+  ruRU,
   zhCN,
+  zhTW,
   type NDateLocale,
   type NLocale,
 } from "naive-ui";
@@ -19,11 +29,27 @@ import { curatedEnglishMessages } from "./english.overrides";
 import {
   curatedFrenchMessages,
   curatedGermanMessages,
+  curatedItalianMessages,
   curatedJapaneseMessages,
   curatedKoreanMessages,
+  curatedPortugueseMessages,
+  curatedRussianMessages,
+  curatedSpanishMessages,
+  curatedZhTWMessages,
 } from "./localeOverrides";
 
-export type AppLocale = "zh-CN" | "en-US" | "de-DE" | "fr-FR" | "ja-JP" | "ko-KR";
+export type AppLocale =
+  | "zh-CN"
+  | "zh-TW"
+  | "en-US"
+  | "de-DE"
+  | "fr-FR"
+  | "es-ES"
+  | "it-IT"
+  | "pt-BR"
+  | "ru-RU"
+  | "ja-JP"
+  | "ko-KR";
 
 export interface LocaleOption {
   value: AppLocale;
@@ -33,10 +59,15 @@ export interface LocaleOption {
 }
 
 export const appLocaleOptions: LocaleOption[] = [
-  { value: "zh-CN", label: "简体中文", shortLabel: "中文", drawioLang: "zh" },
+  { value: "zh-CN", label: "简体中文", shortLabel: "简中", drawioLang: "zh" },
+  { value: "zh-TW", label: "繁體中文", shortLabel: "繁中", drawioLang: "zh-tw" },
   { value: "en-US", label: "English", shortLabel: "EN", drawioLang: "en" },
   { value: "de-DE", label: "Deutsch", shortLabel: "DE", drawioLang: "de" },
   { value: "fr-FR", label: "Français", shortLabel: "FR", drawioLang: "fr" },
+  { value: "es-ES", label: "Español", shortLabel: "ES", drawioLang: "es" },
+  { value: "it-IT", label: "Italiano", shortLabel: "IT", drawioLang: "it" },
+  { value: "pt-BR", label: "Português", shortLabel: "PT", drawioLang: "pt-br" },
+  { value: "ru-RU", label: "Русский", shortLabel: "RU", drawioLang: "ru" },
   { value: "ja-JP", label: "日本語", shortLabel: "JA", drawioLang: "ja" },
   { value: "ko-KR", label: "한국어", shortLabel: "KO", drawioLang: "ko" },
 ];
@@ -65,9 +96,16 @@ function initialLocale(): AppLocale {
   const stored = localStorage.getItem(STORAGE_KEY) as AppLocale | null;
   if (stored && SUPPORTED_LOCALES.has(stored)) return stored;
   const nav = (navigator.language || "").toLowerCase();
-  if (nav.startsWith("zh")) return "zh-CN";
+  if (nav.startsWith("zh")) {
+    if (nav.includes("tw") || nav.includes("hk") || nav.includes("mo") || nav.includes("hant")) return "zh-TW";
+    return "zh-CN";
+  }
   if (nav.startsWith("de")) return "de-DE";
   if (nav.startsWith("fr")) return "fr-FR";
+  if (nav.startsWith("es")) return "es-ES";
+  if (nav.startsWith("it")) return "it-IT";
+  if (nav.startsWith("pt")) return "pt-BR";
+  if (nav.startsWith("ru")) return "ru-RU";
   if (nav.startsWith("ja")) return "ja-JP";
   if (nav.startsWith("ko")) return "ko-KR";
   return "en-US";
@@ -80,18 +118,28 @@ export const currentLocaleOption = computed(
 
 const naiveLocales: Record<AppLocale, NLocale> = {
   "zh-CN": zhCN,
+  "zh-TW": zhTW,
   "en-US": enUS,
   "de-DE": deDE,
   "fr-FR": frFR,
+  "es-ES": esAR,
+  "it-IT": itIT,
+  "pt-BR": ptBR,
+  "ru-RU": ruRU,
   "ja-JP": jaJP,
   "ko-KR": koKR,
 };
 
 const naiveDateLocales: Record<AppLocale, NDateLocale> = {
   "zh-CN": dateZhCN,
+  "zh-TW": dateZhTW,
   "en-US": dateEnUS,
   "de-DE": dateDeDE,
   "fr-FR": dateFrFR,
+  "es-ES": dateEsAR,
+  "it-IT": dateItIT,
+  "pt-BR": datePtBR,
+  "ru-RU": dateRuRU,
   "ja-JP": dateJaJP,
   "ko-KR": dateKoKR,
 };
@@ -115,7 +163,10 @@ async function loadLocaleDictionary(locale: AppLocale): Promise<LoadedDictionary
   if (!promise) {
     promise = (async () => {
       let loaded: LoadedDictionary;
-      if (locale === "en-US") {
+      if (locale === "zh-TW") {
+        const mod = await import("./zhTW.generated");
+        loaded = buildLoadedDictionary(mod.zhTWMessages, curatedZhTWMessages);
+      } else if (locale === "en-US") {
         const mod = await import("./english.generated");
         loaded = buildLoadedDictionary(mod.englishMessages, curatedEnglishMessages);
       } else if (locale === "de-DE") {
@@ -124,6 +175,18 @@ async function loadLocaleDictionary(locale: AppLocale): Promise<LoadedDictionary
       } else if (locale === "fr-FR") {
         const mod = await import("./french.generated");
         loaded = buildLoadedDictionary(mod.frenchMessages, curatedFrenchMessages);
+      } else if (locale === "es-ES") {
+        const mod = await import("./spanish.generated");
+        loaded = buildLoadedDictionary(mod.spanishMessages, curatedSpanishMessages);
+      } else if (locale === "it-IT") {
+        const mod = await import("./italian.generated");
+        loaded = buildLoadedDictionary(mod.italianMessages, curatedItalianMessages);
+      } else if (locale === "pt-BR") {
+        const mod = await import("./portuguese.generated");
+        loaded = buildLoadedDictionary(mod.portugueseMessages, curatedPortugueseMessages);
+      } else if (locale === "ru-RU") {
+        const mod = await import("./russian.generated");
+        loaded = buildLoadedDictionary(mod.russianMessages, curatedRussianMessages);
       } else if (locale === "ja-JP") {
         const mod = await import("./japanese.generated");
         loaded = buildLoadedDictionary(mod.japaneseMessages, curatedJapaneseMessages);
@@ -189,6 +252,48 @@ interface DynamicLocaleTemplates {
 }
 
 const dynamicTemplates: Record<Exclude<AppLocale, "zh-CN">, DynamicLocaleTemplates> = {
+  "zh-TW": {
+    addFavorite: (name) => `將${name}加入最愛`,
+    removeFavorite: (name) => `從最愛中移除${name}`,
+    recentCount: (n) => `最近 ${n} 個`,
+    weeklyReplacements: (n) => `本週發生 · ${n} 次替代`,
+    weekdaysShort: { 一: "週一", 二: "週二", 三: "週三", 四: "週四", 五: "週五", 六: "週六", 日: "週日" },
+    weekdaysFull: { 一: "星期一", 二: "星期二", 三: "星期三", 四: "星期四", 五: "星期五", 六: "星期六", 日: "星期日" },
+    months: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
+    formatDate: (m, d, w) => `${m}月${d}日${dynamicTemplates["zh-TW"].weekdaysFull[w]}`,
+    targetLabel: "目標",
+    networkLabel: "網路",
+    copyLabel: "複製",
+    moveLabel: "移動",
+    leftLabel: "左側",
+    rightLabel: "右側",
+    filterLabel: (name) => `篩選 ${name}`,
+    availableSize: (size) => `${size} 可用`,
+    diffCounts: { 不同: "不同", 仅左: "僅左", 仅右: "僅右", 相同: "相同" },
+    totalLines: (n) => `共 ${n} 行`,
+    lineNumberRange: (n) => `請輸入 1 到 ${n} 之間的行號`,
+    selectLine: (n, hint) => `選取第 ${n} 行${hint ? "；拖曳或 Shift+點擊選取多行" : ""}`,
+    characterCount: (n) => `${n} 字元`,
+    digitCount: (n) => `${n} 位`,
+    searchResults: (n) => `搜尋結果 (${n})`,
+    accountCount: (n) => `${n} 個帳號`,
+    docCount: (n) => `${n} 篇文件`,
+    reachablePct: (n) => `${n}% 可達`,
+    exportedBoard: (name) => `已匯出計畫表「${name}」`,
+    exportedAllBoards: (n) => `已匯出全部 ${n} 個計畫表`,
+    importedBoards: (ow, n) => `已${ow ? "覆寫" : "追加"}匯入 ${n} 個計畫表`,
+    overwriteBoard: (name) => `覆寫目前計畫表「${name}」`,
+    singleBoardSummary: (name, tasks, tags) => `單表檔案：計畫表「${name}」，共 ${tasks} 項任務、${tags} 個標籤。`,
+    fullBackupSummary: (b, t, g, f) => `完整備份：共 ${b} 個計畫表、${t} 項任務、${g} 個標籤、${f} 個篩選器。`,
+    oneDomainPerLine: "每行一個網域",
+    oneIpPerLine: "每行一個 IP",
+    itemsSuffix: "$1 項",
+    timesSuffix: "$1 次",
+    daysSuffix: "$1 天",
+    description: "Space Station 輕量工具艙",
+    dropToPane: '"拖放到此分割畫面"',
+    dropImage: '"放開即可上傳並插入圖片"',
+  },
   "en-US": {
     addFavorite: (name) => `Add ${name} to favorites`,
     removeFavorite: (name) => `Remove ${name} from favorites`,
@@ -314,6 +419,174 @@ const dynamicTemplates: Record<Exclude<AppLocale, "zh-CN">, DynamicLocaleTemplat
     description: "Space Station boîte à outils légère",
     dropToPane: '"Déposer dans ce volet"',
     dropImage: '"Déposez les images pour les insérer"',
+  },
+  "es-ES": {
+    addFavorite: (name) => `Añadir ${name} a favoritos`,
+    removeFavorite: (name) => `Quitar ${name} de favoritos`,
+    recentCount: (n) => `${n} recientes`,
+    weeklyReplacements: (n) => `Esta semana · ${n} sustituciones`,
+    weekdaysShort: { 一: "Lun", 二: "Mar", 三: "Mié", 四: "Jue", 五: "Vie", 六: "Sáb", 日: "Dom" },
+    weekdaysFull: { 一: "Lunes", 二: "Martes", 三: "Miércoles", 四: "Jueves", 五: "Viernes", 六: "Sábado", 日: "Domingo" },
+    months: ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
+    formatDate: (m, d, w) => `${dynamicTemplates["es-ES"].weekdaysFull[w]}, ${d} de ${dynamicTemplates["es-ES"].months[m - 1]}`,
+    targetLabel: "Objetivos",
+    networkLabel: "Red",
+    copyLabel: "Copiar",
+    moveLabel: "Mover",
+    leftLabel: "Izquierda",
+    rightLabel: "Derecha",
+    filterLabel: (name) => `Filtrar ${name}`,
+    availableSize: (size) => `${size} disponibles`,
+    diffCounts: { 不同: "Diferentes", 仅左: "Solo izq.", 仅右: "Solo der.", 相同: "Iguales" },
+    totalLines: (n) => `${n} líneas en total`,
+    lineNumberRange: (n) => `Introduce un número de línea entre 1 y ${n}`,
+    selectLine: (n, hint) => `Seleccionar línea ${n}${hint ? "; arrastra o Mayús+clic para seleccionar varias" : ""}`,
+    characterCount: (n) => `${n} caracteres`,
+    digitCount: (n) => `${n} dígitos`,
+    searchResults: (n) => `Resultados (${n})`,
+    accountCount: (n) => `${n} cuentas`,
+    docCount: (n) => `${n} documentos`,
+    reachablePct: (n) => `${n}% accesibles`,
+    exportedBoard: (name) => `Plan «${name}» exportado`,
+    exportedAllBoards: (n) => `Exportados los ${n} planes`,
+    importedBoards: (ow, n) => `${n} planes ${ow ? "sobrescritos" : "importados"}`,
+    overwriteBoard: (name) => `Sobrescribir el plan actual «${name}»`,
+    singleBoardSummary: (name, tasks, tags) => `Plan único: «${name}» (${tasks} tareas, ${tags} etiquetas).`,
+    fullBackupSummary: (b, t, g, f) => `Copia completa: ${b} planes, ${t} tareas, ${g} etiquetas, ${f} filtros.`,
+    oneDomainPerLine: "Un dominio por línea",
+    oneIpPerLine: "Una dirección IP por línea",
+    itemsSuffix: "$1 elementos",
+    timesSuffix: "$1 veces",
+    daysSuffix: "$1 días",
+    description: "Space Station caja de herramientas ligera",
+    dropToPane: '"Soltar en este panel"',
+    dropImage: '"Suelta imágenes para subir e insertar"',
+  },
+  "it-IT": {
+    addFavorite: (name) => `Aggiungi ${name} ai preferiti`,
+    removeFavorite: (name) => `Rimuovi ${name} dai preferiti`,
+    recentCount: (n) => `${n} recenti`,
+    weeklyReplacements: (n) => `Questa settimana · ${n} sostituzioni`,
+    weekdaysShort: { 一: "Lun", 二: "Mar", 三: "Mer", 四: "Gio", 五: "Ven", 六: "Sab", 日: "Dom" },
+    weekdaysFull: { 一: "Lunedì", 二: "Martedì", 三: "Mercoledì", 四: "Giovedì", 五: "Venerdì", 六: "Sabato", 日: "Domenica" },
+    months: ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"],
+    formatDate: (m, d, w) => `${dynamicTemplates["it-IT"].weekdaysFull[w]} ${d} ${dynamicTemplates["it-IT"].months[m - 1]}`,
+    targetLabel: "Destinazioni",
+    networkLabel: "Rete",
+    copyLabel: "Copia",
+    moveLabel: "Sposta",
+    leftLabel: "Sinistra",
+    rightLabel: "Destra",
+    filterLabel: (name) => `Filtra ${name}`,
+    availableSize: (size) => `${size} disponibili`,
+    diffCounts: { 不同: "Diversi", 仅左: "Solo sin.", 仅右: "Solo des.", 相同: "Uguali" },
+    totalLines: (n) => `${n} righe in totale`,
+    lineNumberRange: (n) => `Inserisci un numero di riga da 1 a ${n}`,
+    selectLine: (n, hint) => `Seleziona riga ${n}${hint ? "; trascina o Maiusc+clic per selezionare più righe" : ""}`,
+    characterCount: (n) => `${n} caratteri`,
+    digitCount: (n) => `${n} cifre`,
+    searchResults: (n) => `Risultati (${n})`,
+    accountCount: (n) => `${n} account`,
+    docCount: (n) => `${n} documenti`,
+    reachablePct: (n) => `${n}% raggiungibili`,
+    exportedBoard: (name) => `Piano «${name}» esportato`,
+    exportedAllBoards: (n) => `Esportati tutti i ${n} piani`,
+    importedBoards: (ow, n) => `${n} piani ${ow ? "sovrascritti" : "importati"}`,
+    overwriteBoard: (name) => `Sovrascrivi il piano corrente «${name}»`,
+    singleBoardSummary: (name, tasks, tags) => `Piano singolo: «${name}» (${tasks} attività, ${tags} tag).`,
+    fullBackupSummary: (b, t, g, f) => `Backup completo: ${b} piani, ${t} attività, ${g} tag, ${f} filtri.`,
+    oneDomainPerLine: "Un dominio per riga",
+    oneIpPerLine: "Un indirizzo IP per riga",
+    itemsSuffix: "$1 elementi",
+    timesSuffix: "$1 volte",
+    daysSuffix: "$1 giorni",
+    description: "Space Station cassetta degli attrezzi leggera",
+    dropToPane: '"Rilascia in questo pannello"',
+    dropImage: '"Rilascia immagini per caricare e inserire"',
+  },
+  "pt-BR": {
+    addFavorite: (name) => `Adicionar ${name} aos favoritos`,
+    removeFavorite: (name) => `Remover ${name} dos favoritos`,
+    recentCount: (n) => `${n} recentes`,
+    weeklyReplacements: (n) => `Esta semana · ${n} substituições`,
+    weekdaysShort: { 一: "Seg", 二: "Ter", 三: "Qua", 四: "Qui", 五: "Sex", 六: "Sáb", 日: "Dom" },
+    weekdaysFull: { 一: "Segunda-feira", 二: "Terça-feira", 三: "Quarta-feira", 四: "Quinta-feira", 五: "Sexta-feira", 六: "Sábado", 日: "Domingo" },
+    months: ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"],
+    formatDate: (m, d, w) => `${dynamicTemplates["pt-BR"].weekdaysFull[w]}, ${d} de ${dynamicTemplates["pt-BR"].months[m - 1]}`,
+    targetLabel: "Alvos",
+    networkLabel: "Rede",
+    copyLabel: "Copiar",
+    moveLabel: "Mover",
+    leftLabel: "Esquerda",
+    rightLabel: "Direita",
+    filterLabel: (name) => `Filtrar ${name}`,
+    availableSize: (size) => `${size} disponíveis`,
+    diffCounts: { 不同: "Diferentes", 仅左: "Só esq.", 仅右: "Só dir.", 相同: "Iguais" },
+    totalLines: (n) => `${n} linhas no total`,
+    lineNumberRange: (n) => `Digite um número de linha de 1 a ${n}`,
+    selectLine: (n, hint) => `Selecionar linha ${n}${hint ? "; arraste ou Shift+clique para várias linhas" : ""}`,
+    characterCount: (n) => `${n} caracteres`,
+    digitCount: (n) => `${n} dígitos`,
+    searchResults: (n) => `Resultados (${n})`,
+    accountCount: (n) => `${n} contas`,
+    docCount: (n) => `${n} documentos`,
+    reachablePct: (n) => `${n}% acessíveis`,
+    exportedBoard: (name) => `Plano "${name}" exportado`,
+    exportedAllBoards: (n) => `Todos os ${n} planos exportados`,
+    importedBoards: (ow, n) => `${n} planos ${ow ? "sobrescritos" : "importados"}`,
+    overwriteBoard: (name) => `Sobrescrever o plano atual "${name}"`,
+    singleBoardSummary: (name, tasks, tags) => `Plano único: "${name}" (${tasks} tarefas, ${tags} tags).`,
+    fullBackupSummary: (b, t, g, f) => `Backup completo: ${b} planos, ${t} tarefas, ${g} tags, ${f} filtros.`,
+    oneDomainPerLine: "Um domínio por linha",
+    oneIpPerLine: "Um endereço IP por linha",
+    itemsSuffix: "$1 itens",
+    timesSuffix: "$1 vezes",
+    daysSuffix: "$1 dias",
+    description: "Space Station caixa de ferramentas leve",
+    dropToPane: '"Soltar neste painel"',
+    dropImage: '"Solte imagens para enviar e inserir"',
+  },
+  "ru-RU": {
+    addFavorite: (name) => `Добавить ${name} в избранное`,
+    removeFavorite: (name) => `Удалить ${name} из избранного`,
+    recentCount: (n) => `Недавние: ${n}`,
+    weeklyReplacements: (n) => `На этой неделе · ${n} замен`,
+    weekdaysShort: { 一: "Пн", 二: "Вт", 三: "Ср", 四: "Чт", 五: "Пт", 六: "Сб", 日: "Вс" },
+    weekdaysFull: { 一: "Понедельник", 二: "Вторник", 三: "Среда", 四: "Четверг", 五: "Пятница", 六: "Суббота", 日: "Воскресенье" },
+    months: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"],
+    formatDate: (m, d, w) => `${dynamicTemplates["ru-RU"].weekdaysFull[w]}, ${d} ${dynamicTemplates["ru-RU"].months[m - 1]}`,
+    targetLabel: "Цели",
+    networkLabel: "Сеть",
+    copyLabel: "Копировать",
+    moveLabel: "Переместить",
+    leftLabel: "Слева",
+    rightLabel: "Справа",
+    filterLabel: (name) => `Фильтр: ${name}`,
+    availableSize: (size) => `Доступно ${size}`,
+    diffCounts: { 不同: "Отличия", 仅左: "Только слева", 仅右: "Только справа", 相同: "Совпадают" },
+    totalLines: (n) => `Всего строк: ${n}`,
+    lineNumberRange: (n) => `Введите номер строки от 1 до ${n}`,
+    selectLine: (n, hint) => `Выбрать строку ${n}${hint ? " (перетащите или Shift+клик для нескольких строк)" : ""}`,
+    characterCount: (n) => `${n} симв.`,
+    digitCount: (n) => `${n} цифр`,
+    searchResults: (n) => `Результаты (${n})`,
+    accountCount: (n) => `Аккаунтов: ${n}`,
+    docCount: (n) => `Документов: ${n}`,
+    reachablePct: (n) => `${n}% доступно`,
+    exportedBoard: (name) => `План «${name}» экспортирован`,
+    exportedAllBoards: (n) => `Экспортированы все ${n} планов`,
+    importedBoards: (ow, n) => `${ow ? "Перезаписано" : "Импортировано"} планов: ${n}`,
+    overwriteBoard: (name) => `Перезаписать текущий план «${name}»`,
+    singleBoardSummary: (name, tasks, tags) => `Один план: «${name}» (задач: ${tasks}, тегов: ${tags}).`,
+    fullBackupSummary: (b, t, g, f) => `Полная копия: планов ${b}, задач ${t}, тегов ${g}, фильтров ${f}.`,
+    oneDomainPerLine: "По одному домену на строку",
+    oneIpPerLine: "По одному IP на строку",
+    itemsSuffix: "$1 шт.",
+    timesSuffix: "$1 раз",
+    daysSuffix: "$1 дн.",
+    description: "Space Station лёгкий набор инструментов",
+    dropToPane: '"Перетащите в эту панель"',
+    dropImage: '"Отпустите, чтобы загрузить и вставить"',
   },
   "ja-JP": {
     addFavorite: (name) => `${name}をお気に入りに追加`,

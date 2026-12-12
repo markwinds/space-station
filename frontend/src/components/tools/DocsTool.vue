@@ -416,19 +416,6 @@ const showOutline = ref(!initialMobile);
 const loadingTree = ref(false);
 const loadingDoc = ref(false);
 let mobileMediaQuery: MediaQueryList | null = null;
-let originalThemeColor: string | null = null;
-
-function setThemeColor(color: string) {
-  const existing = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (existing) {
-    existing.content = color;
-    return;
-  }
-  const meta = document.createElement("meta");
-  meta.name = "theme-color";
-  meta.content = color;
-  document.head.appendChild(meta);
-}
 
 const folders = ref<DocFolder[]>([]);
 const docs = ref<DocMeta[]>([]);
@@ -1050,9 +1037,6 @@ watch(searchQuery, (q) => {
 });
 
 onMounted(() => {
-  const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  originalThemeColor = themeMeta?.content ?? "#edf1f5";
-  setThemeColor("#ffffff");
   mobileMediaQuery = window.matchMedia("(max-width: 860px)");
   isMobile.value = mobileMediaQuery.matches;
   mobileMediaQuery.addEventListener("change", handleMobileMediaChange);
@@ -1061,7 +1045,6 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  if (originalThemeColor) setThemeColor(originalThemeColor);
   mobileMediaQuery?.removeEventListener("change", handleMobileMediaChange);
   window.removeEventListener("keydown", handleKeydown);
   if (autosaveTimer !== undefined) window.clearTimeout(autosaveTimer);
@@ -1654,6 +1637,12 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 860px) {
+  .docs-workspace {
+    position: fixed;
+    inset: 0;
+    padding-top: 0;
+  }
+
   .docs-sidebar.is-drawer {
     position: fixed;
     top: 0;
@@ -1697,10 +1686,21 @@ onBeforeUnmount(() => {
   }
 
   .docs-header {
-    height: 48px;
-    flex: 0 0 48px;
-    padding: 0 10px;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    height: calc(48px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 10px 0;
     gap: 8px;
+    background: #ffffff;
+    box-sizing: border-box;
+  }
+
+  .docs-body {
+    padding-top: calc(48px + env(safe-area-inset-top, 0px));
+    box-sizing: border-box;
   }
 
   .docs-header-left {
