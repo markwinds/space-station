@@ -11,6 +11,12 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
 #endif
 
 namespace spacestation::files
@@ -152,6 +158,93 @@ void ReplaceFileAtomic(const std::filesystem::path& source,
     std::filesystem::rename(source, destination, error);
 #endif
 }
+
+std::string ToLowerAscii(std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(), [](const unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return value;
+}
+
+bool EndsWith(const std::string& text, const std::string& suffix)
+{
+    return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::string StripArchiveExtension(const std::string& filename)
+{
+    const auto lower = ToLowerAscii(filename);
+    for (const char* suffix : {".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".zip", ".tar"})
+    {
+        const std::string s(suffix);
+        if (EndsWith(lower, s) && filename.size() > s.size())
+        {
+            return filename.substr(0, filename.size() - s.size());
+        }
+    }
+    return filename + "-extracted";
+}
+
+bool IsSupportedArchiveName(const std::string& filename)
+{
+    const auto lower = ToLowerAscii(filename);
+    return EndsWith(lower, ".zip") || EndsWith(lower, ".tar") || EndsWith(lower, ".tar.gz") ||
+           EndsWith(lower, ".tgz") || EndsWith(lower, ".tar.bz2") || EndsWith(lower, ".tar.xz");
+}
+
+#ifndef _WIN32
+int RunProcessSync(const std::vector<std::string>& args, const std::string& work_dir = {})
+{
+    if (args.empty()) throw std::invalid_argument("空命令。");
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+    argv.push_back(nullptr);
+
+    if (work_dir.empty())
+    {
+        pid_t pid = 0;
+        const int rc = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
+        if (rc != 0) throw std::runtime_error("启动外部命令失败：" + args[0]);
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0)
+        {
+            if (errno != EINTR) throw std::runtime_error("等待命令执行失败：" + args[0]);
+        }
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+
+    const pid_t pid = fork();
+    if (pid < 0) throw std::runtime_error("创建子进程失败。");
+    if (pid == 0)
+    {
+        if (chdir(work_dir.c_str()) != 0) _exit(127);
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+    {
+        if (errno != EINTR) throw std::runtime_error("等待命令执行失败：" + args[0]);
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+void SpawnDetached(const std::vector<std::string>& args)
+{
+    if (args.empty()) return;
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+    argv.push_back(nullptr);
+    pid_t pid = 0;
+    const int rc = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
+    if (rc != 0) throw std::runtime_error("无法启动系统命令：" + args[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+}
+#endif
 } // namespace
 
 std::shared_ptr<std::mutex> FileManagerService::UploadLock(const std::string& upload_id) const
@@ -341,8 +434,102 @@ Json FileManagerService::List(const std::string& path) const
         {"availableBytes", space_error ? 0 : space.available},
         {"trashSupported", TrashSupported()},
         {"breadcrumbs", Breadcrumbs(directory)},
+        {"volumes", Volumes()},
         {"items", std::move(items)},
     };
+}
+
+Json FileManagerService::Volumes() const
+{
+    Json volumes = Json::array();
+#ifdef __APPLE__
+    const std::filesystem::path root_dir("/Volumes");
+    std::error_code err;
+    for (std::filesystem::directory_iterator it(root_dir, std::filesystem::directory_options::skip_permission_denied, err), end;
+         it != end; it.increment(err))
+    {
+        if (err)
+        {
+            err.clear();
+            continue;
+        }
+        const auto& entry = *it;
+        const auto name = entry.path().filename().string();
+        if (name.empty() || name.front() == '.') continue;
+        std::error_code canon_err;
+        const auto canonical = std::filesystem::canonical(entry.path(), canon_err);
+        if (canon_err || !std::filesystem::is_directory(canonical, canon_err)) continue;
+        if (canonical == std::filesystem::path("/")) continue;
+        std::error_code sp_err;
+        const auto sp = std::filesystem::space(canonical, sp_err);
+        volumes.push_back({
+            {"label", name},
+            {"path", canonical.string()},
+            {"availableBytes", sp_err ? 0 : sp.available},
+            {"totalBytes", sp_err ? 0 : sp.capacity},
+        });
+    }
+#elif defined(_WIN32)
+    wchar_t buffer[512] = {};
+    const DWORD len = GetLogicalDriveStringsW(static_cast<DWORD>(std::size(buffer) - 1), buffer);
+    for (const wchar_t* p = buffer; p < buffer + len && *p; p += wcslen(p) + 1)
+    {
+        const std::filesystem::path drive(p);
+        std::error_code sp_err;
+        const auto sp = std::filesystem::space(drive, sp_err);
+        auto label = drive.string();
+        if (!label.empty() && label.back() == '\\') label.pop_back();
+        volumes.push_back({
+            {"label", label},
+            {"path", drive.string()},
+            {"availableBytes", sp_err ? 0 : sp.available},
+            {"totalBytes", sp_err ? 0 : sp.capacity},
+        });
+    }
+#else
+    std::vector<std::filesystem::path> roots = {"/mnt", "/media"};
+    if (const char* user = std::getenv("USER"); user && *user)
+    {
+        roots.emplace_back(std::filesystem::path("/media") / user);
+        roots.emplace_back(std::filesystem::path("/run/media") / user);
+    }
+    std::vector<std::string> seen;
+    for (const auto& base : roots)
+    {
+        std::error_code err;
+        if (!std::filesystem::is_directory(base, err)) continue;
+        for (std::filesystem::directory_iterator it(base, std::filesystem::directory_options::skip_permission_denied, err), end;
+             it != end; it.increment(err))
+        {
+            if (err)
+            {
+                err.clear();
+                continue;
+            }
+            const auto& entry = *it;
+            const auto name = entry.path().filename().string();
+            if (name.empty() || name.front() == '.') continue;
+            std::error_code canon_err;
+            const auto canonical = std::filesystem::canonical(entry.path(), canon_err);
+            if (canon_err || !std::filesystem::is_directory(canonical, canon_err)) continue;
+            const auto path_str = canonical.string();
+            if (std::find(seen.begin(), seen.end(), path_str) != seen.end()) continue;
+            seen.push_back(path_str);
+            std::error_code sp_err;
+            const auto sp = std::filesystem::space(canonical, sp_err);
+            volumes.push_back({
+                {"label", name},
+                {"path", path_str},
+                {"availableBytes", sp_err ? 0 : sp.available},
+                {"totalBytes", sp_err ? 0 : sp.capacity},
+            });
+        }
+    }
+#endif
+    std::sort(volumes.begin(), volumes.end(), [](const Json& left, const Json& right) {
+        return ToLowerAscii(left.value("label", "")) < ToLowerAscii(right.value("label", ""));
+    });
+    return volumes;
 }
 
 void FileManagerService::CreateDirectory(const std::string& parent, const std::string& name) const
@@ -353,6 +540,20 @@ void FileManagerService::CreateDirectory(const std::string& parent, const std::s
     {
         if (!error) throw std::runtime_error("同名文件或文件夹已存在。");
         throw FileSystemError("新建文件夹", destination, error);
+    }
+}
+
+void FileManagerService::CreateFile(const std::string& parent, const std::string& name) const
+{
+    const auto destination = ResolveDirectory(parent) / ValidateName(name);
+    if (EntryExists(destination, "检查目标文件"))
+    {
+        throw std::runtime_error("同名文件或文件夹已存在。");
+    }
+    std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+    if (!output)
+    {
+        throw std::runtime_error("新建文件失败：" + destination.string());
     }
 }
 
@@ -628,5 +829,254 @@ std::filesystem::path FileManagerService::DownloadPath(const std::string& path) 
         throw std::invalid_argument("只能下载普通文件。");
     }
     return resolved;
+}
+
+Json FileManagerService::ReadTextContent(const std::string& path, const std::size_t max_bytes) const
+{
+    const auto resolved = ResolveEntry(path);
+    if (!std::filesystem::is_regular_file(resolved))
+    {
+        throw std::invalid_argument("只能预览普通文件。");
+    }
+    std::error_code size_err;
+    const auto file_size = std::filesystem::file_size(resolved, size_err);
+    if (size_err) throw FileSystemError("读取文件", resolved, size_err);
+
+    const std::size_t read_limit = std::min<std::size_t>(static_cast<std::size_t>(file_size), max_bytes);
+    std::ifstream input(resolved, std::ios::binary);
+    if (!input) throw std::runtime_error("无法打开文件：" + resolved.string());
+
+    std::string buffer(read_limit, '\0');
+    if (read_limit > 0)
+    {
+        input.read(buffer.data(), static_cast<std::streamsize>(read_limit));
+        buffer.resize(static_cast<std::size_t>(input.gcount()));
+    }
+
+    const std::size_t sample_len = std::min<std::size_t>(buffer.size(), 8192);
+    std::size_t control_chars = 0;
+    bool binary = false;
+    for (std::size_t i = 0; i < sample_len; ++i)
+    {
+        const auto byte = static_cast<unsigned char>(buffer[i]);
+        if (byte == 0)
+        {
+            binary = true;
+            break;
+        }
+        if (byte < 7 || (byte > 13 && byte < 32) || byte == 127) ++control_chars;
+    }
+    if (!binary && sample_len > 0 && static_cast<double>(control_chars) / static_cast<double>(sample_len) > 0.1)
+    {
+        binary = true;
+    }
+
+    return {
+        {"ok", true},
+        {"path", resolved.string()},
+        {"name", resolved.filename().string()},
+        {"size", file_size},
+        {"modifiedAt", ModifiedAtMilliseconds(resolved)},
+        {"binary", binary},
+        {"truncated", file_size > max_bytes},
+        {"content", binary ? std::string() : buffer},
+    };
+}
+
+Json FileManagerService::WriteTextContent(const std::string& path, const std::string_view content) const
+{
+    const auto resolved = ResolveEntry(path);
+    if (!std::filesystem::is_regular_file(resolved))
+    {
+        throw std::invalid_argument("只能编辑普通文件。");
+    }
+    const auto temporary = UniqueTempSibling(resolved, "edit");
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output) throw std::runtime_error("无法创建临时文件。");
+        output.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!output)
+        {
+            std::error_code cleanup_err;
+            std::filesystem::remove(temporary, cleanup_err);
+            throw std::runtime_error("保存文件失败。");
+        }
+    }
+    std::error_code replace_err;
+    ReplaceFileAtomic(temporary, resolved, replace_err);
+    if (replace_err)
+    {
+        std::error_code cleanup_err;
+        std::filesystem::remove(temporary, cleanup_err);
+        throw FileSystemError("保存文件", resolved, replace_err);
+    }
+    std::error_code size_err;
+    const auto file_size = std::filesystem::file_size(resolved, size_err);
+    return {
+        {"ok", true},
+        {"size", size_err ? content.size() : file_size},
+        {"modifiedAt", ModifiedAtMilliseconds(resolved)},
+    };
+}
+
+void FileManagerService::RevealInSystem(const std::string& path) const
+{
+    const auto resolved = ResolveEntry(path);
+#ifdef __APPLE__
+    SpawnDetached({"/usr/bin/open", "-R", resolved.string()});
+#elif defined(_WIN32)
+    const std::wstring arg = L"/select,\"" + resolved.wstring() + L"\"";
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+#else
+    const auto folder = std::filesystem::is_directory(resolved) ? resolved : resolved.parent_path();
+    SpawnDetached({"xdg-open", folder.string()});
+#endif
+}
+
+void FileManagerService::OpenWithSystem(const std::string& path) const
+{
+    const auto resolved = ResolveEntry(path);
+#ifdef __APPLE__
+    SpawnDetached({"/usr/bin/open", resolved.string()});
+#elif defined(_WIN32)
+    ShellExecuteW(nullptr, L"open", resolved.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+    SpawnDetached({"xdg-open", resolved.string()});
+#endif
+}
+
+Json FileManagerService::Compress(const std::vector<std::string>& sources, const std::string& archive_name) const
+{
+    if (sources.empty()) throw std::invalid_argument("请选择要压缩的文件或文件夹。");
+    std::vector<std::filesystem::path> resolved_sources;
+    resolved_sources.reserve(sources.size());
+    std::filesystem::path parent;
+    for (const auto& src_text : sources)
+    {
+        const auto resolved = ResolveEntry(src_text);
+        if (IsFileSystemRoot(resolved)) throw std::invalid_argument("不能压缩文件系统根目录。");
+        if (parent.empty()) parent = resolved.parent_path();
+        else if (resolved.parent_path() != parent) throw std::invalid_argument("压缩项目必须位于同一目录。");
+        resolved_sources.push_back(resolved);
+    }
+
+    std::string final_name = archive_name;
+    if (final_name.empty())
+    {
+        final_name = resolved_sources.size() == 1
+                         ? (resolved_sources.front().filename().string() + ".zip")
+                         : "archive.zip";
+    }
+    ValidateName(final_name);
+    const auto lower_name = ToLowerAscii(final_name);
+    if (!EndsWith(lower_name, ".zip") && !EndsWith(lower_name, ".tar.gz") && !EndsWith(lower_name, ".tgz"))
+    {
+        final_name += ".zip";
+    }
+    auto destination = parent / final_name;
+    if (EntryExists(destination, "检查压缩包路径"))
+    {
+        destination = KeepBothPath(destination, false);
+    }
+
+#ifdef _WIN32
+    throw std::runtime_error("当前系统暂不支持压缩操作。");
+#else
+    const bool is_zip = EndsWith(ToLowerAscii(destination.filename().string()), ".zip");
+    int exit_code = -1;
+#ifdef __APPLE__
+    std::vector<std::string> cmd = {"/usr/bin/tar", "-a", "-c", "-f", destination.string(), "-C", parent.string(), "--"};
+    for (const auto& item : resolved_sources) cmd.push_back(item.filename().string());
+    exit_code = RunProcessSync(cmd);
+#else
+    if (is_zip)
+    {
+        std::vector<std::string> cmd = {"zip", "-r", "-q", destination.string(), "--"};
+        for (const auto& item : resolved_sources) cmd.push_back(item.filename().string());
+        exit_code = RunProcessSync(cmd, parent.string());
+    }
+    else
+    {
+        std::vector<std::string> cmd = {"tar", "-c", "-z", "-f", destination.string(), "-C", parent.string(), "--"};
+        for (const auto& item : resolved_sources) cmd.push_back(item.filename().string());
+        exit_code = RunProcessSync(cmd);
+    }
+#endif
+    (void)is_zip;
+    if (exit_code != 0)
+    {
+        std::error_code cleanup_err;
+        std::filesystem::remove(destination, cleanup_err);
+        throw std::runtime_error("压缩失败，请确认目标目录可写。");
+    }
+#endif
+    return {
+        {"ok", true},
+        {"path", destination.string()},
+        {"name", destination.filename().string()},
+    };
+}
+
+Json FileManagerService::Extract(const std::string& archive_path, const bool to_subfolder) const
+{
+    const auto resolved = ResolveEntry(archive_path);
+    if (!std::filesystem::is_regular_file(resolved))
+    {
+        throw std::invalid_argument("只能解压压缩包文件。");
+    }
+    const auto filename = resolved.filename().string();
+    if (!IsSupportedArchiveName(filename))
+    {
+        throw std::invalid_argument("暂仅支持解压 .zip、.tar、.tar.gz、.tgz、.tar.bz2、.tar.xz 格式。");
+    }
+    auto target_dir = resolved.parent_path();
+    bool created_dir = false;
+    if (to_subfolder)
+    {
+        target_dir = resolved.parent_path() / ValidateName(StripArchiveExtension(filename));
+        if (EntryExists(target_dir, "检查解压目录"))
+        {
+            target_dir = KeepBothPath(target_dir, true);
+        }
+        std::error_code mkdir_err;
+        if (!std::filesystem::create_directory(target_dir, mkdir_err))
+        {
+            throw FileSystemError("创建解压目录", target_dir, mkdir_err);
+        }
+        created_dir = true;
+    }
+
+#ifdef _WIN32
+    throw std::runtime_error("当前系统暂不支持解压操作。");
+#else
+    int exit_code = -1;
+#ifdef __APPLE__
+    exit_code = RunProcessSync({"/usr/bin/tar", "-x", "-f", resolved.string(), "-C", target_dir.string()});
+#else
+    const bool is_zip = EndsWith(ToLowerAscii(filename), ".zip");
+    if (is_zip)
+    {
+        exit_code = RunProcessSync({"unzip", "-q", "-o", resolved.string(), "-d", target_dir.string()});
+    }
+    else
+    {
+        exit_code = RunProcessSync({"tar", "-x", "-f", resolved.string(), "-C", target_dir.string()});
+    }
+#endif
+    if (exit_code != 0)
+    {
+        if (created_dir)
+        {
+            std::error_code cleanup_err;
+            std::filesystem::remove_all(target_dir, cleanup_err);
+        }
+        throw std::runtime_error("解压失败，文件可能已损坏或受密码保护。");
+    }
+#endif
+    return {
+        {"ok", true},
+        {"targetDir", target_dir.string()},
+        {"name", target_dir.filename().string()},
+    };
 }
 } // namespace spacestation::files
