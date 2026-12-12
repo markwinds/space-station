@@ -51,13 +51,17 @@ nlohmann::json DisplayServerConfig(const ServerConfig& config)
     return result;
 }
 
+std::int64_t NowMilliseconds()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
 std::string JobId()
 {
     static std::atomic<std::uint64_t> sequence{0};
-    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                         std::chrono::system_clock::now().time_since_epoch())
-                         .count();
-    return std::to_string(now) + "-" + std::to_string(++sequence);
+    return std::to_string(NowMilliseconds()) + "-" + std::to_string(++sequence);
 }
 
 nlohmann::json ProgressJson(const FileProgress& progress)
@@ -70,6 +74,8 @@ nlohmann::json ProgressJson(const FileProgress& progress)
             {"uploadedBytes", progress.uploaded_bytes},
             {"wireBytes", progress.wire_bytes},
             {"compressedChunks", progress.compressed_chunks},
+            {"bytesPerSec", progress.bytes_per_sec},
+            {"durationMs", progress.duration_ms},
             {"compressionMode", progress.compression_mode},
             {"error", progress.error}};
 }
@@ -101,6 +107,13 @@ TransferManager::~TransferManager()
     }
     for (auto& [id, job] : jobs_)
     {
+        if (job->cancel_token)
+        {
+            job->cancel_token->Cancel();
+        }
+    }
+    for (auto& [id, job] : jobs_)
+    {
         if (job->thread.joinable())
         {
             job->thread.join();
@@ -115,11 +128,27 @@ nlohmann::json TransferManager::JobJson(const Job& job)
     {
         files.push_back(ProgressJson(file));
     }
-    return {{"id", job.id}, {"status", job.status}, {"error", job.error}, {"files", files}};
+    const auto end_time = job.finished_at > 0 ? job.finished_at : (job.started_at > 0 ? NowMilliseconds() : 0);
+    const auto duration_ms = (job.started_at > 0 && end_time >= job.started_at) ? (end_time - job.started_at) : 0;
+    return {{"id", job.id},
+            {"status", job.status},
+            {"targetHost", job.target_host},
+            {"targetPort", job.target_port},
+            {"tlsEnabled", job.tls_enabled},
+            {"compressionMode", job.compression_mode},
+            {"chunkSize", job.chunk_size},
+            {"requestFiles", job.request_files},
+            {"createdAt", job.created_at},
+            {"startedAt", job.started_at},
+            {"finishedAt", job.finished_at},
+            {"durationMs", duration_ms},
+            {"error", job.error},
+            {"files", files}};
 }
 
 nlohmann::json TransferManager::State() const
 {
+    const auto app = config_store_.Load();
     std::lock_guard lock(mutex_);
     auto jobs = nlohmann::json::array();
     for (const auto& [id, job] : jobs_)
@@ -131,6 +160,10 @@ nlohmann::json TransferManager::State() const
     });
     return {{"server", DisplayServerConfig(server_config_)},
             {"serverRunning", server_ && server_->Running()},
+            {"defaultTls",
+             {{"certificatePath", DisplayPath(app.certificate_path)},
+              {"privateKeyPath", DisplayPath(app.private_key_path)},
+              {"trustedRootCertificatePath", DisplayPath(app.trusted_root_certificate_path)}}},
             {"jobs", jobs}};
 }
 
@@ -220,52 +253,76 @@ nlohmann::json TransferManager::StartClientJob(const nlohmann::json& json)
     auto config = ClientConfigFromJson(json, ConfigStore::DefaultDataPath().parent_path());
     auto job = std::make_unique<Job>();
     job->id = JobId();
+    job->target_host = config.host;
+    job->target_port = config.port;
+    job->tls_enabled = config.tls_enabled;
+    job->compression_mode = config.compression_mode;
+    job->chunk_size = config.chunk_size;
+    job->created_at = NowMilliseconds();
+    for (const auto& file : config.files)
+    {
+        job->request_files.push_back(file.string());
+    }
     const auto id = job->id;
     auto* job_ptr = job.get();
+    auto cancel_token = job->cancel_token;
     {
         std::lock_guard lock(mutex_);
         jobs_[id] = std::move(job);
     }
     try
     {
-        job_ptr->thread = std::thread([this, job_ptr, config = std::move(config)]() mutable {
+        job_ptr->thread = std::thread([this, job_ptr, cancel_token, config = std::move(config)]() mutable {
             {
                 std::lock_guard lock(mutex_);
                 job_ptr->status = "running";
+                job_ptr->started_at = NowMilliseconds();
             }
             try
             {
                 Client client(std::move(config));
-                const auto results = client.Send([this, job_ptr](const FileProgress& progress) {
-                    std::lock_guard lock(mutex_);
-                    const auto found = std::find_if(job_ptr->files.begin(), job_ptr->files.end(), [&](const auto& item) {
-                        return item.file_id == progress.file_id;
-                    });
-                    if (found == job_ptr->files.end())
-                    {
-                        job_ptr->files.push_back(progress);
-                    }
-                    else
-                    {
-                        *found = progress;
-                    }
-                });
+                const auto results = client.Send(
+                    [this, job_ptr](const FileProgress& progress) {
+                        std::lock_guard lock(mutex_);
+                        const auto found = std::find_if(job_ptr->files.begin(), job_ptr->files.end(), [&](const auto& item) {
+                            return item.file_id == progress.file_id;
+                        });
+                        if (found == job_ptr->files.end())
+                        {
+                            job_ptr->files.push_back(progress);
+                        }
+                        else
+                        {
+                            *found = progress;
+                        }
+                    },
+                    cancel_token);
                 std::lock_guard lock(mutex_);
                 job_ptr->files = results;
-                const auto failed = std::find_if(results.begin(), results.end(), [](const auto& item) {
-                    return !item.error.empty();
-                });
-                job_ptr->status = failed == results.end() ? "completed" : "failed";
-                if (failed != results.end())
+                job_ptr->finished_at = NowMilliseconds();
+                if (cancel_token && cancel_token->IsCancelled())
                 {
-                    job_ptr->error = failed->error;
+                    job_ptr->status = "cancelled";
+                    job_ptr->error = "传输任务已取消";
+                }
+                else
+                {
+                    const auto failed = std::find_if(results.begin(), results.end(), [](const auto& item) {
+                        return !item.error.empty();
+                    });
+                    job_ptr->status = failed == results.end() ? "completed" : "failed";
+                    if (failed != results.end())
+                    {
+                        job_ptr->error = failed->error;
+                    }
                 }
                 job_ptr->finished = true;
             }
             catch (const std::exception& error)
             {
                 std::lock_guard lock(mutex_);
-                job_ptr->status = "failed";
+                job_ptr->finished_at = NowMilliseconds();
+                job_ptr->status = (cancel_token && cancel_token->IsCancelled()) ? "cancelled" : "failed";
                 job_ptr->error = error.what();
                 job_ptr->finished = true;
             }
@@ -274,11 +331,101 @@ nlohmann::json TransferManager::StartClientJob(const nlohmann::json& json)
     catch (const std::exception& error)
     {
         std::lock_guard lock(mutex_);
+        job_ptr->finished_at = NowMilliseconds();
         job_ptr->status = "failed";
         job_ptr->error = error.what();
         job_ptr->finished = true;
         throw;
     }
     return {{"ok", true}, {"jobId", id}};
+}
+
+nlohmann::json TransferManager::TestClientConnection(const nlohmann::json& json) const
+{
+    auto config = ClientConfigFromJson(json, ConfigStore::DefaultDataPath().parent_path());
+    return Client::TestConnection(config);
+}
+
+nlohmann::json TransferManager::CancelClientJob(const std::string& id)
+{
+    std::shared_ptr<CancelToken> token;
+    {
+        std::lock_guard lock(mutex_);
+        const auto found = jobs_.find(id);
+        if (found == jobs_.end())
+        {
+            throw std::runtime_error("未找到指定的传输任务");
+        }
+        if (found->second->finished)
+        {
+            return {{"ok", true}, {"status", found->second->status}};
+        }
+        token = found->second->cancel_token;
+    }
+    if (token)
+    {
+        token->Cancel();
+    }
+    return {{"ok", true}, {"cancelling", true}};
+}
+
+nlohmann::json TransferManager::DeleteClientJob(const std::string& id)
+{
+    std::thread to_join;
+    {
+        std::lock_guard lock(mutex_);
+        const auto found = jobs_.find(id);
+        if (found == jobs_.end())
+        {
+            return {{"ok", true}};
+        }
+        if (!found->second->finished)
+        {
+            throw std::runtime_error("运行中的任务请先取消再删除");
+        }
+        if (found->second->thread.joinable())
+        {
+            to_join = std::move(found->second->thread);
+        }
+        jobs_.erase(found);
+    }
+    if (to_join.joinable())
+    {
+        to_join.join();
+    }
+    return {{"ok", true}};
+}
+
+nlohmann::json TransferManager::ClearFinishedJobs()
+{
+    std::vector<std::thread> to_join;
+    std::size_t removed = 0;
+    {
+        std::lock_guard lock(mutex_);
+        for (auto it = jobs_.begin(); it != jobs_.end();)
+        {
+            if (it->second->finished)
+            {
+                if (it->second->thread.joinable())
+                {
+                    to_join.push_back(std::move(it->second->thread));
+                }
+                it = jobs_.erase(it);
+                ++removed;
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+    for (auto& thread : to_join)
+    {
+        if (thread.joinable())
+        {
+            thread.join();
+        }
+    }
+    return {{"ok", true}, {"removed", removed}};
 }
 } // namespace spacestation::transfer

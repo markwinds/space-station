@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -56,8 +57,24 @@ struct FileProgress
     std::uint64_t uploaded_bytes = 0;
     std::uint64_t wire_bytes = 0;
     std::uint64_t compressed_chunks = 0;
+    std::uint64_t bytes_per_sec = 0;
+    std::uint64_t duration_ms = 0;
     std::string compression_mode = "none";
     std::string error;
+};
+
+struct CancelToken
+{
+    std::atomic<bool> cancelled{false};
+    std::mutex mutex;
+    std::intptr_t active_socket = -1;
+
+    bool IsCancelled() const
+    {
+        return cancelled.load(std::memory_order_acquire);
+    }
+
+    void Cancel();
 };
 
 using ProgressCallback = std::function<void(const FileProgress&)>;
@@ -89,7 +106,9 @@ class Client
 {
   public:
     explicit Client(ClientConfig config);
-    std::vector<FileProgress> Send(const ProgressCallback& callback = {});
+    std::vector<FileProgress> Send(const ProgressCallback& callback = {},
+                                   const std::shared_ptr<CancelToken>& cancel = {});
+    static nlohmann::json TestConnection(const ClientConfig& config);
 
   private:
     ClientConfig config_;
