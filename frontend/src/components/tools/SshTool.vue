@@ -402,7 +402,7 @@
 <script setup lang="ts">
 import type { Terminal } from "@xterm/xterm";
 import { AddOutline, CloseOutline, MenuOutline } from "@vicons/ionicons5";
-import { NButton, NConfigProvider, NDropdown, NIcon, NInput, useMessage } from "naive-ui";
+import { NButton, NConfigProvider, NDropdown, NIcon, NInput, useDialog, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
 import {
@@ -485,6 +485,7 @@ import {
 } from "./ssh/sshTypes";
 
 const message = useMessage();
+const dialog = useDialog();
 const route = useRoute();
 const { mobileViewportStyle } = useMobileVisualViewport();
 
@@ -910,7 +911,19 @@ async function saveHost() {
 }
 
 async function deleteHost() {
-  if (!window.confirm(`确定删除远程主机“${hostDraft.name}”吗？凭据库中的共享凭据会保留。`)) return;
+  const confirmed = await new Promise<boolean>((resolve) => {
+    dialog.warning({
+      title: "删除远程主机",
+      content: `确定删除远程主机“${hostDraft.name}”吗？凭据库中的共享凭据会保留。`,
+      positiveText: "删除",
+      negativeText: "取消",
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    });
+  });
+  if (!confirmed) return;
   try {
     const removedId = editingId.value;
     const next = hosts.value.filter((host) => host.id !== removedId);

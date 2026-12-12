@@ -197,7 +197,10 @@ watch(
   z-index: 1500;
   width: 100vw;
   height: 100dvh;
-  background: #e9eef2;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: #f9fbfc;
+  box-sizing: border-box;
 }
 
 .doc-img-back-btn {

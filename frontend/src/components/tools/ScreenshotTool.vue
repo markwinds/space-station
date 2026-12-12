@@ -18,20 +18,20 @@
       </template>
 
       <template #source-actions>
-        <button class="primary-action" type="button" :disabled="capturing" @click="captureScreen">
+        <button v-if="canCaptureScreen" class="primary-action" type="button" :disabled="capturing" @click="captureScreen">
           <n-icon><CameraOutline /></n-icon>
           {{ capturing ? "正在截取…" : "截取浏览器" }}
         </button>
-        <button type="button" :disabled="capturing" @click="fileInput?.click()">
+        <button :class="{ 'primary-action': !canCaptureScreen }" type="button" :disabled="capturing" @click="fileInput?.click()">
           <n-icon><CloudUploadOutline /></n-icon>
           导入图片
         </button>
-        <label class="capture-option" title="取帧前隐藏本工具界面">
+        <label v-if="canCaptureScreen" class="capture-option" title="取帧前隐藏本工具界面">
           <input v-model="hideUiDuringCapture" type="checkbox" :disabled="capturing" @change="saveCapturePreferences" />
           <n-icon><EyeOffOutline /></n-icon>
           <span>隐藏界面</span>
         </label>
-        <label class="capture-delay" title="选择捕获目标后的等待时间">
+        <label v-if="canCaptureScreen" class="capture-delay" title="选择捕获目标后的等待时间">
           <n-icon><TimerOutline /></n-icon>
           <select v-model.number="captureDelaySeconds" :disabled="capturing" aria-label="截图倒计时" @change="saveCapturePreferences">
             <option v-for="option in captureDelayOptions" :key="option.value" :value="option.value">
@@ -58,16 +58,16 @@
           <div class="empty-illustration" aria-hidden="true">
             <n-icon size="52"><ScanOutline /></n-icon>
           </div>
-          <h2>截取浏览器内容后直接标注</h2>
-          <p>系统会让你选择一个标签页、窗口或屏幕。截图只在当前浏览器中处理，不会上传到服务器。</p>
+          <h2>{{ canCaptureScreen ? "截取浏览器内容后直接标注" : "打开图片进行本地标注" }}</h2>
+          <p>{{ canCaptureScreen ? "系统会让你选择一个标签页、窗口或屏幕。截图只在当前浏览器中处理，不会上传到服务器。" : "图片只在当前浏览器本地处理，支持框选、箭头、马赛克、文字和裁剪，不会上传到服务器。" }}</p>
           <div class="empty-actions">
-            <button class="primary-action large" type="button" :disabled="capturing" @click="captureScreen">
+            <button v-if="canCaptureScreen" class="primary-action large" type="button" :disabled="capturing" @click="captureScreen">
               <n-icon><CameraOutline /></n-icon>
               {{ capturing ? "等待浏览器授权…" : "开始截屏" }}
             </button>
-            <button class="large" type="button" @click="fileInput?.click()">打开已有图片</button>
+            <button :class="['large', { 'primary-action': !canCaptureScreen }]" type="button" @click="fileInput?.click()">打开已有图片</button>
           </div>
-          <small>提示：截网页时直接选择目标标签页；截整个屏幕时可配置倒计时，并按需隐藏当前界面。</small>
+          <small v-if="canCaptureScreen">提示：截网页时直接选择目标标签页；截整个屏幕时可配置倒计时，并按需隐藏当前界面。</small>
         </section>
       </template>
     </ImageAnnotationEditor>
@@ -105,6 +105,7 @@ const capturePreferencesKey = "space-station:screenshot-capture-preferences";
 
 const message = useMessage();
 const dialog = useDialog();
+const canCaptureScreen = typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getDisplayMedia);
 const editorRef = ref<InstanceType<typeof ImageAnnotationEditor> | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const documentStatus = ref("本地截图与标注");
@@ -186,7 +187,6 @@ async function captureScreen() {
     output.getContext("2d")?.drawImage(video, 0, 0);
     captureUiHidden.value = false;
     await editorRef.value?.loadFromUrl(output.toDataURL("image/png"), true);
-    if (!unmounted) message.success("截图已载入，可以开始框选和标注。");
   } catch (error) {
     if (!unmounted && (error as DOMException)?.name !== "NotAllowedError") {
       message.error(error instanceof Error ? error.message : "截屏失败。");
@@ -303,7 +303,6 @@ async function loadFile(event: Event) {
   }
   try {
     await editorRef.value?.loadFromUrl(await readAsDataUrl(file), true);
-    message.success(`已打开 ${file.name}`);
   } catch (error) {
     message.error(error instanceof Error ? error.message : "图片读取失败。");
   }
@@ -322,6 +321,10 @@ function readAsDataUrl(file: Blob) {
 <style scoped>
 .shot-app {
   height: 100dvh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: #f9fbfc;
+  box-sizing: border-box;
   overflow: hidden;
 }
 

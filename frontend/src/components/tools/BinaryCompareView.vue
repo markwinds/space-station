@@ -141,7 +141,7 @@ const rowHeight = 24;
 const overscanRows = 8;
 const maximumSpacerHeight = 8_000_000;
 const viewport = ref<HTMLElement | null>(null);
-const bytesPerRow = ref(16);
+const bytesPerRow = ref(typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches ? 8 : 16);
 const offsetInput = ref("");
 const scrollTop = ref(0);
 const viewportHeight = ref(480);
@@ -588,6 +588,17 @@ defineExpose({ goToDifference, jumpToOffset });
     gap: 8px;
     overflow-x: auto;
     white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .binary-view-controls select,
+  .binary-view-controls input,
+  .binary-view-controls button {
+    height: 30px;
+  }
+
+  .hex-viewport {
+    -webkit-overflow-scrolling: touch;
   }
 }
 </style>

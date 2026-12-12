@@ -69,7 +69,10 @@
             <template #icon><n-icon><DownloadOutline /></n-icon></template>
             下载
           </n-button>
-          <n-button size="tiny" quaternary :disabled="!leftSource.size" @click="clearSide('left')">清空</n-button>
+          <n-button size="tiny" quaternary :disabled="!leftSource.size" title="清空左侧" @click="clearSide('left')">
+            <template #icon><n-icon><TrashOutline /></n-icon></template>
+            清空
+          </n-button>
           <input ref="leftFileInput" type="file" @change="loadFile($event, 'left')" />
         </div>
       </section>
@@ -89,7 +92,10 @@
             <template #icon><n-icon><DownloadOutline /></n-icon></template>
             下载
           </n-button>
-          <n-button size="tiny" quaternary :disabled="!rightSource.size" @click="clearSide('right')">清空</n-button>
+          <n-button size="tiny" quaternary :disabled="!rightSource.size" title="清空右侧" @click="clearSide('right')">
+            <template #icon><n-icon><TrashOutline /></n-icon></template>
+            清空
+          </n-button>
           <input ref="rightFileInput" type="file" @change="loadFile($event, 'right')" />
         </div>
       </section>
@@ -137,6 +143,7 @@ import {
   DownloadOutline,
   FolderOpenOutline,
   SwapHorizontalOutline,
+  TrashOutline,
 } from "@vicons/ionicons5";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
@@ -231,6 +238,14 @@ onMounted(async () => {
   await nextTick();
   if (!editorContainer.value) return;
 
+  let narrowMediaQuery: MediaQueryList | null = null;
+  const handleNarrowChange = (event: MediaQueryListEvent) => {
+    diffEditor?.updateOptions({ renderSideBySide: !event.matches });
+  };
+  narrowMediaQuery = window.matchMedia("(max-width: 760px)");
+  narrowMediaQuery.addEventListener("change", handleNarrowChange);
+  disposables.push({ dispose: () => narrowMediaQuery?.removeEventListener("change", handleNarrowChange) });
+
   leftModel = monaco.editor.createModel("", "plaintext", monaco.Uri.parse("inmemory://space-station/compare/left.txt"));
   rightModel = monaco.editor.createModel("", "plaintext", monaco.Uri.parse("inmemory://space-station/compare/right.txt"));
   diffEditor = monaco.editor.createDiffEditor(editorContainer.value, {
@@ -245,7 +260,7 @@ onMounted(async () => {
     originalEditable: true,
     renderGutterMenu: true,
     renderMarginRevertIcon: true,
-    renderSideBySide: true,
+    renderSideBySide: !narrowMediaQuery.matches,
     scrollBeyondLastLine: false,
     smoothScrolling: true,
     useInlineViewWhenSpaceIsLimited: true,
@@ -395,7 +410,7 @@ async function loadSelectedFile(file: File, side: CompareSide, announceBinary: b
     if (token !== loadTokens[side] || !prepared) return;
     if (prepared.kind === "binary") {
       setBinarySide(side, prepared.file);
-      if (announceBinary) message.info(`已以二进制模式打开“${file.name}”。`);
+      void announceBinary;
       return;
     }
     setSideContent(side, prepared.content, file.name, file);
@@ -814,6 +829,7 @@ function formatBytes(bytes: number) {
 
 @media (max-width: 920px) {
   .compare-toolbar {
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
     grid-template-columns: 1fr auto;
   }
 
@@ -868,6 +884,10 @@ function formatBytes(bytes: number) {
 
   .compare-file-actions :deep(.n-button__icon) {
     margin: 0;
+  }
+
+  .compare-status-bar {
+    padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
   }
 
   .compare-status-bar span:first-child {

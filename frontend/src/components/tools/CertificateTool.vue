@@ -50,7 +50,7 @@
                     <template #label>
                       <span class="field-label">
                         序列号
-                        <n-tooltip trigger="hover">
+                        <n-tooltip :trigger="tooltipTrigger">
                           <template #trigger><span class="help-dot">?</span></template>
                           留空时后端会生成随机正整数；手动填写时请使用十进制整数。
                         </n-tooltip>
@@ -65,7 +65,7 @@
                     <template #label>
                       <span class="field-label">
                         SAN DNS
-                        <n-tooltip trigger="hover">
+                        <n-tooltip :trigger="tooltipTrigger">
                           <template #trigger><span class="help-dot">?</span></template>
                           Subject Alternative Name，浏览器和多数客户端会优先校验这里的域名。
                         </n-tooltip>
@@ -77,7 +77,7 @@
                     <template #label>
                       <span class="field-label">
                         SAN IP
-                        <n-tooltip trigger="hover">
+                        <n-tooltip :trigger="tooltipTrigger">
                           <template #trigger><span class="help-dot">?</span></template>
                           需要用 IP 直接访问证书服务时填写，每行一个 IPv4 或 IPv6 地址。
                         </n-tooltip>
@@ -98,7 +98,7 @@
                     <template #label>
                       <span class="field-label">
                         Key Usage
-                        <n-tooltip trigger="hover">
+                        <n-tooltip :trigger="tooltipTrigger">
                           <template #trigger><span class="help-dot">?</span></template>
                           限制证书密钥的基础用途。TLS 服务常用 digitalSignature 和 keyEncipherment；CA 常用 keyCertSign 和 cRLSign。
                         </n-tooltip>
@@ -110,7 +110,7 @@
                     <template #label>
                       <span class="field-label">
                         Extended Key Usage
-                        <n-tooltip trigger="hover">
+                        <n-tooltip :trigger="tooltipTrigger">
                           <template #trigger><span class="help-dot">?</span></template>
                           进一步声明证书场景。服务端 TLS 选 serverAuth，客户端证书选 clientAuth。
                         </n-tooltip>
@@ -152,7 +152,7 @@
                   <template #label>
                     <span class="field-label">
                       CA 证书 PEM
-                      <n-tooltip trigger="hover">
+                      <n-tooltip :trigger="tooltipTrigger">
                         <template #trigger><span class="help-dot">?</span></template>
                         用来作为签发者的 CA 证书，通常是 .crt、.cer 或 .pem 文件。
                       </n-tooltip>
@@ -168,7 +168,7 @@
                   <template #label>
                     <span class="field-label">
                       CA 私钥 PEM
-                      <n-tooltip trigger="hover">
+                      <n-tooltip :trigger="tooltipTrigger">
                         <template #trigger><span class="help-dot">?</span></template>
                         与 CA 证书匹配的私钥。它用于签名，不能是待签名证书的私钥。
                       </n-tooltip>
@@ -184,7 +184,7 @@
                   <template #label>
                     <span class="field-label">
                       待签名 CSR PEM
-                      <n-tooltip trigger="hover">
+                      <n-tooltip :trigger="tooltipTrigger">
                         <template #trigger><span class="help-dot">?</span></template>
                         CSR 内含待签名证书的公钥和主题信息；签发时不需要上传对方私钥。
                       </n-tooltip>
@@ -206,7 +206,7 @@
                     <template #label>
                       <span class="field-label">
                         序列号
-                        <n-tooltip trigger="hover">
+                        <n-tooltip :trigger="tooltipTrigger">
                           <template #trigger><span class="help-dot">?</span></template>
                           留空时后端会生成随机正整数；手动填写时请使用十进制整数。
                         </n-tooltip>
@@ -236,7 +236,7 @@
                     <template #label>
                       <span class="field-label">
                         Key Usage
-                        <n-tooltip trigger="hover">
+                        <n-tooltip :trigger="tooltipTrigger">
                           <template #trigger><span class="help-dot">?</span></template>
                           签发叶子证书时通常选择 digitalSignature 和 keyEncipherment。
                         </n-tooltip>
@@ -248,7 +248,7 @@
                     <template #label>
                       <span class="field-label">
                         Extended Key Usage
-                        <n-tooltip trigger="hover">
+                        <n-tooltip :trigger="tooltipTrigger">
                           <template #trigger><span class="help-dot">?</span></template>
                           服务端证书选 serverAuth；mTLS 客户端证书选 clientAuth。
                         </n-tooltip>
@@ -341,14 +341,14 @@
                   <template #label>
                     <span class="field-label">
                       证书 PEM
-                      <n-tooltip trigger="hover">
+                      <n-tooltip :trigger="tooltipTrigger">
                         <template #trigger><span class="help-dot">?</span></template>
                         支持 PEM 格式 X.509 证书，通常以 BEGIN CERTIFICATE 开头。
                       </n-tooltip>
                     </span>
                   </template>
                   <div class="pem-input-stack">
-                    <n-input v-model:value="parseCertificatePem" class="pem-input" type="textarea" :autosize="{ minRows: 16 }" placeholder="粘贴证书 PEM，或点击下方按钮导入 .pem/.crt/.cer 文件。" />
+                    <n-input v-model:value="parseCertificatePem" class="pem-input" type="textarea" :autosize="{ minRows: isMobile ? 7 : 16, maxRows: 24 }" placeholder="粘贴证书 PEM，或点击下方按钮导入 .pem/.crt/.cer 文件。" />
                     <n-button tertiary @click="parseCertFileInput?.click()">导入证书</n-button>
                     <input ref="parseCertFileInput" class="hidden-file-input" type="file" accept=".pem,.crt,.cer,.txt" @change="importParseCertificateFile" />
                   </div>
@@ -470,6 +470,8 @@
 
 <script setup lang="ts">
 import { computed, defineComponent, h, onBeforeUnmount, reactive, ref, watch } from "vue";
+const tooltipTrigger = typeof window !== "undefined" && window.matchMedia("(hover: none)").matches ? "click" : "hover";
+const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches;
 import {
   NAlert,
   NButton,

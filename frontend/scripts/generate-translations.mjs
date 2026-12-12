@@ -14,6 +14,7 @@ const phrases = new Set([
   "切换语言",
   "轻量工具舱",
   "拖放到此分屏",
+  "松开即可上传并插入图片",
 ]);
 
 async function walk(directory, extensions) {
@@ -109,6 +110,7 @@ for (const filename of vueFiles) {
 }
 
 for (const filename of await walk(path.join(frontendRoot, "src"), [".ts"])) {
+  if (filename.includes(`${path.sep}i18n${path.sep}`)) continue;
   collectTypeScript(await readFile(filename, "utf8"), filename);
 }
 
@@ -116,15 +118,36 @@ for (const filename of await walk(path.join(repositoryRoot, "backend/src"), [".c
   collectCpp(await readFile(filename, "utf8"));
 }
 
+const existingTranslations = new Map();
+try {
+  const existingSource = await readFile(outputPath, "utf8");
+  const jsonStart = existingSource.indexOf("{");
+  const jsonEnd = existingSource.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    const parsed = JSON.parse(existingSource.slice(jsonStart, jsonEnd + 1));
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string") existingTranslations.set(k, v);
+    }
+  }
+} catch {
+  // Fresh generation if output file does not exist or cannot be parsed.
+}
+
 const sources = [...phrases].sort((left, right) => left.localeCompare(right, "zh-CN"));
 const translations = new Map();
+const pending = [];
+for (const source of sources) {
+  if (existingTranslations.has(source)) translations.set(source, existingTranslations.get(source));
+  else pending.push(source);
+}
+process.stdout.write(`Found ${sources.length} phrases (${translations.size} cached, ${pending.length} to translate)\n`);
 let cursor = 0;
 const workers = Array.from({ length: 8 }, async () => {
-  while (cursor < sources.length) {
+  while (cursor < pending.length) {
     const index = cursor++;
-    const source = sources[index];
+    const source = pending[index];
     translations.set(source, await translate(source));
-    if ((index + 1) % 100 === 0) process.stdout.write(`Translated ${index + 1}/${sources.length}\n`);
+    if ((index + 1) % 100 === 0) process.stdout.write(`Translated ${index + 1}/${pending.length}\n`);
   }
 });
 await Promise.all(workers);

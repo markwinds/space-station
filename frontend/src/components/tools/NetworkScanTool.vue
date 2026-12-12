@@ -184,7 +184,11 @@ function createPort(value: string) {
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     message.warning("端口必须是 1 到 65535 之间的整数");
-    return { label: value, value };
+    ports.value = ports.value.filter((item) => {
+      const n = Number(item);
+      return Number.isInteger(n) && n >= 1 && n <= 65535;
+    });
+    return { label: String(value), value: Number.NaN, disabled: true };
   }
   return { label: String(port), value: port };
 }
@@ -333,7 +337,7 @@ onBeforeUnmount(() => {
 .scan-summary strong { grid-row: 1 / 3; grid-column: 2; align-self: center; color: #234353; font-size: 24px; font-variant-numeric: tabular-nums; }
 .scan-summary small { color: #8a98a2; font-size: 10px; }
 .scan-results-actions { display: grid; grid-template-columns: minmax(210px, 1fr) 120px 130px auto; gap: 8px; }
-.scan-table-wrap { margin-top: 16px; overflow: auto; border: 1px solid #dfe6e9; border-radius: 9px; }
+.scan-table-wrap { margin-top: 16px; overflow: auto; -webkit-overflow-scrolling: touch; border: 1px solid #dfe6e9; border-radius: 9px; }
 .scan-table { width: 100%; min-width: 850px; border-collapse: collapse; color: #344752; font-size: 12px; }
 .scan-table th { padding: 10px 12px; background: #f1f5f6; color: #6b7a84; font-size: 11px; font-weight: 700; text-align: left; white-space: nowrap; }
 .scan-table td { padding: 11px 12px; border-top: 1px solid #e6ebed; }
@@ -356,7 +360,10 @@ onBeforeUnmount(() => {
 }
 @media (max-width: 680px) {
   .scan-control-card, .scan-results-card { padding: 14px; }
-  .scan-form, .scan-results-actions, .scan-summary { grid-template-columns: 1fr; }
+  .scan-form, .scan-results-actions { grid-template-columns: 1fr; }
+  .scan-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .scan-summary article { padding: 12px; }
+  .scan-summary strong { font-size: 20px; }
   .scan-control-heading { align-items: center; }
 }
 </style>

@@ -1,7 +1,7 @@
 <template>
   <div class="transfer-tool">
     <n-tabs v-model:value="activeTab" type="segment" animated>
-      <n-tab-pane name="client" tab="Client">
+      <n-tab-pane name="client" tab="客户端">
         <n-card title="创建传输任务" embedded>
           <n-form label-placement="top" class="transfer-form">
             <div class="transfer-grid compact">
@@ -90,7 +90,7 @@
         </div>
       </n-tab-pane>
 
-      <n-tab-pane name="server" tab="Server">
+      <n-tab-pane name="server" tab="服务端">
         <n-card title="服务端配置" embedded>
           <n-form label-placement="top" class="transfer-form">
             <div class="server-status">
@@ -163,7 +163,7 @@
               <n-button :loading="serverBusy" :disabled="!state.serverRunning" tertiary @click="stopServer">
                 停止
               </n-button>
-              <n-button :disabled="state.serverRunning" tertiary @click="saveServer">仅保存配置</n-button>
+              <n-button :disabled="state.serverRunning" tertiary @click="saveServer()">仅保存配置</n-button>
             </n-space>
           </n-form>
         </n-card>
@@ -309,7 +309,7 @@ async function refresh(updateDraft = false) {
   }
 }
 
-async function saveServer(): Promise<boolean> {
+async function saveServer(silent = false): Promise<boolean> {
   serverBusy.value = true;
   errorMessage.value = "";
   try {
@@ -318,11 +318,11 @@ async function saveServer(): Promise<boolean> {
     server.sameNameMatchThreshold = Math.max(0, Math.min(100, threshold)) / 100;
     const saved = await saveTransferServerConfig({ ...server });
     Object.assign(server, saved);
-    message.success("传输服务端配置已保存。");
+    if (!silent) message.success("传输服务端配置已保存");
     await refresh();
     return true;
   } catch (error) {
-    errorMessage.value = extractError(error, "保存服务端配置失败。");
+    errorMessage.value = extractError(error, "保存服务端配置失败");
     return false;
   } finally {
     serverBusy.value = false;
@@ -331,13 +331,13 @@ async function saveServer(): Promise<boolean> {
 
 async function saveAndStartServer() {
   try {
-    if (!(await saveServer())) return;
+    if (!(await saveServer(true))) return;
     serverBusy.value = true;
     await startTransferServer();
-    message.success("差分传输服务端已启动。");
+    message.success("差分传输服务端已启动");
     await refresh();
   } catch (error) {
-    errorMessage.value = extractError(error, "启动差分传输服务端失败。");
+    errorMessage.value = extractError(error, "启动差分传输服务端失败");
   } finally {
     serverBusy.value = false;
   }
@@ -452,6 +452,7 @@ function jobType(status: string): "default" | "info" | "success" | "error" {
 
 .server-status {
   justify-content: flex-start;
+  flex-wrap: wrap;
 }
 
 .server-status span,

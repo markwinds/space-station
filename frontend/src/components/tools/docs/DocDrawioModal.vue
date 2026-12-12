@@ -268,10 +268,13 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
   z-index: 1500;
   width: 100vw;
   height: 100dvh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  background: #f5f7f9;
+  background: #ffffff;
   color: #172632;
+  box-sizing: border-box;
 }
 
 .drawio-workspace-header {

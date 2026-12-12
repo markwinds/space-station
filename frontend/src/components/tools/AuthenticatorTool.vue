@@ -20,9 +20,9 @@
             <strong>{{ entry.issuer || entry.name }}</strong>
             <span>{{ entry.account || entry.name }}</span>
           </div>
-          <n-button text size="small" @click="openEditor(entry)">编辑</n-button>
+          <n-button secondary size="small" @click="openEditor(entry)">编辑</n-button>
           <n-popconfirm @positive-click="removeEntry(entry)">
-            <template #trigger><n-button text type="error" size="small">删除</n-button></template>
+            <template #trigger><n-button quaternary type="error" size="small">删除</n-button></template>
             确定删除“{{ entry.issuer || entry.name }}”吗？删除后无法恢复密钥。
           </n-popconfirm>
         </div>

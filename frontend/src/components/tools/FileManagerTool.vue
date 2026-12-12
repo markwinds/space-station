@@ -5,6 +5,9 @@
         <router-link class="toolbar-icon-button" to="/" aria-label="返回工具首页">
           <n-icon size="19"><ArrowBackOutline /></n-icon>
         </router-link>
+        <button class="toolbar-icon-button mobile-sidebar-trigger" type="button" aria-label="位置与收藏" title="位置与收藏" @click="showMobileSidebar = !showMobileSidebar">
+          <n-icon size="19"><MenuOutline /></n-icon>
+        </button>
         <div><strong>文件管理器</strong><small>LOCAL COMMANDER</small></div>
       </div>
 
@@ -49,10 +52,14 @@
     </div>
 
     <main class="commander-main">
-      <aside class="commander-sidebar">
+      <div v-if="showMobileSidebar" class="mobile-sidebar-backdrop" @click="showMobileSidebar = false" />
+      <aside class="commander-sidebar" :class="{ 'mobile-open': showMobileSidebar }">
         <div class="sidebar-section">
-          <h2>位置</h2>
-          <button v-for="location in locations" :key="location.path" type="button" :class="{ active: activePane.path === location.path }" @click="navigate(activePane, location.path)">
+          <div class="sidebar-heading">
+            <h2>位置</h2>
+            <button v-if="showMobileSidebar" class="sidebar-mobile-close" type="button" aria-label="关闭侧栏" @click="showMobileSidebar = false">×</button>
+          </div>
+          <button v-for="location in locations" :key="location.path" type="button" :class="{ active: activePane.path === location.path }" @click="navigateFromSidebar(location.path)">
             <n-icon size="17"><component :is="location.icon" /></n-icon>
             <span>{{ location.label }}</span>
           </button>
@@ -61,7 +68,7 @@
           <div class="sidebar-heading"><h2>收藏</h2><button type="button" title="收藏当前路径" @click="addFavorite">＋</button></div>
           <p v-if="!favorites.length">点击上方星标收藏常用路径</p>
           <div v-for="favorite in favorites" :key="favorite" class="favorite-row">
-            <button type="button" :class="{ active: activePane.path === favorite }" :title="favorite" @click="navigate(activePane, favorite)">
+            <button type="button" :class="{ active: activePane.path === favorite }" :title="favorite" @click="navigateFromSidebar(favorite)">
               <n-icon size="16"><StarOutline /></n-icon><span>{{ shortPath(favorite) }}</span>
             </button>
             <button class="favorite-remove" type="button" title="移除收藏" @click="removeFavorite(favorite)">×</button>
@@ -86,7 +93,6 @@
         >
           <div class="pane-tabbar">
             <div class="pane-tab active"><n-icon size="14"><FolderOutline /></n-icon><span>{{ shortPath(pane.path) }}</span><small>{{ visibleItems(pane).length }}</small></div>
-            <button type="button" title="新标签页暂未启用">＋</button>
           </div>
 
           <div class="pane-pathbar">
@@ -145,7 +151,14 @@
                   <span>{{ item.name }}</span>
                 </div>
                 <span>{{ item.type === 'file' ? formatSize(item.size) : '—' }}</span>
-                <span>{{ formatTime(item.modifiedAt) }}</span>
+                <span class="file-time-cell">{{ formatTime(item.modifiedAt) }}</span>
+                <n-dropdown
+                  trigger="click"
+                  :options="rowActionOptions(pane, item)"
+                  @select="handleRowAction(pane, item, index, $event)"
+                >
+                  <button type="button" class="file-row-more" aria-label="文件操作" @click.stop>···</button>
+                </n-dropdown>
               </article>
             </div>
             <div v-if="pane.dragging" class="pane-drop-target"><n-icon size="34"><CloudUploadOutline /></n-icon><strong>上传到 {{ shortPath(pane.path) }}</strong></div>
@@ -201,10 +214,10 @@ import axios from "axios";
 import {
   AlertCircleOutline, ArrowBackOutline, ArrowUpOutline, ChevronBackOutline, ChevronForwardOutline,
   CloudUploadOutline, CopyOutline, CreateOutline, DesktopOutline, DocumentOutline, DocumentsOutline,
-  DownloadOutline, EyeOutline, FolderOpenOutline, FolderOutline, HomeOutline, LinkOutline, RefreshOutline,
+  DownloadOutline, EyeOutline, FolderOpenOutline, FolderOutline, HomeOutline, LinkOutline, MenuOutline, RefreshOutline,
   SearchOutline, StarOutline, SwapHorizontalOutline, TrashOutline,
 } from "@vicons/ionicons5";
-import { NButton, NFormItem, NIcon, NInput, NModal, NProgress, NSpin, useMessage } from "naive-ui";
+import { NButton, NDropdown, NFormItem, NIcon, NInput, NModal, NProgress, NSpin, useDialog, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { RouterLink } from "vue-router";
 import {
@@ -224,6 +237,8 @@ type UploadState = { id: string; name: string; loaded: number; total: number; st
 type PendingTransfer = { sources: string[]; sourcePaneId: PaneId; destinationPaneId: PaneId; operation: "copy" | "move" };
 
 const message = useMessage();
+const dialog = useDialog();
+const showMobileSidebar = ref(false);
 const panes = reactive<PaneState[]>([makePane("left"), makePane("right")]);
 const activePaneId = ref<PaneId>("left");
 const busy = ref(false);
@@ -367,11 +382,63 @@ async function performPendingTransfer(policy: LocalFileConflictPolicy) {
   finally { busy.value = false; pendingTransfer.value = null; }
 }
 
+function confirmAction(title: string, content: string, positiveText = "确定") {
+  return new Promise<boolean>((resolve) => {
+    dialog.warning({
+      title,
+      content,
+      positiveText,
+      negativeText: "取消",
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    });
+  });
+}
+
+function navigateFromSidebar(path: string) {
+  showMobileSidebar.value = false;
+  void navigate(activePane.value, path);
+}
+
+function rowActionOptions(pane: PaneState, item: LocalFileItem) {
+  const options: Array<{ label: string; key: string }> = [
+    item.type === "directory" ? { label: "打开", key: "open" } : { label: "下载", key: "download" },
+    { label: "复制到另一侧", key: "copy" },
+    { label: "移动到另一侧", key: "move" },
+    { label: "重命名", key: "rename" },
+    { label: pane.trashSupported ? "移到废纸篓" : "删除", key: "delete" },
+  ];
+  if (pane.trashSupported) options.push({ label: "永久删除…", key: "permanent-delete" });
+  return options;
+}
+
+function handleRowAction(pane: PaneState, item: LocalFileItem, index: number, key: string | number) {
+  activatePane(pane);
+  if (!pane.selectedPaths.includes(item.path)) {
+    pane.selectedPaths = [item.path];
+    pane.selectionAnchor = index;
+  }
+  if (key === "open") openItem(pane, item);
+  else if (key === "download") download(item);
+  else if (key === "copy") requestTransfer("copy", pane.selectedPaths, pane.id);
+  else if (key === "move") requestTransfer("move", pane.selectedPaths, pane.id);
+  else if (key === "rename") openRename(item);
+  else if (key === "delete") void removeSelected(false);
+  else if (key === "permanent-delete") void removeSelected(true);
+}
+
 async function removeSelected(permanent = false) {
   const pane = activePane.value; const selected = selectedItems(pane); if (!selected.length) return;
   if (permanent || !pane.trashSupported) {
     const names = selected.slice(0, 3).map((item) => item.name).join("、");
-    if (!window.confirm(`永久删除 ${selected.length} 个项目？\n${names}${selected.length > 3 ? "…" : ""}\n文件夹内的内容也会被删除，此操作无法撤销。`)) return;
+    const confirmed = await confirmAction(
+      "确认永久删除",
+      `永久删除 ${selected.length} 个项目（${names}${selected.length > 3 ? "…" : ""}）？文件夹内的内容也会被删除，此操作无法撤销。`,
+      "永久删除",
+    );
+    if (!confirmed) return;
   }
   busy.value = true;
   try {
@@ -389,7 +456,10 @@ function handleDragLeave(event: DragEvent, pane: PaneState) { const related = ev
 function handleDrop(event: DragEvent, pane: PaneState) { pane.dragging = false; const files = Array.from(event.dataTransfer?.files ?? []); if (files.length) void uploadFiles(pane, files); }
 async function uploadFiles(pane: PaneState, files: File[]) {
   const collisions = files.filter((file) => pane.items.some((item) => item.name === file.name));
-  if (collisions.length && !window.confirm(`${collisions.length} 个同名项目已存在。继续将覆盖同名文件。`)) return;
+  if (collisions.length) {
+    const confirmed = await confirmAction("覆盖同名文件", `${collisions.length} 个同名项目已存在，继续将覆盖同名文件。`, "覆盖上传");
+    if (!confirmed) return;
+  }
   const target = pane.path; const jobs = files.map((file) => { const state: UploadState = { id: crypto.randomUUID(), name: file.name, loaded: 0, total: file.size, status: "queued", error: "" }; uploads.push(state); return { file, state }; });
   let next = 0; const workers = Array.from({ length: Math.min(2, jobs.length) }, async () => { while (next < jobs.length) { const job = jobs[next++]; job.state.status = "uploading"; try { await uploadLocalFile(target, job.file, (loaded) => job.state.loaded = loaded); job.state.loaded = job.file.size; job.state.status = "done"; } catch (error) { job.state.status = "error"; job.state.error = errorText(error, "上传失败"); } } });
   await Promise.all(workers); if (pane.path === target) await refresh(pane);
@@ -534,6 +604,36 @@ function errorText(error: unknown, fallback: string) { if (axios.isAxiosError(er
 .conflict-actions button.danger { color:#9b3c3c; }
 .conflict-actions span { color:#839099; font-size:10px; }
 
-@media (max-width:950px) { .commander-main{grid-template-columns:150px minmax(0,1fr)} .toolbar-brand{min-width:auto} .toolbar-brand>div{display:none} .toolbar-commands button{min-width:48px} .toolbar-commands button span{font-size:0} .toolbar-commands button span::first-letter{font-size:0} .pane-columns,.file-row{grid-template-columns:minmax(130px,1fr) 65px 92px} .file-row>span:last-child{font-size:9px} }
-@media (max-width:720px) { .commander{grid-template-rows:54px 34px minmax(0,1fr)} .commander-toolbar{gap:5px;padding:5px 7px} .commander-sidebar{display:none} .commander-main{grid-template-columns:1fr} .toolbar-separator{margin-inline:1px} .toolbar-commands button:nth-of-type(5),.toolbar-commands button:nth-of-type(6){display:none} .toolbar-tail{display:none} .mobile-pane-switcher{display:grid;grid-template-columns:1fr 1fr;padding:3px 6px;gap:4px;border-bottom:1px solid var(--line);background:#f4f6f7} .mobile-pane-switcher button{overflow:hidden;border:0;border-radius:5px;background:transparent;color:#667680;font-size:10px;text-overflow:ellipsis;white-space:nowrap} .mobile-pane-switcher button.active{background:#d8e7f0;color:#1d5c84;font-weight:700} .pane-deck{grid-template-columns:1fr;padding:5px}.file-pane:not(.active){display:none} }
+.mobile-sidebar-trigger { display: none; }
+.mobile-sidebar-backdrop { display: none; }
+.sidebar-mobile-close { width: 26px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: #5b6e7c; font-size: 18px; line-height: 1; cursor: pointer; }
+.file-row-more { display: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #5b6e7c; font-size: 14px; font-weight: 700; align-items: center; justify-content: center; cursor: pointer; }
+
+@media (max-width:950px) { .commander-main{grid-template-columns:150px minmax(0,1fr)} .toolbar-brand{min-width:auto} .toolbar-brand>div{display:none} .toolbar-commands button{min-width:44px} .toolbar-commands button span{font-size:0} .toolbar-commands button span::first-letter{font-size:0} .pane-columns,.file-row{grid-template-columns:minmax(130px,1fr) 65px 92px} .file-row>span:last-child{font-size:9px} }
+@media (max-width:720px) {
+  .commander { padding-top: env(safe-area-inset-top, 0px); background: #fafbfc; grid-template-rows: 52px 36px minmax(0,1fr); box-sizing: border-box; }
+  .commander-toolbar { gap: 6px; padding: 5px 8px; overflow-x: auto; scrollbar-width: none; }
+  .commander-toolbar::-webkit-scrollbar { display: none; }
+  .mobile-sidebar-trigger { display: grid; }
+  .mobile-sidebar-backdrop { display: block; position: fixed; inset: 0; z-index: 40; background: rgba(15,23,42,.36); }
+  .commander-sidebar { display: none; }
+  .commander-sidebar.mobile-open { display: flex; position: fixed; top: 0; bottom: 0; left: 0; z-index: 50; width: min(280px, 82vw); padding-top: calc(12px + env(safe-area-inset-top, 0px)); padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); box-shadow: 12px 0 36px rgba(15,23,42,.22); }
+  .commander-sidebar.mobile-open .favorite-remove { opacity: 1; }
+  .commander-main { grid-template-columns: 1fr; }
+  .toolbar-commands { flex: 0 0 auto; }
+  .toolbar-commands button { min-width: 36px; padding: 3px 6px; }
+  .toolbar-separator { margin-inline: 1px; }
+  .toolbar-tail { margin-left: 0; flex: 0 0 auto; }
+  .mobile-pane-switcher { display: grid; grid-template-columns: 1fr 1fr; padding: 4px 6px; gap: 4px; border-bottom: 1px solid var(--line); background: #f4f6f7; }
+  .mobile-pane-switcher button { overflow: hidden; border: 0; border-radius: 5px; background: transparent; color: #667680; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-pane-switcher button.active { background: #d8e7f0; color: #1d5c84; font-weight: 700; }
+  .pane-deck { grid-template-columns: 1fr; padding: 5px 5px calc(5px + env(safe-area-inset-bottom, 0px)); }
+  .file-pane:not(.active) { display: none; }
+  .pane-columns { grid-template-columns: minmax(120px,1fr) 64px 28px; }
+  .pane-columns button:nth-of-type(3) { display: none; }
+  .file-row { min-height: 40px; grid-template-columns: minmax(120px,1fr) 64px 28px; font-size: 12px; }
+  .file-name-cell span { font-size: 13px; }
+  .file-time-cell { display: none; }
+  .file-row-more { display: inline-flex; }
+}
 </style>

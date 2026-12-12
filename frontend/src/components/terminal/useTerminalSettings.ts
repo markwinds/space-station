@@ -71,7 +71,7 @@ export function useTerminalSettings(options: UseTerminalSettingsOptions) {
     Object.assign(terminalSettingsDraft, terminalSettings);
     applySettingsToHandles();
     showTerminalSettings.value = false;
-    message.success(options.saveSuccessMessage ?? "终端设置已同步应用到 SSH 与串口；回滚行数对新终端生效");
+    message.success(options.saveSuccessMessage ?? "终端设置已保存");
   }
 
   function replaceTerminalSettings(next: Partial<TerminalPreferences>) {

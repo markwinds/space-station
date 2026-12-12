@@ -1860,10 +1860,10 @@ defineExpose({
   }
   .shot-inspector {
     width: 220px;
-    max-height: 48vh;
+    max-height: 48dvh;
     position: absolute;
     right: 10px;
-    bottom: 10px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     z-index: 5;
     overflow: auto;
     border: 1px solid rgba(34, 53, 67, 0.14);

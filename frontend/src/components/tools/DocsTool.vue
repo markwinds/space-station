@@ -390,6 +390,19 @@ const showOutline = ref(!initialMobile);
 const loadingTree = ref(false);
 const loadingDoc = ref(false);
 let mobileMediaQuery: MediaQueryList | null = null;
+let originalThemeColor: string | null = null;
+
+function setThemeColor(color: string) {
+  const existing = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (existing) {
+    existing.content = color;
+    return;
+  }
+  const meta = document.createElement("meta");
+  meta.name = "theme-color";
+  meta.content = color;
+  document.head.appendChild(meta);
+}
 
 const folders = ref<DocFolder[]>([]);
 const docs = ref<DocMeta[]>([]);
@@ -997,6 +1010,9 @@ watch(searchQuery, (q) => {
 });
 
 onMounted(() => {
+  const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  originalThemeColor = themeMeta?.content ?? "#edf1f5";
+  setThemeColor("#ffffff");
   mobileMediaQuery = window.matchMedia("(max-width: 860px)");
   isMobile.value = mobileMediaQuery.matches;
   mobileMediaQuery.addEventListener("change", handleMobileMediaChange);
@@ -1005,6 +1021,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (originalThemeColor) setThemeColor(originalThemeColor);
   mobileMediaQuery?.removeEventListener("change", handleMobileMediaChange);
   window.removeEventListener("keydown", handleKeydown);
   if (autosaveTimer !== undefined) window.clearTimeout(autosaveTimer);
@@ -1020,10 +1037,12 @@ onBeforeUnmount(() => {
   position: relative;
   height: 100dvh;
   width: 100%;
+  padding-top: env(safe-area-inset-top, 0px);
   display: flex;
   overflow: hidden;
-  background: #f5f7f9;
+  background: #ffffff;
   color: #1f2e3a;
+  box-sizing: border-box;
 }
 
 .docs-mobile-backdrop {
@@ -1551,8 +1570,8 @@ onBeforeUnmount(() => {
     width: min(304px, 86vw);
     flex: none;
     box-shadow: 12px 0 36px rgba(15, 23, 42, 0.2);
-    padding-top: env(safe-area-inset-top, 0);
-    padding-bottom: env(safe-area-inset-bottom, 0);
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .docs-outline.is-drawer {
@@ -1564,8 +1583,8 @@ onBeforeUnmount(() => {
     width: min(280px, 82vw);
     flex: none;
     box-shadow: -12px 0 36px rgba(15, 23, 42, 0.18);
-    padding-top: env(safe-area-inset-top, 0);
-    padding-bottom: env(safe-area-inset-bottom, 0);
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .docs-tree-row {
@@ -1585,9 +1604,9 @@ onBeforeUnmount(() => {
   }
 
   .docs-header {
-    height: calc(48px + env(safe-area-inset-top, 0));
-    flex-basis: calc(48px + env(safe-area-inset-top, 0));
-    padding: env(safe-area-inset-top, 0) 10px 0;
+    height: 48px;
+    flex: 0 0 48px;
+    padding: 0 10px;
     gap: 8px;
   }
 

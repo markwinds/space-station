@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { NButton, NModal, useMessage } from "naive-ui";
+import { NButton, NModal, useDialog, useMessage } from "naive-ui";
 import { ref } from "vue";
 import { deleteSshProxyProfile, type SshProxyProfile } from "@/api";
 import { proxyTypeLabel } from "./sshTypes";
@@ -57,6 +57,7 @@ const emit = defineEmits<{
 }>();
 
 const message = useMessage();
+const dialog = useDialog();
 const dialogStyle = { width: "var(--terminal-dialog-width, min(580px, calc(100vw - 32px)))" };
 const deletingId = ref("");
 
@@ -64,7 +65,19 @@ async function handleDelete(item: SshProxyProfile) {
   const hint = item.usedByCount > 0
     ? `代理“${item.name}”当前正被 ${item.usedByCount} 台主机使用。删除后这些主机将恢复为直连，确定删除吗？`
     : `确定删除代理“${item.name}”吗？`;
-  if (!window.confirm(hint)) return;
+  const confirmed = await new Promise<boolean>((resolve) => {
+    dialog.warning({
+      title: "删除代理",
+      content: hint,
+      positiveText: "删除",
+      negativeText: "取消",
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    });
+  });
+  if (!confirmed) return;
   deletingId.value = item.id;
   try {
     await deleteSshProxyProfile(item.id);
@@ -83,7 +96,8 @@ async function handleDelete(item: SshProxyProfile) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
   margin-bottom: 14px;
 }
 
@@ -96,7 +110,7 @@ async function handleDelete(item: SshProxyProfile) {
 .ssh-proxies-list {
   display: grid;
   gap: 8px;
-  max-height: min(56vh, 420px);
+  max-height: min(56dvh, 420px);
   padding-right: 4px;
   overflow-y: auto;
   color-scheme: dark;

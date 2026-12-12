@@ -77,6 +77,36 @@ export function translateText(source: string): string {
   if (characterCount) return preserveOuterWhitespace(source, `${characterCount[1]} characters`);
   const digitCount = trimmed.match(/^(6|8)\s*位$/u);
   if (digitCount) return preserveOuterWhitespace(source, `${digitCount[1]} digits`);
+  const searchResultCount = trimmed.match(/^搜索结果\s*\((\d+)\)$/u);
+  if (searchResultCount) return preserveOuterWhitespace(source, `Search results (${searchResultCount[1]})`);
+  const accountCount = trimmed.match(/^(\d+)\s*个账号$/u);
+  if (accountCount) return preserveOuterWhitespace(source, `${accountCount[1]} accounts`);
+  const genericCount = trimmed.match(/^(\d+)\s*个$/u);
+  if (genericCount) return preserveOuterWhitespace(source, `${genericCount[1]}`);
+  const reachablePct = trimmed.match(/^(\d+(?:\.\d+)?)%\s*可达$/u);
+  if (reachablePct) return preserveOuterWhitespace(source, `${reachablePct[1]}% reachable`);
+  const exportedBoard = trimmed.match(/^已导出计划表「(.+)」$/u);
+  if (exportedBoard) return preserveOuterWhitespace(source, `Exported plan "${exportedBoard[1]}"`);
+  const exportedAllBoards = trimmed.match(/^已导出全部\s*(\d+)\s*个计划表$/u);
+  if (exportedAllBoards) return preserveOuterWhitespace(source, `Exported all ${exportedAllBoards[1]} plans`);
+  const importedBoards = trimmed.match(/^已(覆盖|追加)导入\s*(\d+)\s*个计划表$/u);
+  if (importedBoards) return preserveOuterWhitespace(source, `${importedBoards[1] === "覆盖" ? "Overwrote with" : "Imported"} ${importedBoards[2]} plans`);
+  const overwriteBoardLabel = trimmed.match(/^覆盖当前计划表「(.+)」(?:的全部任务)?$/u);
+  if (overwriteBoardLabel) return preserveOuterWhitespace(source, `Overwrite current plan "${overwriteBoardLabel[1]}"`);
+  const singleBoardSummary = trimmed.match(/^单表文件：计划表「(.+)」，共\s*(\d+)\s*项任务、(\d+)\s*个标签。$/u);
+  if (singleBoardSummary) {
+    return preserveOuterWhitespace(
+      source,
+      `Single plan file: "${singleBoardSummary[1]}" (${singleBoardSummary[2]} tasks, ${singleBoardSummary[3]} tags).`,
+    );
+  }
+  const fullBackupSummary = trimmed.match(/^全量备份：共\s*(\d+)\s*个计划表、(\d+)\s*项任务、(\d+)\s*个标签、(\d+)\s*个过滤器。$/u);
+  if (fullBackupSummary) {
+    return preserveOuterWhitespace(
+      source,
+      `Full backup: ${fullBackupSummary[1]} plans, ${fullBackupSummary[2]} tasks, ${fullBackupSummary[3]} tags, ${fullBackupSummary[4]} filters.`,
+    );
+  }
   const date = trimmed.match(/^(\d{1,2})月(\d{1,2})日星期([一二三四五六日])$/u);
   if (date) {
     const weekdays: Record<string, string> = { 一: "Monday", 二: "Tuesday", 三: "Wednesday", 四: "Thursday", 五: "Friday", 六: "Saturday", 日: "Sunday" };
@@ -160,6 +190,10 @@ function updateDocumentMetadata() {
   document.documentElement.style.setProperty(
     "--i18n-drop-to-pane",
     english ? '"Drop into this pane"' : '"拖放到此分屏"',
+  );
+  document.documentElement.style.setProperty(
+    "--i18n-drop-image",
+    english ? '"Drop images here to upload & insert"' : '"松开即可上传并插入图片"',
   );
 }
 
