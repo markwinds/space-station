@@ -58,6 +58,7 @@ import { ChevronBackOutline } from "@vicons/ionicons5";
 import { NButton, NIcon, NModal, useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { updateDocAsset, uploadDocAsset } from "@/api";
+import { currentLocaleOption } from "@/i18n";
 import { withCacheBust } from "./docEditorTypes";
 
 const EMPTY_DIAGRAM_XML =
@@ -92,7 +93,7 @@ const drawioUrl = computed(() => {
     spin: "1",
     offline: "1",
     ui: uiTheme,
-    lang: "zh",
+    lang: currentLocaleOption.value.drawioLang,
     math: "0",
     configure: "1",
     saveAndExit: "1",
