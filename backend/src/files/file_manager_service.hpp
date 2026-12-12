@@ -17,7 +17,9 @@ class FileManagerService
 {
   public:
     nlohmann::json List(const std::string& path) const;
+    nlohmann::json Volumes() const;
     void CreateDirectory(const std::string& parent, const std::string& name) const;
+    void CreateFile(const std::string& parent, const std::string& name) const;
     void Rename(const std::string& path, const std::string& name) const;
     std::uintmax_t Remove(const std::string& path) const;
     nlohmann::json Transfer(const std::vector<std::string>& sources,
@@ -26,6 +28,12 @@ class FileManagerService
                             const std::string& conflict_policy) const;
     bool TrashSupported() const;
     nlohmann::json MoveToTrash(const std::vector<std::string>& sources) const;
+    nlohmann::json ReadTextContent(const std::string& path, std::size_t max_bytes = 2 * 1024 * 1024) const;
+    nlohmann::json WriteTextContent(const std::string& path, std::string_view content) const;
+    void RevealInSystem(const std::string& path) const;
+    void OpenWithSystem(const std::string& path) const;
+    nlohmann::json Compress(const std::vector<std::string>& sources, const std::string& archive_name) const;
+    nlohmann::json Extract(const std::string& archive_path, bool to_subfolder) const;
     nlohmann::json WriteUploadChunk(const std::string& upload_id,
                                     const std::string& directory,
                                     const std::string& file_name,

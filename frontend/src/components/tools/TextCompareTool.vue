@@ -149,6 +149,8 @@ import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
 import { NButton, NIcon, NSwitch, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { useRoute } from "vue-router";
+import { localFileDownloadUrl } from "@/api";
 import BinaryCompareView from "./BinaryCompareView.vue";
 import FolderCompareView from "./FolderCompareView.vue";
 
@@ -186,6 +188,7 @@ interface BinaryCompareViewApi {
 
 const maximumFileSize = 10 * 1024 * 1024;
 const message = useMessage();
+const route = useRoute();
 const editorContainer = ref<HTMLElement | null>(null);
 const leftFileInput = ref<HTMLInputElement | null>(null);
 const rightFileInput = ref<HTMLInputElement | null>(null);
@@ -286,7 +289,36 @@ onMounted(async () => {
     }),
   );
   editorLoading.value = false;
+
+  const leftQuery = typeof route.query.left === "string" ? route.query.left : "";
+  const rightQuery = typeof route.query.right === "string" ? route.query.right : "";
+  if (leftQuery || rightQuery) {
+    void loadLocalQueryFiles(leftQuery, rightQuery);
+  }
 });
+
+async function fetchLocalCompareFile(filePath: string): Promise<File> {
+  const response = await fetch(localFileDownloadUrl(filePath), { cache: "no-store" });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const blob = await response.blob();
+  const baseName = filePath.split(/[\\/]/).filter(Boolean).pop() || "file";
+  return new File([blob], baseName, { type: blob.type });
+}
+
+async function loadLocalQueryFiles(leftPath: string, rightPath: string) {
+  try {
+    const tasks: Array<Promise<void>> = [];
+    if (leftPath) {
+      tasks.push(fetchLocalCompareFile(leftPath).then((file) => loadSelectedFile(file, "left", false)));
+    }
+    if (rightPath) {
+      tasks.push(fetchLocalCompareFile(rightPath).then((file) => loadSelectedFile(file, "right", false)));
+    }
+    await Promise.all(tasks);
+  } catch (error) {
+    message.error(error instanceof Error ? `载入本地文件失败：${error.message}` : "载入本地文件失败");
+  }
+}
 
 onBeforeUnmount(() => {
   disposables.splice(0).forEach((disposable) => disposable.dispose());

@@ -401,6 +401,13 @@ export interface LocalFileBreadcrumb {
   path: string;
 }
 
+export interface LocalFileVolume {
+  label: string;
+  path: string;
+  availableBytes: number;
+  totalBytes: number;
+}
+
 export interface LocalFileItem {
   name: string;
   path: string;
@@ -419,7 +426,19 @@ export interface LocalFileListResponse {
   availableBytes: number;
   trashSupported: boolean;
   breadcrumbs: LocalFileBreadcrumb[];
+  volumes?: LocalFileVolume[];
   items: LocalFileItem[];
+}
+
+export interface LocalFileContentResponse {
+  ok: boolean;
+  path: string;
+  name: string;
+  size: number;
+  modifiedAt: number;
+  binary: boolean;
+  truncated: boolean;
+  content: string;
 }
 
 export interface SshPortForward {
@@ -940,6 +959,42 @@ export async function uploadLocalFile(
 
 export function localFileDownloadUrl(path: string) {
   return `/api/tools/files/download?${new URLSearchParams({ path }).toString()}`;
+}
+
+export function localFilePreviewUrl(path: string) {
+  return `/api/tools/files/preview?${new URLSearchParams({ path }).toString()}`;
+}
+
+export async function createLocalFile(parent: string, name: string): Promise<void> {
+  await api.post("/tools/files/file", { parent, name });
+}
+
+export async function readLocalFileContent(path: string): Promise<LocalFileContentResponse> {
+  const { data } = await api.get<LocalFileContentResponse>("/tools/files/content", { params: { path }, timeout: 30000 });
+  return data;
+}
+
+export async function writeLocalFileContent(path: string, content: string): Promise<{ size: number; modifiedAt: number }> {
+  const { data } = await api.put<{ size: number; modifiedAt: number }>("/tools/files/content", { path, content }, { timeout: 30000 });
+  return data;
+}
+
+export async function revealLocalFile(path: string): Promise<void> {
+  await api.post("/tools/files/reveal", { path });
+}
+
+export async function openLocalFileWithSystem(path: string): Promise<void> {
+  await api.post("/tools/files/open", { path });
+}
+
+export async function compressLocalFiles(sources: string[], name = ""): Promise<{ path: string; name: string }> {
+  const { data } = await api.post<{ path: string; name: string }>("/tools/files/compress", { sources, name }, { timeout: 300000 });
+  return data;
+}
+
+export async function extractLocalArchive(path: string, toSubfolder = true): Promise<{ targetDir: string; name: string }> {
+  const { data } = await api.post<{ targetDir: string; name: string }>("/tools/files/extract", { path, toSubfolder }, { timeout: 300000 });
+  return data;
 }
 
 export async function prewarmSftp(hostId: string): Promise<void> {
