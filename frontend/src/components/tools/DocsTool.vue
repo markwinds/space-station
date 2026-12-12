@@ -1,7 +1,13 @@
 <template>
-  <div class="docs-workspace">
+  <div class="docs-workspace" :class="{ 'is-mobile': isMobile }">
+    <div
+      v-if="isMobile && (showSidebar || showOutline)"
+      class="docs-mobile-backdrop"
+      @click="closeMobileDrawers"
+    />
+
     <!-- Left Sidebar -->
-    <aside v-show="showSidebar" class="docs-sidebar">
+    <aside v-show="showSidebar" class="docs-sidebar" :class="{ 'is-drawer': isMobile }">
       <div class="docs-sidebar-top">
         <button type="button" class="docs-home-btn" title="返回工作台首页" @click="goHome">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -10,6 +16,9 @@
           <span>工作台</span>
         </button>
         <span class="docs-brand-title">文档笔记</span>
+        <button v-if="isMobile" type="button" class="docs-drawer-close" aria-label="关闭目录" @click="showSidebar = false">
+          ×
+        </button>
       </div>
 
       <div class="docs-sidebar-actions">
@@ -70,6 +79,13 @@
                 <div class="docs-row-actions" @click.stop>
                   <button type="button" title="取消置顶" @click="togglePinDoc(doc)">取消</button>
                 </div>
+                <n-dropdown
+                  trigger="click"
+                  :options="docMenuOptions(doc)"
+                  @select="handleDocRowAction(doc, $event)"
+                >
+                  <button type="button" class="docs-row-more-btn" aria-label="更多操作" @click.stop>···</button>
+                </n-dropdown>
               </div>
             </div>
           </template>
@@ -108,6 +124,13 @@
                   <button type="button" title="重命名目录" @click="openFolderDialog('rename', row.folder.parentId, row.folder)">改</button>
                   <button type="button" class="danger" title="删除目录及内部文档" @click="confirmDeleteFolder(row.folder)">删</button>
                 </div>
+                <n-dropdown
+                  trigger="click"
+                  :options="folderMenuOptions"
+                  @select="handleFolderRowAction(row.folder, $event)"
+                >
+                  <button type="button" class="docs-row-more-btn" aria-label="目录操作" @click.stop>···</button>
+                </n-dropdown>
               </div>
 
               <!-- Doc Row -->
@@ -127,6 +150,13 @@
                   <button type="button" title="移动到目录" @click="openMoveDocDialog(row.doc)">移</button>
                   <button type="button" class="danger" title="删除文档" @click="confirmDeleteDoc(row.doc)">删</button>
                 </div>
+                <n-dropdown
+                  trigger="click"
+                  :options="docMenuOptions(row.doc)"
+                  @select="handleDocRowAction(row.doc, $event)"
+                >
+                  <button type="button" class="docs-row-more-btn" aria-label="文档操作" @click.stop>···</button>
+                </n-dropdown>
               </div>
             </template>
           </div>
@@ -143,7 +173,7 @@
             class="docs-icon-btn"
             :class="{ active: showSidebar }"
             title="显示/隐藏侧边目录"
-            @click="showSidebar = !showSidebar"
+            @click="toggleSidebar"
           >目录</button>
           <input
             v-if="currentDoc"
@@ -158,8 +188,14 @@
         </div>
 
         <div class="docs-header-right">
-          <span v-if="currentDoc" class="docs-save-status" :class="`is-${saveState}`">
-            {{ saveStatusLabel }}
+          <span
+            v-if="currentDoc"
+            class="docs-save-status"
+            :class="`is-${saveState}`"
+            :title="saveStatusLabel"
+          >
+            <span class="docs-save-dot" aria-hidden="true" />
+            <span class="docs-save-text">{{ saveStatusLabel }}</span>
           </span>
           <n-button
             v-if="currentDoc"
@@ -177,11 +213,12 @@
             <n-button size="tiny" secondary :loading="exporting">导出 ▾</n-button>
           </n-dropdown>
           <button
+            v-if="currentDoc"
             type="button"
             class="docs-icon-btn"
             :class="{ active: showOutline }"
             title="显示/隐藏大纲"
-            @click="showOutline = !showOutline"
+            @click="toggleOutline"
           >大纲</button>
         </div>
       </header>
@@ -214,8 +251,13 @@
         </div>
 
         <!-- Right Outline Panel -->
-        <aside v-show="showOutline && currentDoc" class="docs-outline">
-          <div class="docs-outline-header">文档大纲</div>
+        <aside v-show="showOutline && currentDoc" class="docs-outline" :class="{ 'is-drawer': isMobile }">
+          <div class="docs-outline-header">
+            <span>文档大纲</span>
+            <button v-if="isMobile" type="button" class="docs-drawer-close" aria-label="关闭大纲" @click="showOutline = false">
+              ×
+            </button>
+          </div>
           <div v-if="outlineItems.length === 0" class="docs-outline-empty">
             使用 # / ## / ### 添加标题后将在此自动生成目录
           </div>
@@ -226,7 +268,7 @@
               type="button"
               class="docs-outline-item"
               :style="{ paddingLeft: `${10 + (item.level - 1) * 12}px` }"
-              @click="editorRef?.scrollToPos(item.pos)"
+              @click="handleOutlineJump(item.pos)"
             >{{ item.text }}</button>
           </div>
         </aside>
@@ -341,10 +383,13 @@ const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
 
-const showSidebar = ref(true);
-const showOutline = ref(true);
+const initialMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 860px)").matches;
+const isMobile = ref(initialMobile);
+const showSidebar = ref(!initialMobile);
+const showOutline = ref(!initialMobile);
 const loadingTree = ref(false);
 const loadingDoc = ref(false);
+let mobileMediaQuery: MediaQueryList | null = null;
 
 const folders = ref<DocFolder[]>([]);
 const docs = ref<DocMeta[]>([]);
@@ -361,6 +406,63 @@ const exportOptions = [
   { label: "导出单文件 HTML (.html)", key: "html" },
   { label: "导出 PDF（矢量打印）", key: "pdf" },
 ];
+const folderMenuOptions = [
+  { label: "在此新建文档", key: "new-doc" },
+  { label: "新建子目录", key: "new-folder" },
+  { label: "重命名目录", key: "rename" },
+  { label: "删除目录", key: "delete" },
+];
+
+function docMenuOptions(doc: DocMeta) {
+  return [
+    { label: doc.pinned ? "取消置顶" : "置顶文档", key: "pin" },
+    { label: "移动到目录", key: "move" },
+    { label: "删除文档", key: "delete" },
+  ];
+}
+
+function handleFolderRowAction(folder: DocFolder, key: string | number) {
+  if (key === "new-doc") void handleCreateDoc(folder.id);
+  else if (key === "new-folder") openFolderDialog("create", folder.id);
+  else if (key === "rename") openFolderDialog("rename", folder.parentId, folder);
+  else if (key === "delete") confirmDeleteFolder(folder);
+}
+
+function handleDocRowAction(doc: DocMeta, key: string | number) {
+  if (key === "pin") void togglePinDoc(doc);
+  else if (key === "move") openMoveDocDialog(doc);
+  else if (key === "delete") confirmDeleteDoc(doc);
+}
+
+function toggleSidebar() {
+  const next = !showSidebar.value;
+  showSidebar.value = next;
+  if (isMobile.value && next) showOutline.value = false;
+}
+
+function toggleOutline() {
+  const next = !showOutline.value;
+  showOutline.value = next;
+  if (isMobile.value && next) showSidebar.value = false;
+}
+
+function closeMobileDrawers() {
+  showSidebar.value = false;
+  showOutline.value = false;
+}
+
+function handleOutlineJump(pos: number) {
+  editorRef.value?.scrollToPos(pos);
+  if (isMobile.value) showOutline.value = false;
+}
+
+function handleMobileMediaChange(event: MediaQueryListEvent) {
+  isMobile.value = event.matches;
+  if (event.matches) {
+    showSidebar.value = false;
+    showOutline.value = false;
+  }
+}
 const outlineItems = ref<DocOutlineItem[]>([]);
 const editorRef = ref<InstanceType<typeof DocMarkdownEditor> | null>(null);
 
@@ -374,11 +476,13 @@ const drawioModal = reactive<{
   show: boolean;
   existingFilename: string;
   existingUrl: string;
+  insertedInSession: boolean;
   updateSrc: ((nextUrl: string) => void) | null;
 }>({
   show: false,
   existingFilename: "",
   existingUrl: "",
+  insertedInSession: false,
   updateSrc: null,
 });
 
@@ -548,10 +652,14 @@ function expandAncestors(folderId: string) {
 }
 
 async function openDoc(id: string) {
-  if (currentDoc.value?.id === id) return;
+  if (currentDoc.value?.id === id) {
+    if (isMobile.value) showSidebar.value = false;
+    return;
+  }
   if (currentDoc.value && saveState.value === "dirty") {
     await saveCurrentDoc(false);
   }
+  if (isMobile.value) showSidebar.value = false;
   loadingDoc.value = true;
   try {
     const detail = await fetchDoc(id);
@@ -634,6 +742,7 @@ async function handleCreateDoc(folderId: string) {
     draftTitle.value = created.title;
     draftContent.value = created.content;
     saveState.value = "saved";
+    if (isMobile.value) showSidebar.value = false;
   } catch (error) {
     message.error(error instanceof Error ? error.message : "创建文档失败");
   }
@@ -791,6 +900,7 @@ async function submitMoveDoc() {
 function openNewDrawio() {
   drawioModal.existingFilename = "";
   drawioModal.existingUrl = "";
+  drawioModal.insertedInSession = false;
   drawioModal.updateSrc = null;
   drawioModal.show = true;
 }
@@ -800,6 +910,7 @@ function handleEditImageRequest(request: DocImageEditRequest) {
   if (request.isDrawio) {
     drawioModal.existingFilename = filename;
     drawioModal.existingUrl = request.src;
+    drawioModal.insertedInSession = false;
     drawioModal.updateSrc = request.updateSrc;
     drawioModal.show = true;
   } else {
@@ -814,8 +925,14 @@ function handleDrawioSaved(payload: { filename: string; url: string }) {
   if (drawioModal.updateSrc) {
     drawioModal.updateSrc(payload.url);
     scheduleAutosave();
-  } else {
+  } else if (!drawioModal.insertedInSession) {
+    drawioModal.insertedInSession = true;
+    drawioModal.existingFilename = payload.filename;
+    drawioModal.existingUrl = payload.url;
     editorRef.value?.insertImage(payload.url, "Draw.io 图表");
+  } else {
+    drawioModal.existingUrl = payload.url;
+    scheduleAutosave();
   }
 }
 
@@ -880,11 +997,15 @@ watch(searchQuery, (q) => {
 });
 
 onMounted(() => {
+  mobileMediaQuery = window.matchMedia("(max-width: 860px)");
+  isMobile.value = mobileMediaQuery.matches;
+  mobileMediaQuery.addEventListener("change", handleMobileMediaChange);
   window.addEventListener("keydown", handleKeydown);
   void refreshTree(false);
 });
 
 onBeforeUnmount(() => {
+  mobileMediaQuery?.removeEventListener("change", handleMobileMediaChange);
   window.removeEventListener("keydown", handleKeydown);
   if (autosaveTimer !== undefined) window.clearTimeout(autosaveTimer);
   if (searchTimer !== undefined) window.clearTimeout(searchTimer);
@@ -896,12 +1017,37 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .docs-workspace {
-  height: 100vh;
-  width: 100vw;
+  position: relative;
+  height: 100dvh;
+  width: 100%;
   display: flex;
   overflow: hidden;
   background: #f5f7f9;
   color: #1f2e3a;
+}
+
+.docs-mobile-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(2px);
+}
+
+.docs-drawer-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid #d9e3ea;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #465a69;
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
 }
 
 .docs-sidebar {
@@ -1100,6 +1246,29 @@ onBeforeUnmount(() => {
   color: #c53030;
 }
 
+.docs-row-more-btn {
+  display: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #5b6e7c;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.docs-row-more-btn:hover {
+  background: rgba(255, 255, 255, 0.8);
+  color: #152530;
+}
+
 .docs-search-list {
   display: flex;
   flex-direction: column;
@@ -1216,10 +1385,22 @@ onBeforeUnmount(() => {
 }
 
 .docs-save-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
+  white-space: nowrap;
+}
+
+.docs-save-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
 }
 
 .docs-save-status.is-saved {
@@ -1306,6 +1487,10 @@ onBeforeUnmount(() => {
 
 .docs-outline-header {
   padding: 12px 14px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
   font-weight: 700;
   color: #6b7d8a;
@@ -1354,5 +1539,117 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+@media (max-width: 860px) {
+  .docs-sidebar.is-drawer {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 60;
+    width: min(304px, 86vw);
+    flex: none;
+    box-shadow: 12px 0 36px rgba(15, 23, 42, 0.2);
+    padding-top: env(safe-area-inset-top, 0);
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+
+  .docs-outline.is-drawer {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    z-index: 60;
+    width: min(280px, 82vw);
+    flex: none;
+    box-shadow: -12px 0 36px rgba(15, 23, 42, 0.18);
+    padding-top: env(safe-area-inset-top, 0);
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+
+  .docs-tree-row {
+    min-height: 38px;
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    font-size: 14px;
+  }
+
+  .docs-row-actions {
+    display: none !important;
+  }
+
+  .docs-row-more-btn {
+    display: inline-flex;
+  }
+
+  .docs-header {
+    height: calc(48px + env(safe-area-inset-top, 0));
+    flex-basis: calc(48px + env(safe-area-inset-top, 0));
+    padding: env(safe-area-inset-top, 0) 10px 0;
+    gap: 8px;
+  }
+
+  .docs-header-left {
+    gap: 8px;
+  }
+
+  .docs-header-right {
+    gap: 6px;
+  }
+
+  .docs-icon-btn {
+    height: 30px;
+    padding: 0 8px;
+  }
+
+  .docs-title-input {
+    font-size: 16px;
+  }
+
+  .docs-header-placeholder {
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .docs-welcome {
+    padding: 16px;
+  }
+
+  .docs-welcome-card {
+    padding: 22px 18px;
+  }
+
+  .docs-welcome-actions {
+    flex-wrap: wrap;
+  }
+
+  .docs-outline-item {
+    padding: 8px 10px;
+    font-size: 13.5px;
+  }
+}
+
+@media (hover: none) {
+  .docs-row-actions {
+    display: none !important;
+  }
+
+  .docs-row-more-btn {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 600px) {
+  .docs-save-status {
+    padding: 5px;
+  }
+
+  .docs-save-text {
+    display: none;
+  }
 }
 </style>

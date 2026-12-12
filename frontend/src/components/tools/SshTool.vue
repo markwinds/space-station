@@ -63,7 +63,17 @@
           </button>
         </div>
         <div v-if="activeTab" class="ssh-tab-actions">
-          <span class="ssh-status-text" :class="activeTab.status">{{ activeTab.message }}</span>
+          <button
+            v-if="activeTab.status === 'closed' || activeTab.status === 'error'"
+            type="button"
+            class="ssh-status-text is-clickable"
+            :class="activeTab.status"
+            title="点击重新连接当前会话"
+            @click="reconnectTab(activeTab)"
+          >
+            ↻ {{ activeTab.message }}
+          </button>
+          <span v-else class="ssh-status-text" :class="activeTab.status">{{ activeTab.message }}</span>
           <terminal-split-button
             class="ssh-desktop-action ssh-split-trigger"
             :can-split="terminalSplit.canSplit.value"
@@ -72,17 +82,6 @@
             :options="terminalSplitOptions"
             @select="handleTerminalSplitAction"
           />
-          <n-button
-            v-if="activeTab.status === 'closed' || activeTab.status === 'error'"
-            class="ssh-desktop-action"
-            secondary
-            size="tiny"
-            title="重新连接当前会话"
-            @click="reconnectTab(activeTab)"
-          >
-            <template #icon><n-icon><RefreshOutline /></n-icon></template>
-            重连
-          </n-button>
           <terminal-action-bar
             v-if="isTerminalPaneVisible"
             class="ssh-desktop-action"
@@ -402,7 +401,7 @@
 
 <script setup lang="ts">
 import type { Terminal } from "@xterm/xterm";
-import { AddOutline, CloseOutline, MenuOutline, RefreshOutline } from "@vicons/ionicons5";
+import { AddOutline, CloseOutline, MenuOutline } from "@vicons/ionicons5";
 import { NButton, NConfigProvider, NDropdown, NIcon, NInput, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
@@ -1993,6 +1992,8 @@ function disposeTab(tab: TerminalTab) {
 .ssh-status-text.connecting, .ssh-status-text.reconnecting, .ssh-status-text.authenticating { border-color: #816b35; color: #e4c36e; background: #382e18; }
 .ssh-status-text.error { border-color: #814751; color: #f08a95; background: #381d22; }
 .ssh-status-text.closed { border-color: #56616a; color: #a8b2ba; background: #252c31; }
+.ssh-status-text.is-clickable { cursor: pointer; transition: filter 0.14s ease, border-color 0.14s ease; }
+.ssh-status-text.is-clickable:hover { filter: brightness(1.18); border-color: currentColor; }
 .ssh-workspace-body { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .ssh-workspace-body--split { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr); }
 .ssh-workspace-body--split .ssh-sftp-pane { border-left: 1px solid #2b3943; }
