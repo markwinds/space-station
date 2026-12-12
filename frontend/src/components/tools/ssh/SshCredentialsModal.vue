@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { NButton, NModal, useMessage } from "naive-ui";
+import { NButton, NModal, useDialog, useMessage } from "naive-ui";
 import { ref } from "vue";
 import { deleteSshCredentialProfile, type SshCredentialProfile } from "@/api";
 import { credentialMethodLabel } from "./sshTypes";
@@ -57,14 +57,27 @@ const emit = defineEmits<{
 }>();
 
 const message = useMessage();
+const dialog = useDialog();
 const dialogStyle = { width: "var(--terminal-dialog-width, min(580px, calc(100vw - 32px)))" };
 const deletingId = ref("");
 
 async function handleDelete(item: SshCredentialProfile) {
   const hint = item.usedByCount > 0
-    ? `凭据“${item.name}”当前正被 ${item.usedByCount} 台主机使用。删除后这些主机将改为连接时询问凭据（默认用户名会自动保留到对应主机），确定删除吗？`
+    ? `凭据“${item.name}”当前正被 ${item.usedByCount} 台主机使用。删除后这些主机将改为连接时询问凭据（默认用户名会自动保留），确定删除吗？`
     : `确定删除凭据“${item.name}”吗？`;
-  if (!window.confirm(hint)) return;
+  const confirmed = await new Promise<boolean>((resolve) => {
+    dialog.warning({
+      title: "删除凭据",
+      content: hint,
+      positiveText: "删除",
+      negativeText: "取消",
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    });
+  });
+  if (!confirmed) return;
   deletingId.value = item.id;
   try {
     await deleteSshCredentialProfile(item.id);
@@ -83,7 +96,8 @@ async function handleDelete(item: SshCredentialProfile) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
   margin-bottom: 14px;
 }
 
@@ -96,7 +110,7 @@ async function handleDelete(item: SshCredentialProfile) {
 .ssh-credentials-list {
   display: grid;
   gap: 8px;
-  max-height: min(56vh, 420px);
+  max-height: min(56dvh, 420px);
   padding-right: 4px;
   overflow-y: auto;
   color-scheme: dark;

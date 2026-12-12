@@ -1,5 +1,5 @@
 <template>
-  <n-tooltip trigger="hover" placement="top">
+  <n-tooltip :trigger="tooltipTrigger" placement="top">
     <template #trigger>
       <button class="terminal-setting-help" type="button" :aria-label="text">
         <n-icon size="14"><HelpCircleOutline /></n-icon>
@@ -14,12 +14,13 @@ import { HelpCircleOutline } from "@vicons/ionicons5";
 import { NIcon, NTooltip } from "naive-ui";
 
 defineProps<{ text: string }>();
+const tooltipTrigger = typeof window !== "undefined" && window.matchMedia("(hover: none)").matches ? "click" : "hover";
 </script>
 
 <style scoped>
 .terminal-setting-help {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   display: inline-grid;
   place-items: center;
@@ -27,7 +28,7 @@ defineProps<{ text: string }>();
   border-radius: 50%;
   background: transparent;
   color: #77858e;
-  vertical-align: -3px;
+  vertical-align: -4px;
   cursor: help;
 }
 .terminal-setting-help:hover,

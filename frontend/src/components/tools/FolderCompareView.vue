@@ -48,15 +48,15 @@
     <div v-else class="folder-message folder-message--empty" aria-hidden="true" />
 
     <section class="folder-results">
-      <div class="folder-result-header">
-        <span>相对路径</span>
-        <span>左侧</span>
-        <span>状态</span>
-        <span>右侧</span>
-        <span>操作</span>
-      </div>
-
       <div v-if="filteredEntries.length" ref="resultViewport" class="folder-result-viewport" @scroll="handleResultScroll">
+        <div class="folder-result-header">
+          <span>相对路径</span>
+          <span>左侧</span>
+          <span>状态</span>
+          <span>右侧</span>
+          <span>操作</span>
+        </div>
+
         <div class="folder-result-spacer" :style="{ height: `${resultSpacerHeight}px` }">
           <div
             v-for="row in visibleEntries"
@@ -606,7 +606,7 @@ function formatBytes(bytes: number) {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: 34px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   background: #fff;
 }
@@ -619,6 +619,10 @@ function formatBytes(bytes: number) {
 }
 
 .folder-result-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 34px;
   align-items: center;
   border-bottom: 1px solid #cbd5dc;
   background: #e9eef2;
@@ -637,6 +641,7 @@ function formatBytes(bytes: number) {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .folder-result-spacer {
@@ -725,8 +730,13 @@ function formatBytes(bytes: number) {
 }
 
 @media (max-width: 760px) {
+  .folder-pickers {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
   .folder-picker {
-    align-items: flex-start;
+    align-items: center;
     flex-wrap: wrap;
   }
 
@@ -743,6 +753,10 @@ function formatBytes(bytes: number) {
     width: 100%;
     margin-left: 0;
     overflow-x: auto;
+  }
+
+  .folder-footer {
+    padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
   }
 
   .folder-footer span:first-child {

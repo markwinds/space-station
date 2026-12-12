@@ -305,6 +305,32 @@
         <editor-content v-if="editor" :editor="editor" class="doc-prosemirror-host" />
       </div>
     </div>
+
+    <n-modal
+      v-model:show="linkDialog.show"
+      preset="card"
+      title="编辑链接"
+      style="width: min(420px, 92vw)"
+    >
+      <n-input
+        v-model:value="linkDialog.url"
+        placeholder="https://example.com"
+        autofocus
+        clearable
+        @keydown.enter.prevent="confirmLinkDialog"
+      />
+      <template #footer>
+        <div class="doc-link-dialog-footer">
+          <n-button v-if="linkDialog.hasExisting" size="small" type="error" secondary @click="removeLinkFromDialog">
+            取消链接
+          </n-button>
+          <div class="doc-link-dialog-right">
+            <n-button size="small" @click="linkDialog.show = false">取消</n-button>
+            <n-button size="small" type="primary" @click="confirmLinkDialog">确定</n-button>
+          </div>
+        </div>
+      </template>
+    </n-modal>
   </div>
 </template>
 
@@ -321,8 +347,8 @@ import { Markdown } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
 import { EditorContent, VueNodeViewRenderer, useEditor } from "@tiptap/vue-3";
 import { common, createLowlight } from "lowlight";
-import { NPopover, useMessage } from "naive-ui";
-import { computed, onBeforeUnmount, provide, ref, watch } from "vue";
+import { NButton, NInput, NModal, NPopover, useMessage } from "naive-ui";
+import { computed, onBeforeUnmount, provide, reactive, ref, watch } from "vue";
 import { uploadDocAsset } from "@/api";
 import DocCodeBlockNodeView from "./DocCodeBlockNodeView.vue";
 import DocImageNodeView from "./DocImageNodeView.vue";
@@ -766,18 +792,38 @@ function handleContainerDrop(event: DragEvent) {
   }
 }
 
+const linkDialog = reactive({
+  show: false,
+  url: "",
+  hasExisting: false,
+});
+
 function toggleLink() {
   const instance = editor.value;
   if (!instance) return;
   const previous = String(instance.getAttributes("link").href || "");
-  const url = window.prompt("输入链接地址（留空则取消链接）", previous || "https://");
-  if (url === null) return;
-  const trimmed = url.trim();
+  linkDialog.url = previous || "https://";
+  linkDialog.hasExisting = Boolean(previous);
+  linkDialog.show = true;
+}
+
+function confirmLinkDialog() {
+  const instance = editor.value;
+  linkDialog.show = false;
+  if (!instance) return;
+  const trimmed = linkDialog.url.trim();
   if (!trimmed) {
     instance.chain().focus().extendMarkRange("link").unsetLink().run();
     return;
   }
   instance.chain().focus().extendMarkRange("link").setLink({ href: trimmed }).run();
+}
+
+function removeLinkFromDialog() {
+  const instance = editor.value;
+  linkDialog.show = false;
+  if (!instance) return;
+  instance.chain().focus().extendMarkRange("link").unsetLink().run();
 }
 
 function insertImage(url: string, alt = "图片") {
@@ -1081,7 +1127,7 @@ defineExpose({
 }
 
 .doc-editor-scroll.is-dragging::after {
-  content: "松开即可上传并插入图片";
+  content: var(--i18n-drop-image, "松开即可上传并插入图片");
   position: sticky;
   bottom: 18px;
   left: 50%;
@@ -1341,6 +1387,19 @@ defineExpose({
   color: #1d5fa7;
 }
 
+.doc-link-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.doc-link-dialog-right {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
 @media (max-width: 760px) {
   .doc-toolbar {
     padding: 6px 8px;
@@ -1375,11 +1434,11 @@ defineExpose({
   }
 
   .doc-canvas-paper {
-    padding: 16px 16px calc(96px + env(safe-area-inset-bottom, 0));
+    padding: 16px 16px calc(96px + env(safe-area-inset-bottom, 0px));
   }
 
   .doc-source-wrap {
-    padding: 12px 12px calc(16px + env(safe-area-inset-bottom, 0));
+    padding: 12px 12px calc(16px + env(safe-area-inset-bottom, 0px));
   }
 
   .doc-source-textarea {

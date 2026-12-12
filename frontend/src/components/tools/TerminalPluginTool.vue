@@ -79,7 +79,7 @@
           <n-form-item label="响应上限 KiB"><n-input-number v-model:value="draft.maxResponseKiB" :min="1" :max="4096" /></n-form-item>
         </div>
         <n-form-item label="index.js">
-          <n-input v-model:value="draft.source" class="terminal-plugin-source" type="textarea" :rows="22" spellcheck="false" />
+          <n-input v-model:value="draft.source" class="terminal-plugin-source" type="textarea" :rows="isMobile ? 12 : 22" spellcheck="false" />
         </n-form-item>
       </n-form>
       <template #footer>
@@ -167,7 +167,13 @@ const transportOptions = [
   { label: "SSH", value: "ssh" },
   { label: "浏览器共享串口", value: "browser-serial" },
 ];
-const dialogStyle = { width: "min(1040px, calc(100vw - 32px))" };
+const dialogStyle = {
+  width: "min(1040px, calc(100vw - 24px))",
+  maxHeight: "calc(100dvh - 32px)",
+  display: "flex",
+  flexDirection: "column",
+};
+const isMobile = ref(typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches);
 const message = useMessage();
 const plugins = ref<TerminalPluginStatus[]>([]);
 const directory = ref("");
@@ -395,5 +401,9 @@ onMounted(refresh);
   .terminal-plugin-toolbar { align-items: stretch; flex-direction: column; }
   .terminal-plugin-actions { justify-content: flex-start; flex-wrap: wrap; }
   .terminal-plugin-form-grid, .terminal-plugin-form-grid.two, .terminal-plugin-form-grid.limits { grid-template-columns: 1fr; }
+}
+.terminal-plugin-editor-form,
+:deep(.n-card__content) {
+  overflow-y: auto;
 }
 </style>

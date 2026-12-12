@@ -51,6 +51,9 @@
 
     <header class="tm-floating-top">
       <div class="tm-toolbar">
+        <n-button tertiary circle title="返回工作台" aria-label="返回工作台" @click="goHome">
+          <template #icon><n-icon><ChevronBackOutline /></n-icon></template>
+        </n-button>
         <n-popover
           v-model:show="boardMenuOpen"
           trigger="click"
@@ -557,6 +560,7 @@ import {
   type InputInst,
 } from "naive-ui";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { useRouter } from "vue-router";
 import {
   fetchTimeManagerState,
   saveTimeManagerState,
@@ -694,6 +698,7 @@ const draftFilter = reactive<Pick<TimeManagerSavedFilter, "logic" | "nodeId" | "
   nodeId: null,
   conditions: [],
 });
+const router = useRouter();
 const message = useMessage();
 const suppressMindSync = ref(false);
 const skipNextMindRefresh = ref(false);
@@ -2011,6 +2016,10 @@ function togglePanel(panel: Exclude<PanelName, null>) {
   activePanel.value = activePanel.value === panel ? null : panel;
 }
 
+function goHome() {
+  void router.push("/");
+}
+
 function toggleCalendarView() {
   viewMode.value = viewMode.value === "calendar" ? "map" : "calendar";
 }
@@ -3068,7 +3077,7 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
 
   .tm-toolbar {
     width: 100%;
-    padding: 6px;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 6px 6px;
     border-top: 0;
     border-right: 0;
     border-left: 0;
@@ -3118,7 +3127,7 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     bottom: 0;
     left: 0;
     justify-content: center;
-    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0));
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
     border-right: 0;
     border-bottom: 0;
     border-left: 0;
@@ -3134,7 +3143,7 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     left: 0;
     width: auto;
     max-height: min(72dvh, 620px);
-    padding-bottom: env(safe-area-inset-bottom, 0);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     border-right: 0;
     border-bottom: 0;
     border-left: 0;
@@ -3147,10 +3156,10 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
   }
 
   .tm-drawer--right {
-    top: 54px;
+    top: calc(54px + env(safe-area-inset-top, 0px));
     bottom: auto;
     height: auto;
-    max-height: calc(100dvh - 54px);
+    max-height: calc(100dvh - 54px - env(safe-area-inset-top, 0px));
     padding-bottom: 0;
     border-top: 0;
     border-radius: 0 0 8px 8px;
@@ -3176,7 +3185,7 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
 
   .tm-calendar-surface {
     height: 100dvh;
-    padding: 58px 0 0;
+    padding: calc(58px + env(safe-area-inset-top, 0px)) 0 env(safe-area-inset-bottom, 0px);
     gap: 0;
     overflow: hidden;
   }

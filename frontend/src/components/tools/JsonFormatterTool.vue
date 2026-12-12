@@ -15,7 +15,7 @@
             <n-input
               class="json-textarea"
               type="textarea"
-              :autosize="{ minRows: 16 }"
+              :autosize="{ minRows: isMobile ? 7 : 16, maxRows: isMobile ? 16 : 28 }"
               :value="sourceInput"
               placeholder='粘贴 JSON，例如 {"name":"space-station","enabled":true}'
               @update:value="sourceInput = $event"
@@ -45,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   NAlert,
   NButton,
@@ -55,6 +55,7 @@ import {
   NInput,
   NInputNumber,
   NSpace,
+  useMessage,
 } from "naive-ui";
 import { writeClipboard } from "@/utils/clipboard";
 
@@ -63,28 +64,32 @@ interface Diagnostic {
   message: string;
 }
 
+const message = useMessage();
+const isMobile = ref(typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches);
+let mobileQuery: MediaQueryList | null = null;
+const handleMobileChange = (event: MediaQueryListEvent) => {
+  isMobile.value = event.matches;
+};
 const indentSize = ref(2);
 const sourceInput = ref("");
 const formattedOutput = ref("");
 const mode = ref<"pretty" | "minified">("pretty");
-const copied = ref(false);
-let copyTimer = 0;
+
+onMounted(() => {
+  mobileQuery = window.matchMedia("(max-width: 760px)");
+  isMobile.value = mobileQuery.matches;
+  mobileQuery.addEventListener("change", handleMobileChange);
+});
 
 onBeforeUnmount(() => {
-  window.clearTimeout(copyTimer);
+  mobileQuery?.removeEventListener("change", handleMobileChange);
 });
 
 const parseResult = computed(() => parseJson(sourceInput.value, indentSize.value));
 
 const diagnostic = computed<Diagnostic | null>(() => {
-  if (copied.value) {
-    return { type: "success", message: "结果已复制到剪贴板。" };
-  }
-  if (!sourceInput.value.trim()) {
+  if (!sourceInput.value.trim() || parseResult.value.ok) {
     return null;
-  }
-  if (parseResult.value.ok) {
-    return { type: "success", message: "JSON 语法正确。" };
   }
   return { type: "error", message: parseResult.value.message };
 });
@@ -104,7 +109,6 @@ const outputSize = computed(() => {
 });
 
 watch(sourceInput, () => {
-  copied.value = false;
   if (!sourceInput.value.trim() || !parseResult.value.ok) {
     formattedOutput.value = "";
     return;
@@ -125,13 +129,11 @@ function setIndentSize(value: number | null) {
 }
 
 function formatNow() {
-  copied.value = false;
   mode.value = "pretty";
   applyCurrentMode();
 }
 
 function minifyNow() {
-  copied.value = false;
   mode.value = "minified";
   applyCurrentMode();
 }
@@ -148,18 +150,16 @@ async function copyOutput() {
   if (!formattedOutput.value) {
     return;
   }
-  copied.value = await writeClipboard(formattedOutput.value);
-  window.clearTimeout(copyTimer);
-  copyTimer = window.setTimeout(() => {
-    copied.value = false;
-    copyTimer = 0;
-  }, 1500);
+  if (await writeClipboard(formattedOutput.value)) {
+    message.success("已复制到剪贴板");
+  } else {
+    message.error("复制失败，请检查浏览器剪贴板权限");
+  }
 }
 
 function clearAll() {
   sourceInput.value = "";
   formattedOutput.value = "";
-  copied.value = false;
 }
 
 function loadExample() {

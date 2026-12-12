@@ -43,7 +43,7 @@ input {
 
 .app-topbar {
   min-height: 72px;
-  padding: 14px 28px;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 28px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -52,7 +52,7 @@ input {
   top: 0;
   z-index: 5;
   border-bottom: 1px solid rgba(48, 67, 86, 0.12);
-  background: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(12px);
 }
 
@@ -140,14 +140,15 @@ input {
 
 .workspace {
   min-width: 0;
-  min-height: calc(100vh - 72px);
-  padding: 28px;
+  min-height: calc(100dvh - 72px);
+  padding: 28px 28px calc(28px + env(safe-area-inset-bottom, 0px));
   overflow-x: clip;
   overflow-y: auto;
 }
 
 .workspace--without-topbar {
-  min-height: 100vh;
+  min-height: 100dvh;
+  padding-top: calc(20px + env(safe-area-inset-top, 0px));
 }
 
 .workspace--fullscreen {
@@ -187,6 +188,30 @@ input {
 .tool-header-leading {
   min-width: 0;
   display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.tool-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border: 1px solid rgba(21, 50, 67, 0.14);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.78);
+  color: #2b4252;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: 140ms ease;
+}
+
+.tool-back-link:hover {
+  border-color: rgba(21, 50, 67, 0.34);
+  background: #ffffff;
+  color: #153243;
 }
 
 .eyebrow {
@@ -546,13 +571,18 @@ input {
 
 @media (max-width: 900px) {
   .app-topbar {
-    padding: 12px 14px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
     align-items: center;
   }
 
   .workspace {
     min-height: auto;
-    padding: 18px 14px 28px;
+    padding: 16px 14px calc(28px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .workspace.workspace--without-topbar {
+    min-height: 100dvh;
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
   }
 
   .workspace.workspace--fullscreen {
@@ -575,7 +605,7 @@ input {
   }
 
   .json-output {
-    min-height: 360px;
+    min-height: 180px;
     max-height: none;
   }
 }

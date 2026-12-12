@@ -93,7 +93,6 @@ async function loadPrivateKey(options: { file: UploadFileInfo }) {
     return;
   }
   props.draft.privateKey = `${content}\n`;
-  message.success(`已读取 ${file.name}`);
 }
 </script>
 

@@ -105,14 +105,14 @@
       </div>
     </div>
 
-    <div class="sftp-list-header">
-      <span>名称</span><span>大小</span><span>修改时间</span><span>操作</span>
-    </div>
     <div v-if="loading && items.length" class="sftp-refresh-state"><span />正在更新目录…</div>
     <div v-if="errorMessage && items.length" class="sftp-refresh-state sftp-refresh-state--error">
       <span>{{ errorMessage }}</span><button type="button" @click="refresh">重试</button>
     </div>
     <div class="sftp-list" @dblclick="handleListDoubleClick">
+      <div class="sftp-list-header">
+        <span>名称</span><span>大小</span><span>修改时间</span><span>操作</span>
+      </div>
       <div v-if="loading && !items.length" class="sftp-empty">正在读取远程目录…</div>
       <div v-else-if="errorMessage && !items.length" class="sftp-empty sftp-empty--error">
         <span>{{ errorMessage }}</span>
@@ -169,7 +169,7 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { NAlert, NButton, NFormItem, NInput, NModal, NProgress, useMessage } from "naive-ui";
+import { NAlert, NButton, NFormItem, NInput, NModal, NProgress, useDialog, useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   createSftpFolder,
@@ -190,6 +190,7 @@ const props = defineProps<{ host: SshHost; compact?: boolean }>();
 defineEmits<{ (event: "request-credentials"): void }>();
 
 const message = useMessage();
+const dialog = useDialog();
 const canAuthenticate = computed(() => Boolean(props.host.credentialId || props.host.hasCredential || props.host.useAgent));
 const items = ref<SftpItem[]>([]);
 const currentPath = ref("/");
@@ -498,7 +499,19 @@ async function submitNameDialog() {
 }
 
 async function remove(item: SftpItem) {
-  if (!window.confirm(`确定删除“${item.name}”吗？${item.type === "directory" ? "目录必须为空。" : ""}`)) return;
+  const confirmed = await new Promise<boolean>((resolve) => {
+    dialog.warning({
+      title: "确认删除",
+      content: `确定删除“${item.name}”吗？${item.type === "directory" ? "目录必须为空。" : ""}`,
+      positiveText: "删除",
+      negativeText: "取消",
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    });
+  });
+  if (!confirmed) return;
   busy.value = true;
   try {
     await deleteSftpItem(props.host.id, item.path, item.type === "directory");
@@ -807,7 +820,7 @@ function errorText(error: unknown, fallback: string) {
 .sftp-breadcrumb-separator { color: #5f6e79; }
 .sftp-file-input { display: none; }
 .sftp-alert { margin: 12px; }
-.sftp-uploads { max-height: min(360px, 42vh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #20272f; scrollbar-width: thin; scrollbar-color: #527c7a #171e24; }
+.sftp-uploads { max-height: min(360px, 42dvh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #20272f; scrollbar-width: thin; scrollbar-color: #527c7a #171e24; }
 .sftp-uploads::-webkit-scrollbar, .sftp-downloads::-webkit-scrollbar { width: 7px; }
 .sftp-uploads::-webkit-scrollbar-track, .sftp-downloads::-webkit-scrollbar-track { background: #171e24; }
 .sftp-uploads::-webkit-scrollbar-thumb, .sftp-downloads::-webkit-scrollbar-thumb { border-radius: 999px; background: #527c7a; }
@@ -818,7 +831,7 @@ function errorText(error: unknown, fallback: string) {
 .sftp-upload-percent { min-width: 52px; padding: 3px 8px; border: 1px solid #8fb7d4; border-radius: 999px; background: #9bc5e2; color: #101719; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; }
 .sftp-upload-progress :deep(.n-progress-graph-line-rail) { background: #0d1215; }
 .sftp-upload-progress :deep(.n-progress-graph-line-fill) { background: #9bc5e2; box-shadow: 0 0 8px rgb(155 197 226 / 45%); }
-.sftp-downloads { max-height: min(360px, 42vh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #202a31; scrollbar-width: thin; scrollbar-color: #527c7a #171e24; }
+.sftp-downloads { max-height: min(360px, 42dvh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #202a31; scrollbar-width: thin; scrollbar-color: #527c7a #171e24; }
 .sftp-download-progress { padding: 11px 14px 12px; border-bottom: 1px solid #34434c; }
 .sftp-download-progress:last-child { border-bottom: 0; }
 .sftp-download-summary { margin-bottom: 9px; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px; font-size: 13px; }
@@ -837,7 +850,7 @@ function errorText(error: unknown, fallback: string) {
 .sftp-download-progress :deep(.n-progress-graph-line-rail) { background: #0d1215; }
 .sftp-download-progress :deep(.n-progress-graph-line-fill) { background: #9fd0cc; box-shadow: 0 0 8px rgb(159 208 204 / 45%); }
 .sftp-list-header, .sftp-row { display: grid; grid-template-columns: minmax(220px, 1fr) 110px 170px 190px; align-items: center; }
-.sftp-list-header { min-width: 690px; padding: 8px 14px; border-bottom: 1px solid #27313a; color: #71808b; font-size: 11px; }
+.sftp-list-header { position: sticky; top: 0; z-index: 2; min-width: 690px; padding: 8px 14px; border-bottom: 1px solid #27313a; background: #101418; color: #71808b; font-size: 11px; }
 .sftp-refresh-state { min-height: 28px; padding: 0 14px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #2f414a; background: #183036; color: #9fd0cc; font-size: 11px; }
 .sftp-refresh-state > span:empty { width: 9px; height: 9px; flex: 0 0 auto; border: 2px solid #527c7a; border-top-color: #b9e3df; border-radius: 50%; animation: sftp-refresh-spin .75s linear infinite; }
 .sftp-refresh-state--error { justify-content: space-between; border-color: #5c3439; background: #351f23; color: #e7a0a6; }
@@ -868,6 +881,28 @@ function errorText(error: unknown, fallback: string) {
 }
 .sftp-panel--compact .sftp-actions {
   gap: 8px;
+}
+@media (max-width: 720px) {
+  .sftp-toolbar {
+    padding: 8px;
+    flex-wrap: wrap;
+  }
+  .sftp-list-header,
+  .sftp-row {
+    min-width: 0;
+    padding: 0 10px;
+    grid-template-columns: minmax(110px, 1fr) 68px 124px;
+  }
+  .sftp-list-header {
+    padding: 8px 10px;
+  }
+  .sftp-list-header > :nth-child(3),
+  .sftp-row > :nth-child(3) {
+    display: none;
+  }
+  .sftp-actions {
+    gap: 8px;
+  }
 }
 .sftp-empty { min-height: 220px; display: grid; place-content: center; justify-items: center; gap: 12px; color: #71808b; }
 .sftp-empty--error { color: #c77a80; }

@@ -202,6 +202,7 @@ function handleDisabledClick(event: MouseEvent, disabled?: boolean) {
 @media (max-width: 620px) {
   .home-section-heading { align-items: flex-start; }
   .home-section-heading > small { max-width: 120px; text-align: right; }
+  .favorite-toggle { width: 36px; height: 36px; }
   .favorite-grid { grid-template-columns: 1fr; }
   .recent-strip {
     max-width: 100%;

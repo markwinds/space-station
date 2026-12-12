@@ -174,7 +174,6 @@ async function loadPrivateKey(options: { file: UploadFileInfo }) {
   }
   draft.privateKey = `${content}\n`;
   if (!draft.name.trim()) draft.name = file.name;
-  message.success(`已读取 ${file.name}`);
 }
 
 async function handleSave() {
