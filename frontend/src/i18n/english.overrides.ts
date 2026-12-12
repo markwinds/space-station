@@ -293,4 +293,11 @@ export const curatedEnglishMessages: Record<string, string> = {
   "取色": "Pick Color",
   "选择": "Select",
   "应用裁剪": "Apply Crop",
+  "返回终端": "Terminal",
+  "展开主机侧栏": "Show host sidebar",
+  "展开串口侧栏": "Show serial sidebar",
+  "收起目录侧栏": "Hide files sidebar",
+  "展开目录侧栏": "Show files sidebar",
+  "收起位置侧栏": "Hide locations sidebar",
+  "展开位置侧栏": "Show locations sidebar",
 };

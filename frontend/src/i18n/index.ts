@@ -81,6 +81,8 @@ export function translateText(source: string): string {
   if (searchResultCount) return preserveOuterWhitespace(source, `Search results (${searchResultCount[1]})`);
   const accountCount = trimmed.match(/^(\d+)\s*个账号$/u);
   if (accountCount) return preserveOuterWhitespace(source, `${accountCount[1]} accounts`);
+  const docCount = trimmed.match(/^(\d+)\s*篇文档$/u);
+  if (docCount) return preserveOuterWhitespace(source, `${docCount[1]} docs`);
   const genericCount = trimmed.match(/^(\d+)\s*个$/u);
   if (genericCount) return preserveOuterWhitespace(source, `${genericCount[1]}`);
   const reachablePct = trimmed.match(/^(\d+(?:\.\d+)?)%\s*可达$/u);

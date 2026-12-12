@@ -27,6 +27,7 @@
       :views="views"
       :session-status-for="(view) => sessionFor(view)?.status"
       @collapse="collapseSidebar"
+      @return-terminal="mobileSetup = false"
       @refresh-browser-ports="refreshBrowserPorts"
       @request-browser-port="requestBrowserPort"
       @refresh-shared-ports="refreshSharedPorts"
@@ -45,11 +46,17 @@
 
     <main class="serial-workspace">
       <header class="serial-tabs">
-        <n-button class="serial-sidebar-expand" quaternary size="small" @click="expandSidebar">
-          <template #icon><n-icon><MenuOutline /></n-icon></template>
+        <router-link class="serial-collapsed-home" to="/" aria-label="返回首页" title="返回首页">
+          <img src="/pwa-icon-192.png" alt="Space Station" />
+        </router-link>
+        <n-button class="serial-sidebar-expand" quaternary size="small" title="展开串口侧栏" @click="expandSidebar">
+          <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
           串口
         </n-button>
-        <n-button class="serial-mobile-menu" secondary size="small" @click="mobileSetup = true">串口</n-button>
+        <n-button class="serial-mobile-menu" secondary size="small" @click="mobileSetup = true">
+          <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
+          串口
+        </n-button>
         <div class="serial-tab-list">
           <button
             v-for="view in views"
@@ -303,9 +310,10 @@
 </template>
 
 <script setup lang="ts">
-import { MenuOutline } from "@vicons/ionicons5";
 import { NButton, NConfigProvider, NDropdown, NIcon, useMessage } from "naive-ui";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { RouterLink } from "vue-router";
+import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";
 import {
   fetchBackendSerialPorts,
   fetchBrowserSerialShares,
@@ -1906,6 +1914,21 @@ onBeforeUnmount(() => {
 .serial-status-label.is-clickable { border: 1px solid transparent; cursor: pointer; transition: filter 0.14s ease, border-color 0.14s ease; }
 .serial-status-label.is-clickable:hover { filter: brightness(1.18); border-color: currentColor; }
 .serial-mobile-menu { display: none; align-self: center; margin-left: 8px; }
+.serial-collapsed-home {
+  display: none;
+  width: 28px;
+  height: 28px;
+  margin-left: 8px;
+  align-self: center;
+  flex: 0 0 auto;
+  border-radius: 7px;
+  overflow: hidden;
+  text-decoration: none;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.serial-collapsed-home img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.serial-collapsed-home:hover { transform: scale(1.04); box-shadow: 0 0 0 2px rgba(155, 199, 196, 0.45); }
+.serial-app--sidebar-collapsed .serial-collapsed-home { display: grid; place-items: center; }
 .serial-sidebar-expand {
   display: none;
   flex: 0 0 auto;
@@ -1961,6 +1984,7 @@ onBeforeUnmount(() => {
   }
   .serial-app--sidebar-collapsed :deep(.serial-sidebar) { display: flex; }
   .serial-app--session-open :deep(.serial-sidebar) { display: none; }
+  .serial-collapsed-home { display: none !important; }
   .serial-sidebar-expand { display: none !important; }
   .serial-workspace { display: none; }
   .serial-app--session-open .serial-workspace { display: flex; }

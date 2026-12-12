@@ -8,6 +8,7 @@
       :tabs="tabs"
       :loading="loading"
       @collapse="collapseSidebar"
+      @return-terminal="returnToMobileTerminal"
       @add-host="openHostEditor()"
       @edit-host="openHostEditor"
       @connect-host="openCredentials"
@@ -26,12 +27,15 @@
     <main class="ssh-workspace">
       <div class="ssh-tabs">
         <div class="ssh-tab-list" @wheel="handleTabListWheel" @dragover.prevent="handleTabListDragOver">
-          <n-button class="ssh-sidebar-expand" quaternary size="small" @click="expandSidebar">
-            <template #icon><n-icon><MenuOutline /></n-icon></template>
+          <router-link class="ssh-collapsed-home" to="/" aria-label="返回首页" title="返回首页">
+            <img src="/pwa-icon-192.png" alt="Space Station" />
+          </router-link>
+          <n-button class="ssh-sidebar-expand" quaternary size="small" title="展开主机侧栏" @click="expandSidebar">
+            <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
             主机
           </n-button>
-          <n-button class="ssh-mobile-hosts" quaternary size="small" @click="activeTabId = ''">
-            <template #icon><n-icon><MenuOutline /></n-icon></template>
+          <n-button class="ssh-mobile-hosts" quaternary size="small" @click="openMobileHostList">
+            <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
             主机
           </n-button>
           <button
@@ -401,10 +405,11 @@
 
 <script setup lang="ts">
 import type { Terminal } from "@xterm/xterm";
-import { AddOutline, CloseOutline, MenuOutline } from "@vicons/ionicons5";
+import { AddOutline, CloseOutline } from "@vicons/ionicons5";
 import { NButton, NConfigProvider, NDropdown, NIcon, NInput, useDialog, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
-import { useRoute } from "vue-router";
+import { RouterLink, useRoute } from "vue-router";
+import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";
 import {
   fetchSshCredentials,
   fetchSshHosts,
@@ -507,6 +512,7 @@ const terminalSplitContainerRef = terminalSplit.containerRef;
 const terminalSplitOptions = computed(() => terminalSplitMenuOptions(terminalSplit.canSplit.value, terminalSplit.isSplit.value));
 
 const sidebarCollapsed = ref(localStorage.getItem("space-station:ssh-sidebar-collapsed") === "true");
+const lastMobileTabId = ref("");
 const draggedTabId = ref("");
 const paneDropTargetId = ref("");
 const tabContextMenu = reactive({ show: false, x: 0, y: 0, tabId: "" });
@@ -657,6 +663,16 @@ function collapseSidebar() {
 function expandSidebar() {
   sidebarCollapsed.value = false;
   localStorage.setItem("space-station:ssh-sidebar-collapsed", "false");
+}
+
+function openMobileHostList() {
+  if (activeTabId.value) lastMobileTabId.value = activeTabId.value;
+  activeTabId.value = "";
+}
+
+function returnToMobileTerminal() {
+  const target = tabs.value.find((tab) => tab.id === lastMobileTabId.value) ?? tabs.value[0];
+  if (target) activateTab(target.id);
 }
 
 function enqueueHostSave(snapshot = hosts.value.map((host) => ({ ...host }))) {
@@ -1959,6 +1975,21 @@ function disposeTab(tab: TerminalTab) {
 .ssh-tab-list::-webkit-scrollbar, .ssh-tab-actions::-webkit-scrollbar { display: none; }
 .ssh-tab-actions { max-width: 70vw; padding: 0 4px; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; background: #151a1f; box-shadow: -8px 0 12px #101418aa; }
 .ssh-mobile-hosts { display: none; }
+.ssh-collapsed-home {
+  display: none;
+  width: 28px;
+  height: 28px;
+  margin-right: 4px;
+  align-self: center;
+  flex: 0 0 auto;
+  border-radius: 7px;
+  overflow: hidden;
+  text-decoration: none;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.ssh-collapsed-home img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.ssh-collapsed-home:hover { transform: scale(1.04); box-shadow: 0 0 0 2px rgba(155, 199, 196, 0.45); }
+.ssh-app--sidebar-collapsed .ssh-collapsed-home { display: grid; place-items: center; }
 .ssh-sidebar-expand {
   display: none;
   flex: 0 0 auto;
@@ -2057,6 +2088,7 @@ function disposeTab(tab: TerminalTab) {
   .ssh-app--sidebar-collapsed :deep(.ssh-sidebar) { display: flex; }
   .ssh-app:not(.ssh-app--terminal-open) .ssh-workspace { display: none; }
   .ssh-app--terminal-open :deep(.ssh-sidebar) { display: none; }
+  .ssh-collapsed-home { display: none !important; }
   .ssh-sidebar-expand { display: none !important; }
   .ssh-workspace { box-sizing: border-box; width: 100%; height: 100%; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
   .ssh-tabs { grid-template-columns: minmax(0, 1fr) auto; }
