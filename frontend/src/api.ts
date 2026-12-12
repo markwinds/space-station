@@ -470,26 +470,45 @@ export interface TransferServerConfig {
 export interface TransferFileProgress {
   fileId: string;
   path: string;
-  stage: "hashing" | "scanning" | "uploading" | "verifying" | "completed" | "failed";
+  stage: "hashing" | "scanning" | "uploading" | "verifying" | "completed" | "failed" | "cancelled";
   fileSize: number;
   matchedBytes: number;
   uploadedBytes: number;
   wireBytes: number;
   compressedChunks: number;
+  bytesPerSec?: number;
+  durationMs?: number;
   compressionMode: "none" | "chunk" | "stream";
   error: string;
 }
 
 export interface TransferJob {
   id: string;
-  status: "queued" | "running" | "completed" | "failed";
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  targetHost?: string;
+  targetPort?: number;
+  tlsEnabled?: boolean;
+  compressionMode?: "none" | "chunk" | "stream";
+  chunkSize?: number;
+  requestFiles?: string[];
+  createdAt?: number;
+  startedAt?: number;
+  finishedAt?: number;
+  durationMs?: number;
   error: string;
   files: TransferFileProgress[];
+}
+
+export interface TransferDefaultTls {
+  certificatePath: string;
+  privateKeyPath: string;
+  trustedRootCertificatePath: string;
 }
 
 export interface TransferState {
   server: TransferServerConfig;
   serverRunning: boolean;
+  defaultTls?: TransferDefaultTls;
   jobs: TransferJob[];
 }
 
@@ -502,7 +521,7 @@ export interface TransferClientRequest {
   serverCaPath: string;
   serverName: string;
   chunkSize: number;
-  compressionMode: "chunk" | "stream";
+  compressionMode: "none" | "chunk" | "stream";
   files: string[];
 }
 
@@ -1397,5 +1416,29 @@ export async function stopTransferServer(): Promise<void> {
 
 export async function startTransferClientJob(config: TransferClientRequest): Promise<{ jobId: string }> {
   const { data } = await api.post<{ jobId: string }>("/tools/transfer/client/jobs", config);
+  return data;
+}
+
+export async function testTransferConnection(
+  config: Omit<TransferClientRequest, "files" | "chunkSize" | "compressionMode">,
+): Promise<{ ok: boolean; latencyMs: number; protocolVersion: number; tlsEnabled: boolean }> {
+  const { data } = await api.post<{ ok: boolean; latencyMs: number; protocolVersion: number; tlsEnabled: boolean }>(
+    "/tools/transfer/client/test",
+    config,
+    { timeout: 15000 },
+  );
+  return data;
+}
+
+export async function cancelTransferClientJob(id: string): Promise<void> {
+  await api.post(`/tools/transfer/client/jobs/${encodeURIComponent(id)}/cancel`);
+}
+
+export async function deleteTransferClientJob(id: string): Promise<void> {
+  await api.delete(`/tools/transfer/client/jobs/${encodeURIComponent(id)}`);
+}
+
+export async function clearFinishedTransferJobs(): Promise<{ removed: number }> {
+  const { data } = await api.delete<{ removed: number }>("/tools/transfer/client/jobs");
   return data;
 }

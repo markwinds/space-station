@@ -22,15 +22,29 @@ class TransferManager
     nlohmann::json StartServer();
     nlohmann::json StopServer();
     nlohmann::json StartClientJob(const nlohmann::json& json);
+    nlohmann::json TestClientConnection(const nlohmann::json& json) const;
+    nlohmann::json CancelClientJob(const std::string& id);
+    nlohmann::json DeleteClientJob(const std::string& id);
+    nlohmann::json ClearFinishedJobs();
 
   private:
     struct Job
     {
         std::string id;
         std::string status = "queued";
+        std::string target_host;
+        int target_port = 0;
+        bool tls_enabled = true;
+        std::string compression_mode = "stream";
+        std::size_t chunk_size = kDefaultChunkSize;
+        std::vector<std::string> request_files;
+        std::int64_t created_at = 0;
+        std::int64_t started_at = 0;
+        std::int64_t finished_at = 0;
         std::vector<FileProgress> files;
         std::string error;
         bool finished = false;
+        std::shared_ptr<CancelToken> cancel_token = std::make_shared<CancelToken>();
         std::thread thread;
     };
 
