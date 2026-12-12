@@ -9,14 +9,24 @@
     <!-- Left Sidebar -->
     <aside v-show="showSidebar" class="docs-sidebar" :class="{ 'is-drawer': isMobile }">
       <div class="docs-sidebar-top">
-        <button type="button" class="docs-home-btn" title="返回工作台首页" @click="goHome">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10.5 3.5L6 8l4.5 4.5" />
-          </svg>
-          <span>工作台</span>
+        <button type="button" class="docs-home-logo" title="返回首页" aria-label="返回首页" @click="goHome">
+          <img src="/pwa-icon-192.png" alt="Space Station" />
         </button>
-        <span class="docs-brand-title">文档笔记</span>
-        <button v-if="isMobile" type="button" class="docs-drawer-close" aria-label="关闭目录" @click="showSidebar = false">
+        <div class="docs-brand-meta">
+          <strong class="docs-brand-title">文档笔记</strong>
+          <small>{{ docs.length }} 篇文档</small>
+        </div>
+        <button
+          v-if="!isMobile"
+          type="button"
+          class="docs-sidebar-collapse-btn"
+          title="收起目录侧栏"
+          aria-label="收起目录侧栏"
+          @click="collapseSidebar"
+        >
+          <SidebarToggleIcon />
+        </button>
+        <button v-else type="button" class="docs-drawer-close" aria-label="关闭目录" @click="showSidebar = false">
           ×
         </button>
       </div>
@@ -169,12 +179,25 @@
       <header class="docs-header">
         <div class="docs-header-left">
           <button
+            v-if="!showSidebar"
             type="button"
-            class="docs-icon-btn"
-            :class="{ active: showSidebar }"
-            title="显示/隐藏侧边目录"
-            @click="toggleSidebar"
-          >目录</button>
+            class="docs-home-logo docs-home-logo--compact"
+            title="返回首页"
+            aria-label="返回首页"
+            @click="goHome"
+          >
+            <img src="/pwa-icon-192.png" alt="Space Station" />
+          </button>
+          <button
+            v-if="!showSidebar"
+            type="button"
+            class="docs-icon-btn docs-sidebar-expand-btn"
+            title="展开目录侧栏"
+            @click="expandSidebar"
+          >
+            <SidebarToggleIcon collapsed />
+            <span>目录</span>
+          </button>
           <input
             v-if="currentDoc"
             v-model="draftTitle"
@@ -360,6 +383,7 @@ import {
 import DocDrawioModal from "./docs/DocDrawioModal.vue";
 import DocImageEditorModal from "./docs/DocImageEditorModal.vue";
 import DocMarkdownEditor from "./docs/DocMarkdownEditor.vue";
+import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";
 import {
   downloadMarkdownFile,
   downloadStandaloneHtmlFile,
@@ -383,9 +407,11 @@ const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
 
+const docsSidebarCollapsedKey = "space-station:docs-sidebar-collapsed";
 const initialMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 860px)").matches;
 const isMobile = ref(initialMobile);
-const showSidebar = ref(!initialMobile);
+const desktopSidebarCollapsed = ref(localStorage.getItem(docsSidebarCollapsedKey) === "true");
+const showSidebar = ref(initialMobile ? false : !desktopSidebarCollapsed.value);
 const showOutline = ref(!initialMobile);
 const loadingTree = ref(false);
 const loadingDoc = ref(false);
@@ -447,10 +473,22 @@ function handleDocRowAction(doc: DocMeta, key: string | number) {
   else if (key === "delete") confirmDeleteDoc(doc);
 }
 
-function toggleSidebar() {
-  const next = !showSidebar.value;
-  showSidebar.value = next;
-  if (isMobile.value && next) showOutline.value = false;
+function collapseSidebar() {
+  showSidebar.value = false;
+  if (!isMobile.value) {
+    desktopSidebarCollapsed.value = true;
+    localStorage.setItem(docsSidebarCollapsedKey, "true");
+  }
+}
+
+function expandSidebar() {
+  showSidebar.value = true;
+  if (isMobile.value) {
+    showOutline.value = false;
+  } else {
+    desktopSidebarCollapsed.value = false;
+    localStorage.setItem(docsSidebarCollapsedKey, "false");
+  }
 }
 
 function toggleOutline() {
@@ -474,6 +512,8 @@ function handleMobileMediaChange(event: MediaQueryListEvent) {
   if (event.matches) {
     showSidebar.value = false;
     showOutline.value = false;
+  } else {
+    showSidebar.value = !desktopSidebarCollapsed.value;
   }
 }
 const outlineItems = ref<DocOutlineItem[]>([]);
@@ -1080,43 +1120,96 @@ onBeforeUnmount(() => {
 }
 
 .docs-sidebar-top {
-  height: 50px;
+  height: 54px;
   padding: 0 12px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px;
   border-bottom: 1px solid #e6edf2;
 }
 
-.docs-home-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 8px 0 5px;
-  border: 1px solid #d9e3ea;
-  border-radius: 6px;
-  background: #ffffff;
-  color: #364957;
-  font-size: 12px;
-  font-weight: 600;
+.docs-home-logo {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: transparent;
   cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
 }
 
-.docs-home-btn:hover {
-  border-color: #2c7a7b;
-  color: #1c5b5c;
+.docs-home-logo:hover {
+  transform: scale(1.04);
+  box-shadow: 0 0 0 2px rgba(44, 122, 123, 0.35);
 }
 
-.docs-home-btn svg {
-  width: 14px;
-  height: 14px;
+.docs-home-logo img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.docs-home-logo--compact {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.docs-brand-meta {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 1px;
 }
 
 .docs-brand-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
   color: #1a2d3a;
+  line-height: 1.25;
+}
+
+.docs-brand-meta small {
+  color: #778996;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.docs-sidebar-collapse-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #5b6e7c;
+  font-size: 17px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.docs-sidebar-collapse-btn:hover {
+  background: #e7eff4;
+  color: #152530;
+}
+
+.docs-sidebar-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.docs-sidebar-expand-btn :deep(svg) {
+  font-size: 15px;
 }
 
 .docs-sidebar-actions {

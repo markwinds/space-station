@@ -1,19 +1,22 @@
 <template>
   <aside class="ssh-sidebar">
     <div class="ssh-brand-row">
-      <router-link class="ssh-home" to="/" aria-label="返回首页">
+      <router-link class="ssh-home" to="/" aria-label="返回首页" title="返回首页">
         <img src="/pwa-icon-192.png" alt="Space Station" />
       </router-link>
       <div>
         <strong>远程终端</strong>
         <small>{{ hosts.length }} 台主机</small>
       </div>
+      <n-button v-if="tabs.length" class="ssh-mobile-return" secondary size="small" @click="emit('return-terminal')">
+        返回终端
+      </n-button>
       <n-button type="primary" size="small" aria-label="添加主机" @click="emit('add-host')">
         <template #icon><n-icon><AddOutline /></n-icon></template>
         添加
       </n-button>
       <n-button class="ssh-sidebar-collapse" quaternary circle size="small" aria-label="收起主机侧栏" title="收起主机侧栏" @click="emit('collapse')">
-        <template #icon><n-icon><ChevronBackOutline /></n-icon></template>
+        <template #icon><n-icon><SidebarToggleIcon /></n-icon></template>
       </n-button>
     </div>
 
@@ -162,7 +165,6 @@ import {
   AddOutline,
   ArrowDownOutline,
   ArrowUpOutline,
-  ChevronBackOutline,
   ChevronDownOutline,
   CreateOutline,
   Star,
@@ -172,6 +174,7 @@ import {
 import { NButton, NDropdown, NIcon, NInput, NScrollbar } from "naive-ui";
 import { computed, reactive, ref } from "vue";
 import type { SshCredentialProfile, SshHost, SshProxyProfile } from "@/api";
+import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";
 import {
   effectiveHostUsername,
   hostProtocolLabel,
@@ -192,6 +195,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   collapse: [];
+  "return-terminal": [];
   "add-host": [];
   "edit-host": [host: SshHost];
   "connect-host": [host: SshHost];
@@ -389,7 +393,9 @@ function handleImportFile(event: Event) {
 .ssh-sidebar-collapse { background: transparent !important; color: #b9c6ce !important; font-size: 18px; }
 .ssh-sidebar-collapse:hover, .ssh-sidebar-collapse:active { background: #30434e !important; color: #f4f9fb !important; }
 .ssh-sidebar-collapse:focus-visible { outline: 2px solid #9bc7c4; outline-offset: 1px; }
-.ssh-home { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; overflow: hidden; text-decoration: none; }
+.ssh-mobile-return { display: none; }
+.ssh-home { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; overflow: hidden; text-decoration: none; transition: transform 0.14s ease, box-shadow 0.14s ease; }
+.ssh-home:hover { transform: scale(1.03); box-shadow: 0 0 0 2px rgba(155, 199, 196, 0.45); }
 .ssh-home img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .ssh-host-scroll { min-height: 0; flex: 1 1 0; }
 .ssh-host-list { min-height: 100%; padding-right: 9px; display: flex; flex-direction: column; gap: 12px; }
@@ -457,6 +463,7 @@ function handleImportFile(event: Event) {
     border-right: 0;
   }
   .ssh-sidebar-collapse { display: none !important; }
+  .ssh-mobile-return { display: inline-flex; }
   .ssh-mobile-sessions { padding: 9px; display: grid; gap: 8px; border: 1px solid #34434d; border-radius: 8px; background: #1d262c; }
   .ssh-mobile-sessions-title { display: flex; align-items: center; justify-content: space-between; color: #b9c7cf; font-size: 12px; }
   .ssh-mobile-sessions-title span { min-width: 24px; padding: 1px 7px; border-radius: 999px; background: #30404a; color: #dce6eb; text-align: center; }

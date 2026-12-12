@@ -1,12 +1,19 @@
 <template>
-  <section class="commander" tabindex="0" @keydown="handleKeydown">
+  <section class="commander" :class="{ 'commander--sidebar-collapsed': sidebarCollapsed }" tabindex="0" @keydown="handleKeydown">
     <header class="commander-toolbar">
       <div class="toolbar-brand">
-        <router-link class="toolbar-icon-button" to="/" aria-label="返回工具首页">
-          <n-icon size="19"><ArrowBackOutline /></n-icon>
+        <router-link class="toolbar-home-logo" to="/" aria-label="返回首页" title="返回首页">
+          <img src="/pwa-icon-192.png" alt="Space Station" />
         </router-link>
-        <button class="toolbar-icon-button mobile-sidebar-trigger" type="button" aria-label="位置与收藏" title="位置与收藏" @click="showMobileSidebar = !showMobileSidebar">
-          <n-icon size="19"><MenuOutline /></n-icon>
+        <button
+          class="toolbar-sidebar-expand"
+          type="button"
+          aria-label="展开位置侧栏"
+          title="展开位置侧栏"
+          @click="openSidebar"
+        >
+          <SidebarToggleIcon collapsed />
+          <span>位置</span>
         </button>
         <div><strong>文件管理器</strong><small>LOCAL COMMANDER</small></div>
       </div>
@@ -54,10 +61,26 @@
     <main class="commander-main">
       <div v-if="showMobileSidebar" class="mobile-sidebar-backdrop" @click="showMobileSidebar = false" />
       <aside class="commander-sidebar" :class="{ 'mobile-open': showMobileSidebar }">
+        <div v-if="showMobileSidebar" class="sidebar-mobile-brand">
+          <router-link class="toolbar-home-logo" to="/" aria-label="返回首页" title="返回首页">
+            <img src="/pwa-icon-192.png" alt="Space Station" />
+          </router-link>
+          <strong>文件管理器</strong>
+          <button class="sidebar-mobile-close" type="button" aria-label="关闭侧栏" @click="showMobileSidebar = false">×</button>
+        </div>
         <div class="sidebar-section">
           <div class="sidebar-heading">
             <h2>位置</h2>
-            <button v-if="showMobileSidebar" class="sidebar-mobile-close" type="button" aria-label="关闭侧栏" @click="showMobileSidebar = false">×</button>
+            <button
+              v-if="!showMobileSidebar"
+              class="sidebar-desktop-collapse"
+              type="button"
+              aria-label="收起位置侧栏"
+              title="收起位置侧栏"
+              @click="collapseSidebar"
+            >
+              <SidebarToggleIcon />
+            </button>
           </div>
           <button v-for="location in locations" :key="location.path" type="button" :class="{ active: activePane.path === location.path }" @click="navigateFromSidebar(location.path)">
             <n-icon size="17"><component :is="location.icon" /></n-icon>
@@ -212,14 +235,15 @@
 <script setup lang="ts">
 import axios from "axios";
 import {
-  AlertCircleOutline, ArrowBackOutline, ArrowUpOutline, ChevronBackOutline, ChevronForwardOutline,
+  AlertCircleOutline, ArrowUpOutline, ChevronBackOutline, ChevronForwardOutline,
   CloudUploadOutline, CopyOutline, CreateOutline, DesktopOutline, DocumentOutline, DocumentsOutline,
-  DownloadOutline, EyeOutline, FolderOpenOutline, FolderOutline, HomeOutline, LinkOutline, MenuOutline, RefreshOutline,
+  DownloadOutline, EyeOutline, FolderOpenOutline, FolderOutline, HomeOutline, LinkOutline, RefreshOutline,
   SearchOutline, StarOutline, SwapHorizontalOutline, TrashOutline,
 } from "@vicons/ionicons5";
 import { NButton, NDropdown, NFormItem, NIcon, NInput, NModal, NProgress, NSpin, useDialog, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { RouterLink } from "vue-router";
+import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";
 import {
   createLocalFolder, deleteLocalFile, listLocalFiles, localFileDownloadUrl, moveLocalFilesToTrash, renameLocalFile,
   transferLocalFiles, uploadLocalFile, type LocalFileBreadcrumb, type LocalFileConflictPolicy, type LocalFileItem,
@@ -236,9 +260,25 @@ type PaneState = {
 type UploadState = { id: string; name: string; loaded: number; total: number; status: "queued" | "uploading" | "done" | "error"; error: string };
 type PendingTransfer = { sources: string[]; sourcePaneId: PaneId; destinationPaneId: PaneId; operation: "copy" | "move" };
 
+const fileSidebarCollapsedKey = "space-station:file-manager-sidebar-collapsed";
 const message = useMessage();
 const dialog = useDialog();
+const sidebarCollapsed = ref(localStorage.getItem(fileSidebarCollapsedKey) === "true");
 const showMobileSidebar = ref(false);
+
+function collapseSidebar() {
+  sidebarCollapsed.value = true;
+  localStorage.setItem(fileSidebarCollapsedKey, "true");
+}
+
+function openSidebar() {
+  if (window.matchMedia("(max-width: 720px)").matches) {
+    showMobileSidebar.value = !showMobileSidebar.value;
+    return;
+  }
+  sidebarCollapsed.value = false;
+  localStorage.setItem(fileSidebarCollapsedKey, "false");
+}
 const panes = reactive<PaneState[]>([makePane("left"), makePane("right")]);
 const activePaneId = ref<PaneId>("left");
 const busy = ref(false);
@@ -513,7 +553,19 @@ function errorText(error: unknown, fallback: string) { if (axios.isAxiosError(er
 .toolbar-brand>div { display:grid; }
 .toolbar-brand strong { font-size:14px; }
 .toolbar-brand small { color:#8a969e; font-size:8px; font-weight:800; letter-spacing:.12em; }
-.toolbar-icon-button { width:34px; height:34px; display:grid; place-items:center; border:1px solid var(--line); border-radius:7px; background:#fff; color:#334b5a; }
+.toolbar-home-logo { width:34px; height:34px; display:grid; place-items:center; flex:0 0 auto; border-radius:8px; overflow:hidden; text-decoration:none; transition:transform .14s ease, box-shadow .14s ease; }
+.toolbar-home-logo:hover { transform:scale(1.04); box-shadow:0 0 0 2px rgba(45,110,163,.32); }
+.toolbar-home-logo img { width:100%; height:100%; display:block; object-fit:cover; }
+.toolbar-sidebar-expand { display:none; height:30px; padding:0 9px; align-items:center; gap:5px; border:1px solid var(--line); border-radius:7px; background:#fff; color:#334b5a; font-size:12px; font-weight:600; cursor:pointer; flex:0 0 auto; white-space:nowrap; }
+.toolbar-sidebar-expand:hover { background:#e8edf0; color:#16242f; }
+.toolbar-sidebar-expand :deep(svg) { font-size:15px; }
+.commander--sidebar-collapsed .toolbar-sidebar-expand { display:inline-flex; }
+.commander--sidebar-collapsed .commander-main { grid-template-columns:1fr; }
+.commander--sidebar-collapsed .commander-sidebar { display:none; }
+.sidebar-mobile-brand { display:flex; align-items:center; gap:10px; padding:2px 4px 10px; border-bottom:1px solid var(--line); }
+.sidebar-mobile-brand strong { flex:1; font-size:14px; color:#1f2e3a; }
+.sidebar-desktop-collapse { width:26px; height:26px; padding:0; display:inline-grid; place-items:center; border:0; border-radius:5px; background:transparent; color:#697780; font-size:16px; cursor:pointer; }
+.sidebar-desktop-collapse:hover { background:#dfe8ee; color:#174f78; }
 .toolbar-commands { display:flex; align-items:stretch; gap:3px; height:43px; }
 .toolbar-commands button,.toolbar-tail button { min-width:58px; padding:3px 8px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; border:0; border-radius:6px; background:transparent; color:#354651; font-size:10px; cursor:pointer; }
 .toolbar-commands button:hover:not(:disabled),.toolbar-tail button:hover { background:#e8edf0; }
@@ -604,9 +656,8 @@ function errorText(error: unknown, fallback: string) { if (axios.isAxiosError(er
 .conflict-actions button.danger { color:#9b3c3c; }
 .conflict-actions span { color:#839099; font-size:10px; }
 
-.mobile-sidebar-trigger { display: none; }
 .mobile-sidebar-backdrop { display: none; }
-.sidebar-mobile-close { width: 26px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: #5b6e7c; font-size: 18px; line-height: 1; cursor: pointer; }
+.sidebar-mobile-close { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: #5b6e7c; font-size: 18px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .file-row-more { display: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #5b6e7c; font-size: 14px; font-weight: 700; align-items: center; justify-content: center; cursor: pointer; }
 
 @media (max-width:950px) { .commander-main{grid-template-columns:150px minmax(0,1fr)} .toolbar-brand{min-width:auto} .toolbar-brand>div{display:none} .toolbar-commands button{min-width:44px} .toolbar-commands button span{font-size:0} .toolbar-commands button span::first-letter{font-size:0} .pane-columns,.file-row{grid-template-columns:minmax(130px,1fr) 65px 92px} .file-row>span:last-child{font-size:9px} }
@@ -614,10 +665,11 @@ function errorText(error: unknown, fallback: string) { if (axios.isAxiosError(er
   .commander { padding-top: env(safe-area-inset-top, 0px); background: #fafbfc; grid-template-rows: 52px 36px minmax(0,1fr); box-sizing: border-box; }
   .commander-toolbar { gap: 6px; padding: 5px 8px; overflow-x: auto; scrollbar-width: none; }
   .commander-toolbar::-webkit-scrollbar { display: none; }
-  .mobile-sidebar-trigger { display: grid; }
+  .toolbar-home-logo { width: 30px; height: 30px; border-radius: 7px; }
+  .toolbar-sidebar-expand { display: inline-flex !important; height: 30px; padding: 0 8px; }
   .mobile-sidebar-backdrop { display: block; position: fixed; inset: 0; z-index: 40; background: rgba(15,23,42,.36); }
   .commander-sidebar { display: none; }
-  .commander-sidebar.mobile-open { display: flex; position: fixed; top: 0; bottom: 0; left: 0; z-index: 50; width: min(280px, 82vw); padding-top: calc(12px + env(safe-area-inset-top, 0px)); padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); box-shadow: 12px 0 36px rgba(15,23,42,.22); }
+  .commander-sidebar.mobile-open { display: flex !important; position: fixed; top: 0; bottom: 0; left: 0; z-index: 50; width: min(280px, 82vw); padding-top: calc(12px + env(safe-area-inset-top, 0px)); padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); box-shadow: 12px 0 36px rgba(15,23,42,.22); }
   .commander-sidebar.mobile-open .favorite-remove { opacity: 1; }
   .commander-main { grid-template-columns: 1fr; }
   .toolbar-commands { flex: 0 0 auto; }

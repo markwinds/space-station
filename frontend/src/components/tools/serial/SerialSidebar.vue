@@ -1,12 +1,15 @@
 <template>
   <aside class="serial-sidebar">
     <div class="serial-brand">
-      <router-link to="/" aria-label="返回首页">
+      <router-link to="/" aria-label="返回首页" title="返回首页">
         <img src="/pwa-icon-192.png" alt="Space Station" />
       </router-link>
       <div><strong>串口终端</strong><small>本机 / 共享 / 服务器 / TCP</small></div>
+      <n-button v-if="views.length" class="serial-mobile-return" secondary size="small" @click="emit('return-terminal')">
+        返回终端
+      </n-button>
       <n-button class="serial-sidebar-collapse" quaternary circle size="small" aria-label="收起串口侧栏" title="收起串口侧栏" @click="emit('collapse')">
-        <template #icon><n-icon><ChevronBackOutline /></n-icon></template>
+        <template #icon><n-icon><SidebarToggleIcon /></n-icon></template>
       </n-button>
     </div>
 
@@ -159,9 +162,10 @@
 </template>
 
 <script setup lang="ts">
-import { AddOutline, ChevronBackOutline, CreateOutline, ReloadOutline, TrashOutline } from "@vicons/ionicons5";
+import { AddOutline, CreateOutline, ReloadOutline, TrashOutline } from "@vicons/ionicons5";
 import { NAlert, NButton, NCheckbox, NIcon, NInput, NInputNumber, NPopconfirm, NSelect, type SelectOption } from "naive-ui";
 import type { TcpSerialTarget } from "@/api";
+import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";
 import {
   baudOptions,
   dataBitsOptions,
@@ -206,6 +210,7 @@ defineProps<{
 
 const emit = defineEmits<{
   collapse: [];
+  "return-terminal": [];
   "update:source": [value: Location];
   "update:browserPortId": [value: string | null];
   "update:sharedPortId": [value: string | null];
@@ -233,11 +238,13 @@ const emit = defineEmits<{
 .serial-sidebar::-webkit-scrollbar { width: 8px; height: 8px; }
 .serial-sidebar::-webkit-scrollbar-thumb { background: #445865; border: 2px solid #151d23; border-radius: 8px; }
 .serial-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 3px; }
-.serial-brand > a { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; overflow: hidden; text-decoration: none; }
+.serial-brand > a { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; overflow: hidden; text-decoration: none; transition: transform 0.14s ease, box-shadow 0.14s ease; }
+.serial-brand > a:hover { transform: scale(1.03); box-shadow: 0 0 0 2px rgba(155, 199, 196, 0.45); }
 .serial-brand > a img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .serial-brand > div { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .serial-brand strong { font-size: 18px; }
 .serial-brand small, .serial-hint { color: #8fa0ad; }
+.serial-mobile-return { display: none; flex: 0 0 auto; }
 .serial-sidebar-collapse { flex: 0 0 auto; background: transparent !important; color: #b9c6ce !important; font-size: 18px; }
 .serial-sidebar-collapse:hover, .serial-sidebar-collapse:active { background: #30434e !important; color: #f4f9fb !important; }
 .serial-sidebar-collapse:focus-visible { outline: 2px solid #9bc7c4; outline-offset: 1px; }
@@ -310,6 +317,7 @@ const emit = defineEmits<{
 @media (max-width: 760px) {
   .serial-sidebar { width: 100%; border-right: 0; padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); }
   .serial-sidebar-collapse { display: none !important; }
+  .serial-mobile-return { display: inline-flex; }
   .serial-mobile-sessions { padding: 9px; display: grid; gap: 8px; border: 1px solid #34434d; border-radius: 8px; background: #1d262c; }
   .serial-mobile-sessions-title { display: flex; align-items: center; justify-content: space-between; color: #b9c7cf; font-size: 12px; }
   .serial-mobile-sessions-title span { min-width: 24px; padding: 1px 7px; border-radius: 999px; background: #30404a; color: #dce6eb; text-align: center; }
