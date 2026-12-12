@@ -66,6 +66,7 @@ class ConfigStore
     static std::filesystem::path DefaultConfigPath();
     static std::filesystem::path DefaultCertificatePath();
     static std::filesystem::path DefaultPrivateKeyPath();
+    static std::string ResolvePath(const std::string& path);
 
   private:
     nlohmann::json LoadJsonUnlocked();

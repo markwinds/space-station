@@ -21,6 +21,64 @@ export interface BuildInfo {
   platform: string;
 }
 
+export interface RuntimeCertificateSummary {
+  loaded: boolean;
+  error?: string;
+  subjectCn?: string;
+  issuerCn?: string;
+  validFrom?: string;
+  validTo?: string;
+  validFromIso?: string;
+  validToIso?: string;
+  daysRemaining?: number;
+  status?: "valid" | "expiringSoon" | "expired" | "notYetValid";
+  selfSigned?: boolean;
+  sha256Fingerprint?: string;
+  publicKeyAlgorithm?: string;
+  publicKeyBits?: number;
+  sanDns?: string[];
+  sanIps?: string[];
+}
+
+export interface RuntimeDiskSpace {
+  availableBytes: number;
+  totalBytes: number;
+}
+
+export interface RuntimeStatus {
+  startedAt: string;
+  uptimeSeconds: number;
+  activePort: number;
+  activeHttpEnabled: boolean;
+  activeHttpPort: number;
+  activeMutualTls: boolean;
+  activeDataPath: string;
+  activeLogSize: number;
+  tlsHotReloadSeconds: number;
+  pendingRestart: boolean;
+  pendingRestartFields: string[];
+  certificate?: RuntimeCertificateSummary;
+  disk?: RuntimeDiskSpace | null;
+}
+
+export interface ValidateTlsPathsResponse {
+  ok: boolean;
+  valid: boolean;
+  message: string;
+  certificate?: RuntimeCertificateSummary;
+}
+
+export interface RuntimeLogsResponse {
+  ok: boolean;
+  exists?: boolean;
+  path?: string;
+  size?: number;
+  lineCount?: number;
+  truncated?: boolean;
+  content?: string;
+  message?: string;
+}
+
 export interface AppConfig {
   dataPath: string;
   logLevel: "trace" | "debug" | "info" | "warn" | "error";
@@ -33,6 +91,9 @@ export interface AppConfig {
   configPath: string;
   logPath: string;
   buildInfo?: BuildInfo;
+  runtime?: RuntimeStatus;
+  restartRequired?: boolean;
+  immediateApplied?: string[];
 }
 
 export interface CertificateSubject {
@@ -56,8 +117,9 @@ export interface GenerateCertificateRequest {
   subject: CertificateSubject;
   san: CertificateSan;
   isCa: boolean;
+  pathLen?: number;
   validDays: number;
-  keyAlgorithm: "rsa" | "ec";
+  keyAlgorithm: "rsa" | "ec" | "ed25519";
   keyBits?: number;
   ecCurve?: string;
   serialNumber?: string;
@@ -72,13 +134,17 @@ export interface GenerateCertificateResponse {
   publicKeyPem: string;
   csrPem: string;
   certificatePem: string;
+  summary?: ParsedCertificateInfo;
 }
 
 export interface SignCertificateRequest {
   caCertificatePem: string;
   caPrivateKeyPem: string;
+  caPrivateKeyPassword?: string;
   csrPem: string;
   san: CertificateSan;
+  isCa?: boolean;
+  pathLen?: number;
   validDays: number;
   serialNumber?: string;
   keyUsage?: string[];
@@ -89,6 +155,8 @@ export interface SignCertificateResponse {
   ok: boolean;
   error?: string;
   certificatePem: string;
+  fullchainPem?: string;
+  summary?: ParsedCertificateInfo;
 }
 
 export interface ParseCsrRequest {
@@ -113,9 +181,11 @@ export interface ParsedCsrResponse {
 export interface CreateP12Request {
   certificatePem: string;
   privateKeyPem: string;
+  privateKeyPassword?: string;
   caCertificatePem?: string;
   password?: string;
   friendlyName?: string;
+  encryptionMode?: "compat" | "modern";
 }
 
 export interface CreateP12Response {
@@ -123,6 +193,7 @@ export interface CreateP12Response {
   error?: string;
   filename: string;
   p12Base64: string;
+  encryptionMode?: "compat" | "modern";
 }
 
 export interface ParseP12Request {
@@ -131,7 +202,8 @@ export interface ParseP12Request {
 }
 
 export interface ParseCertificateRequest {
-  certificatePem: string;
+  certificatePem?: string;
+  certificateBase64?: string;
 }
 
 export interface ParsedCertificateInfo {
@@ -142,6 +214,12 @@ export interface ParsedCertificateInfo {
   issuer: CertificateSubject & { raw: string };
   validFrom: string;
   validTo: string;
+  validFromIso?: string;
+  validToIso?: string;
+  daysRemaining?: number;
+  status?: "valid" | "expiringSoon" | "expired" | "notYetValid";
+  sha256Fingerprint?: string;
+  sha1Fingerprint?: string;
   signatureAlgorithm: string;
   publicKeyAlgorithm: string;
   publicKeyBits: number;
@@ -151,11 +229,14 @@ export interface ParsedCertificateInfo {
   basicConstraints: string;
   keyUsage: string;
   extendedKeyUsage: string;
+  pem?: string;
 }
 
 export interface ParsedCertificateResponse extends ParsedCertificateInfo {
   ok: boolean;
   error?: string;
+  chainCount?: number;
+  certificates?: ParsedCertificateInfo[];
 }
 
 export interface ParsedP12Certificate extends ParsedCertificateInfo {
@@ -169,8 +250,45 @@ export interface ParsedP12Response {
   hasPrivateKey: boolean;
   privateKeyAlgorithm: string;
   privateKeyBits: number;
+  privateKeyPem?: string;
+  certificatePem?: string;
+  caChainPem?: string;
   certificateCount: number;
   caCertificateCount: number;
+  certificates: ParsedP12Certificate[];
+}
+
+export interface VerifyCertificateRequest {
+  certificatePem: string;
+  privateKeyPem?: string;
+  privateKeyPassword?: string;
+  caCertificatePem?: string;
+}
+
+export interface VerifyCertificateCheckItem {
+  key: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface VerifyCertificateResponse {
+  ok: boolean;
+  error?: string;
+  overallValid: boolean;
+  certificate: ParsedCertificateInfo;
+  checks: VerifyCertificateCheckItem[];
+}
+
+export interface InspectRemoteCertificateResponse {
+  ok: boolean;
+  error?: string;
+  host: string;
+  port: number;
+  tlsVersion: string;
+  cipher: string;
+  chainCount: number;
+  fullchainPem: string;
   certificates: ParsedP12Certificate[];
 }
 
@@ -716,7 +834,10 @@ export async function deleteAuthenticatorEntry(id: string): Promise<void> {
 }
 
 export async function fetchConfig(): Promise<AppConfig> {
-  const { data } = await api.get<AppConfig>("/config");
+  const { data } = await api.get<AppConfig>("/config", {
+    params: { _: Date.now() },
+    headers: { "Cache-Control": "no-cache" },
+  });
   return data;
 }
 
@@ -737,6 +858,27 @@ export async function updateConfig(
 ): Promise<AppConfig> {
   const { data } = await api.put<AppConfig>("/config", payload);
   return data;
+}
+
+export async function validateTlsPaths(payload: {
+  certificatePath: string;
+  privateKeyPath: string;
+  trustedRootCertificatePath: string;
+}): Promise<ValidateTlsPathsResponse> {
+  const { data } = await api.post<ValidateTlsPathsResponse>("/config/validate-tls", payload);
+  return data;
+}
+
+export async function fetchRuntimeLogs(lines = 200): Promise<RuntimeLogsResponse> {
+  const { data } = await api.get<RuntimeLogsResponse>("/config/logs", {
+    params: { lines, _: Date.now() },
+    headers: { "Cache-Control": "no-cache" },
+  });
+  return data;
+}
+
+export function runtimeLogsDownloadUrl(): string {
+  return "/api/config/logs?download=1";
 }
 
 export async function generateCertificateBundle(payload: GenerateCertificateRequest): Promise<GenerateCertificateResponse> {
@@ -766,6 +908,16 @@ export async function parseP12(payload: ParseP12Request): Promise<ParsedP12Respo
 
 export async function parseCertificate(payload: ParseCertificateRequest): Promise<ParsedCertificateResponse> {
   const { data } = await api.post<ParsedCertificateResponse>("/certificates/parse", payload);
+  return data;
+}
+
+export async function verifyCertificateMatch(payload: VerifyCertificateRequest): Promise<VerifyCertificateResponse> {
+  const { data } = await api.post<VerifyCertificateResponse>("/certificates/verify", payload);
+  return data;
+}
+
+export async function inspectRemoteCertificate(host: string, port = 443): Promise<InspectRemoteCertificateResponse> {
+  const { data } = await api.post<InspectRemoteCertificateResponse>("/certificates/inspect-remote", { host, port }, { timeout: 15000 });
   return data;
 }
 

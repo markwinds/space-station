@@ -41,7 +41,6 @@
             <router-link v-for="tool in recentTools" :key="tool.id" class="recent-tool" :to="tool.path">
               <n-icon size="20"><component :is="tool.icon" /></n-icon>
               <span>{{ tool.title }}</span>
-              <small>{{ tool.category }}</small>
             </router-link>
           </div>
         </div>
@@ -180,13 +179,11 @@ function handleDisabledClick(event: MouseEvent, disabled?: boolean) {
 .recent-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 9px; }
 .recent-tool {
   min-width: 0;
-  min-height: 56px;
+  min-height: 46px;
   padding: 10px 12px;
-  display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
-  grid-template-rows: auto auto;
+  display: flex;
   align-items: center;
-  column-gap: 8px;
+  gap: 9px;
   border: 1px solid rgba(54, 77, 99, 0.11);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.66);
@@ -195,9 +192,8 @@ function handleDisabledClick(event: MouseEvent, disabled?: boolean) {
   transition: 150ms ease;
 }
 .recent-tool:hover { transform: translateY(-1px); border-color: rgba(54, 77, 99, 0.22); background: rgba(255, 255, 255, 0.9); }
-.recent-tool :deep(.n-icon) { grid-row: 1 / 3; color: #405a6c; }
+.recent-tool :deep(.n-icon) { flex: 0 0 auto; color: #405a6c; }
 .recent-tool span { overflow: hidden; font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-.recent-tool small { color: #7a8893; font-size: 9px; text-transform: uppercase; }
 
 @media (max-width: 620px) {
   .home-section-heading { align-items: flex-start; }

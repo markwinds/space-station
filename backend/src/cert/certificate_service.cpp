@@ -9,17 +9,33 @@
 #include <openssl/pem.h>
 #include <openssl/pkcs12.h>
 #include <openssl/rand.h>
+#include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <chrono>
+#include <ctime>
+#include <iomanip>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <fcntl.h>
+#include <netdb.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace spacestation::cert
 {
@@ -400,6 +416,46 @@ std::string Asn1TimeToString(const ASN1_TIME* time)
     return BioToString(bio.get());
 }
 
+std::string Asn1TimeToIso(const ASN1_TIME* time)
+{
+    if (!time) return {};
+    std::tm tm_utc{};
+    if (ASN1_TIME_to_tm(time, &tm_utc) != 1) return {};
+    std::ostringstream out;
+    out << std::setfill('0') << std::setw(4) << (tm_utc.tm_year + 1900) << '-'
+        << std::setw(2) << (tm_utc.tm_mon + 1) << '-'
+        << std::setw(2) << tm_utc.tm_mday << 'T'
+        << std::setw(2) << tm_utc.tm_hour << ':'
+        << std::setw(2) << tm_utc.tm_min << ':'
+        << std::setw(2) << tm_utc.tm_sec << 'Z';
+    return out.str();
+}
+
+std::string CertificateFingerprint(X509* certificate, const EVP_MD* md)
+{
+    std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+    unsigned int len = 0;
+    if (!certificate || X509_digest(certificate, md, digest.data(), &len) != 1) return {};
+    static constexpr char hex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(len * 3);
+    for (unsigned int i = 0; i < len; ++i)
+    {
+        if (i > 0) out.push_back(':');
+        out.push_back(hex[digest[i] >> 4]);
+        out.push_back(hex[digest[i] & 0x0f]);
+    }
+    return out;
+}
+
+const EVP_MD* SignDigestForKey(EVP_PKEY* key)
+{
+    if (!key) return EVP_sha256();
+    const int id = EVP_PKEY_base_id(key);
+    if (id == EVP_PKEY_ED25519 || id == EVP_PKEY_ED448) return nullptr;
+    return EVP_sha256();
+}
+
 std::string Asn1IntegerToDecimal(const ASN1_INTEGER* integer)
 {
     BnPtr number(ASN1_INTEGER_to_BN(integer, nullptr), BN_free);
@@ -704,14 +760,31 @@ nlohmann::json CertificateToJson(X509* certificate)
     const int signature_nid = X509_get_signature_nid(certificate);
     const char* signature_name = OBJ_nid2ln(signature_nid);
 
+    const ASN1_TIME* not_before = X509_get0_notBefore(certificate);
+    const ASN1_TIME* not_after = X509_get0_notAfter(certificate);
+    int diff_days = 0;
+    int diff_secs = 0;
+    const bool has_diff = ASN1_TIME_diff(&diff_days, &diff_secs, nullptr, not_after) == 1;
+    const int days_remaining = has_diff ? diff_days : 0;
+    std::string status = "valid";
+    if (X509_cmp_current_time(not_before) > 0) status = "notYetValid";
+    else if (X509_cmp_current_time(not_after) < 0) status = "expired";
+    else if (has_diff && days_remaining <= 30) status = "expiringSoon";
+
     return {
         {"version", X509_get_version(certificate) + 1},
         {"serialNumber", Asn1IntegerToDecimal(serial)},
         {"serialNumberHex", Asn1IntegerToHex(serial)},
         {"subject", subject},
         {"issuer", issuer},
-        {"validFrom", Asn1TimeToString(X509_get0_notBefore(certificate))},
-        {"validTo", Asn1TimeToString(X509_get0_notAfter(certificate))},
+        {"validFrom", Asn1TimeToString(not_before)},
+        {"validTo", Asn1TimeToString(not_after)},
+        {"validFromIso", Asn1TimeToIso(not_before)},
+        {"validToIso", Asn1TimeToIso(not_after)},
+        {"daysRemaining", days_remaining},
+        {"status", status},
+        {"sha256Fingerprint", CertificateFingerprint(certificate, EVP_sha256())},
+        {"sha1Fingerprint", CertificateFingerprint(certificate, EVP_sha1())},
         {"signatureAlgorithm", signature_name ? signature_name : ""},
         {"publicKeyAlgorithm", PublicKeyAlgorithm(public_key.get())},
         {"publicKeyBits", PublicKeyBits(public_key.get())},
@@ -721,29 +794,70 @@ nlohmann::json CertificateToJson(X509* certificate)
         {"basicConstraints", basic_constraints},
         {"keyUsage", key_usage},
         {"extendedKeyUsage", extended_key_usage},
+        {"pem", CertificatePem(certificate)},
     };
 }
 
-EvpPkeyPtr ReadPrivateKey(const std::string& pem)
+EvpPkeyPtr ReadPrivateKey(const std::string& pem,
+                          std::string_view label = "私钥",
+                          const std::string& password = {})
 {
     BioPtr bio(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())), BIO_free);
-    EvpPkeyPtr key(PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr), EVP_PKEY_free);
+    void* pass_userdata = password.empty() ? nullptr : const_cast<char*>(password.c_str());
+    EvpPkeyPtr key(PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, pass_userdata), EVP_PKEY_free);
     if (!key)
     {
-        throw std::runtime_error("CA 私钥解析失败。");
+        ERR_clear_error();
+        throw std::runtime_error(std::string(label) + (password.empty() ? "解析失败（如私钥有密码保护请填写密码）。" : "解析失败或私钥密码错误。"));
     }
     return key;
 }
 
-X509Ptr ReadCertificate(const std::string& pem)
+X509Ptr ReadCertificate(const std::string& pem, std::string_view label = "证书")
 {
     BioPtr bio(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())), BIO_free);
     X509Ptr certificate(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr), X509_free);
     if (!certificate)
     {
-        throw std::runtime_error("CA 证书解析失败。");
+        ERR_clear_error();
+        throw std::runtime_error(std::string(label) + "解析失败。");
     }
     return certificate;
+}
+
+std::vector<X509Ptr> ReadCertificatesFlexible(const std::string& pem, const std::string& der_base64)
+{
+    std::vector<X509Ptr> result;
+    if (!pem.empty())
+    {
+        BioPtr bio(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())), BIO_free);
+        while (bio)
+        {
+            X509* raw = PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr);
+            if (!raw) break;
+            result.emplace_back(raw, X509_free);
+        }
+        ERR_clear_error();
+    }
+    if (result.empty() && !der_base64.empty())
+    {
+        const auto der = Base64Decode(der_base64);
+        const unsigned char* p = reinterpret_cast<const unsigned char*>(der.data());
+        X509* raw = d2i_X509(nullptr, &p, static_cast<long>(der.size()));
+        if (raw)
+        {
+            result.emplace_back(raw, X509_free);
+        }
+        else
+        {
+            ERR_clear_error();
+        }
+    }
+    if (result.empty())
+    {
+        throw std::runtime_error("证书解析失败，请确认内容是有效的 PEM 或 DER 格式 X.509 证书。");
+    }
+    return result;
 }
 
 X509ReqPtr ReadCsr(const std::string& pem)
@@ -901,6 +1015,16 @@ void EnsureCompleteCertificateChain(X509* certificate, STACK_OF(X509)* ca_chain)
 EvpPkeyPtr GenerateKey(const nlohmann::json& request)
 {
     const auto algorithm = StringValue(request, "keyAlgorithm", "rsa");
+    if (algorithm == "ed25519")
+    {
+        EvpPkeyCtxPtr key_context(EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, nullptr), EVP_PKEY_CTX_free);
+        EVP_PKEY* raw_key = nullptr;
+        if (!key_context || EVP_PKEY_keygen_init(key_context.get()) != 1 || EVP_PKEY_keygen(key_context.get(), &raw_key) != 1)
+        {
+            throw std::runtime_error("Ed25519 密钥生成失败。");
+        }
+        return EvpPkeyPtr(raw_key, EVP_PKEY_free);
+    }
     if (algorithm == "ec")
     {
         const auto curve = StringValue(request, "ecCurve", "prime256v1");
@@ -1140,7 +1264,7 @@ void SetSerialNumber(X509* certificate, const nlohmann::json& request)
 
 void SetValidity(X509* certificate, int days, bool is_ca)
 {
-    const auto safe_days = std::clamp(days, 1, is_ca ? 36500 : 825);
+    const auto safe_days = std::clamp(days, 1, is_ca ? 36500 : 3650);
     if (X509_gmtime_adj(X509_getm_notBefore(certificate), 0) == nullptr ||
         X509_time_adj_ex(X509_getm_notAfter(certificate), safe_days, 0, nullptr) == nullptr)
     {
@@ -1171,7 +1295,7 @@ X509ReqPtr BuildCsr(EVP_PKEY* key, const nlohmann::json& source)
 
     AddCsrExtensionRequest(request.get(), source);
 
-    if (X509_REQ_sign(request.get(), key, EVP_sha256()) <= 0)
+    if (X509_REQ_sign(request.get(), key, SignDigestForKey(key)) <= 0)
     {
         throw std::runtime_error("CSR 签名失败。");
     }
@@ -1206,7 +1330,13 @@ X509Ptr BuildCertificate(EVP_PKEY* subject_key,
         throw std::runtime_error("证书签发者或公钥设置失败。");
     }
 
-    AddExtension(certificate.get(), issuer_certificate, csr, NID_basic_constraints, is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE");
+    std::string bc_value = is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE";
+    if (is_ca && request.contains("pathLen") && request["pathLen"].is_number_integer())
+    {
+        const int path_len = std::max(0, request["pathLen"].get<int>());
+        bc_value += ",pathlen:" + std::to_string(path_len);
+    }
+    AddExtension(certificate.get(), issuer_certificate, csr, NID_basic_constraints, bc_value);
     AddExtension(certificate.get(), issuer_certificate, csr, NID_key_usage, BuildKeyUsage(is_ca, request));
     AddExtension(certificate.get(), issuer_certificate, csr, NID_ext_key_usage, BuildExtendedKeyUsage(request));
     AddExtension(certificate.get(), issuer_certificate, csr, NID_subject_alt_name, BuildSanExtensionValue(ParseSans(request)));
@@ -1214,7 +1344,7 @@ X509Ptr BuildCertificate(EVP_PKEY* subject_key,
     AddExtension(certificate.get(), extension_issuer, csr, NID_subject_key_identifier, "hash");
     AddExtension(certificate.get(), extension_issuer, csr, NID_authority_key_identifier, "keyid,issuer");
 
-    if (X509_sign(certificate.get(), issuer_key, EVP_sha256()) <= 0)
+    if (X509_sign(certificate.get(), issuer_key, SignDigestForKey(issuer_key)) <= 0)
     {
         throw std::runtime_error("证书签名失败。");
     }
@@ -1249,6 +1379,7 @@ nlohmann::json GenerateCertificateBundle(const nlohmann::json& request)
             {"publicKeyPem", PublicKeyPem(key.get())},
             {"csrPem", CsrPem(csr.get())},
             {"certificatePem", CertificatePem(certificate.get())},
+            {"summary", CertificateToJson(certificate.get())},
         };
     }
     catch (const std::exception& error)
@@ -1263,14 +1394,16 @@ nlohmann::json SignCertificateRequest(const nlohmann::json& request)
     {
         const auto ca_certificate_pem = StringValue(request, "caCertificatePem");
         const auto ca_private_key_pem = StringValue(request, "caPrivateKeyPem");
+        const auto ca_private_key_password = StringValue(request, "caPrivateKeyPassword");
         const auto csr_pem = StringValue(request, "csrPem");
+        const bool is_ca = BoolValue(request, "isCa", false);
         if (ca_certificate_pem.empty() || ca_private_key_pem.empty() || csr_pem.empty())
         {
             throw std::runtime_error("请提供 CA 证书、CA 私钥和 CSR。");
         }
 
-        auto ca_certificate = ReadCertificate(ca_certificate_pem);
-        auto ca_private_key = ReadPrivateKey(ca_private_key_pem);
+        auto ca_certificate = ReadCertificate(ca_certificate_pem, "CA 证书");
+        auto ca_private_key = ReadPrivateKey(ca_private_key_pem, "CA 私钥", ca_private_key_password);
         auto csr = ReadCsr(csr_pem);
         if (X509_check_private_key(ca_certificate.get(), ca_private_key.get()) != 1)
         {
@@ -1291,7 +1424,7 @@ nlohmann::json SignCertificateRequest(const nlohmann::json& request)
 
         X509_NAME* subject = X509_REQ_get_subject_name(csr.get());
         auto certificate =
-            BuildCertificate(subject_key.get(), subject, ca_certificate.get(), ca_private_key.get(), csr.get(), request, false);
+            BuildCertificate(subject_key.get(), subject, ca_certificate.get(), ca_private_key.get(), csr.get(), request, is_ca);
         EvpPkeyPtr ca_public_key(X509_get_pubkey(ca_certificate.get()), EVP_PKEY_free);
         if (!ca_public_key || X509_verify(certificate.get(), ca_public_key.get()) != 1)
         {
@@ -1299,9 +1432,14 @@ nlohmann::json SignCertificateRequest(const nlohmann::json& request)
             throw std::runtime_error("签发后的证书无法通过 CA 公钥校验。");
         }
 
+        const auto signed_pem = CertificatePem(certificate.get());
+        const auto fullchain_pem = signed_pem + "\n" + Trim(ca_certificate_pem) + "\n";
+
         return {
             {"ok", true},
-            {"certificatePem", CertificatePem(certificate.get())},
+            {"certificatePem", signed_pem},
+            {"fullchainPem", fullchain_pem},
+            {"summary", CertificateToJson(certificate.get())},
         };
     }
     catch (const std::exception& error)
@@ -1315,13 +1453,21 @@ nlohmann::json ParseCertificate(const nlohmann::json& request)
     try
     {
         const auto certificate_pem = StringValue(request, "certificatePem");
-        if (certificate_pem.empty())
+        const auto certificate_base64 = StringValue(request, "certificateBase64");
+        if (certificate_pem.empty() && certificate_base64.empty())
         {
-            throw std::runtime_error("请提供证书 PEM。");
+            throw std::runtime_error("请提供证书 PEM 或 DER 文件。");
         }
 
-        auto certificate = ReadCertificate(certificate_pem);
-        auto result = CertificateToJson(certificate.get());
+        auto certificates = ReadCertificatesFlexible(certificate_pem, certificate_base64);
+        auto result = CertificateToJson(certificates.front().get());
+        nlohmann::json chain = nlohmann::json::array();
+        for (const auto& cert : certificates)
+        {
+            chain.push_back(CertificateToJson(cert.get()));
+        }
+        result["certificates"] = std::move(chain);
+        result["chainCount"] = certificates.size();
         result["ok"] = true;
         return result;
     }
@@ -1383,16 +1529,18 @@ nlohmann::json CreatePkcs12(const nlohmann::json& request)
     {
         const auto certificate_pem = StringValue(request, "certificatePem");
         const auto private_key_pem = StringValue(request, "privateKeyPem");
+        const auto private_key_password = StringValue(request, "privateKeyPassword");
         const auto ca_certificate_pem = StringValue(request, "caCertificatePem");
         const auto password = StringValue(request, "password");
         const auto friendly_name = StringValue(request, "friendlyName", "space-station");
+        const auto encryption_mode = StringValue(request, "encryptionMode", "compat");
         if (certificate_pem.empty() || private_key_pem.empty())
         {
             throw std::runtime_error("请提供证书 PEM 和私钥 PEM。");
         }
 
-        auto certificate = ReadCertificate(certificate_pem);
-        auto private_key = ReadPrivateKey(private_key_pem);
+        auto certificate = ReadCertificate(certificate_pem, "证书");
+        auto private_key = ReadPrivateKey(private_key_pem, "私钥", private_key_password);
         auto ca_chain = ReadCertificateChain(ca_certificate_pem);
         if (X509_check_private_key(certificate.get(), private_key.get()) != 1)
         {
@@ -1401,14 +1549,19 @@ nlohmann::json CreatePkcs12(const nlohmann::json& request)
         }
         EnsureCompleteCertificateChain(certificate.get(), ca_chain.get());
 
+        const bool modern = encryption_mode == "modern";
+        const int key_nid = modern ? NID_aes_256_cbc : NID_pbe_WithSHA1And3_Key_TripleDES_CBC;
+        const int cert_nid = modern ? NID_aes_256_cbc : NID_pbe_WithSHA1And3_Key_TripleDES_CBC;
+        const EVP_MD* mac_md = modern ? EVP_sha256() : EVP_sha1();
+
         const auto* password_arg = Pkcs12Password(password);
         Pkcs12Ptr pkcs12(PKCS12_create(password_arg,
                                        friendly_name.c_str(),
                                        private_key.get(),
                                        certificate.get(),
                                        ca_chain.get(),
-                                       NID_pbe_WithSHA1And3_Key_TripleDES_CBC,
-                                       NID_pbe_WithSHA1And3_Key_TripleDES_CBC,
+                                       key_nid,
+                                       cert_nid,
                                        PKCS12_DEFAULT_ITER,
                                        PKCS12_DEFAULT_ITER,
                                        0),
@@ -1417,9 +1570,9 @@ nlohmann::json CreatePkcs12(const nlohmann::json& request)
         {
             throw std::runtime_error("P12 合成失败。");
         }
-        if (PKCS12_set_mac(pkcs12.get(), password_arg, -1, nullptr, 0, PKCS12_DEFAULT_ITER, EVP_sha1()) != 1)
+        if (PKCS12_set_mac(pkcs12.get(), password_arg, -1, nullptr, 0, PKCS12_DEFAULT_ITER, mac_md) != 1)
         {
-            throw std::runtime_error("P12 SHA1 MAC 设置失败。");
+            throw std::runtime_error("P12 MAC 设置失败。");
         }
         const auto p12_der = Pkcs12Der(pkcs12.get());
         EnsurePkcs12CanParse(p12_der, password);
@@ -1428,6 +1581,7 @@ nlohmann::json CreatePkcs12(const nlohmann::json& request)
             {"ok", true},
             {"filename", friendly_name.empty() ? "certificate.p12" : friendly_name + ".p12"},
             {"p12Base64", Base64Encode(p12_der)},
+            {"encryptionMode", modern ? "modern" : "compat"},
         };
     }
     catch (const std::exception& error)
@@ -1468,13 +1622,16 @@ nlohmann::json ParsePkcs12(const nlohmann::json& request)
         OpenSslPtr<STACK_OF(X509), X509StackFree> ca_chain(raw_ca_chain, X509StackFree);
 
         nlohmann::json certificates = nlohmann::json::array();
+        std::string cert_pem;
         if (certificate)
         {
             auto certificate_json = CertificateToJson(certificate.get());
             certificate_json["role"] = "certificate";
-            certificates.push_back(certificate_json);
+            cert_pem = certificate_json.value("pem", "");
+            certificates.push_back(std::move(certificate_json));
         }
 
+        std::string ca_chain_pem;
         const int ca_count = ca_chain ? sk_X509_num(ca_chain.get()) : 0;
         for (int i = 0; i < ca_count; ++i)
         {
@@ -1485,7 +1642,8 @@ nlohmann::json ParsePkcs12(const nlohmann::json& request)
             }
             auto certificate_json = CertificateToJson(ca_certificate);
             certificate_json["role"] = "ca";
-            certificates.push_back(certificate_json);
+            ca_chain_pem += certificate_json.value("pem", "");
+            certificates.push_back(std::move(certificate_json));
         }
 
         std::string friendly_name;
@@ -1505,9 +1663,293 @@ nlohmann::json ParsePkcs12(const nlohmann::json& request)
             {"hasPrivateKey", private_key != nullptr},
             {"privateKeyAlgorithm", PublicKeyAlgorithm(private_key.get())},
             {"privateKeyBits", PublicKeyBits(private_key.get())},
+            {"privateKeyPem", private_key ? PrivateKeyPem(private_key.get()) : ""},
+            {"certificatePem", cert_pem},
+            {"caChainPem", ca_chain_pem},
             {"certificateCount", certificates.size()},
             {"caCertificateCount", ca_count},
             {"certificates", certificates},
+        };
+    }
+    catch (const std::exception& error)
+    {
+        return ErrorJson(error);
+    }
+}
+
+nlohmann::json VerifyCertificateMatch(const nlohmann::json& request)
+{
+    try
+    {
+        const auto certificate_pem = StringValue(request, "certificatePem");
+        const auto private_key_pem = StringValue(request, "privateKeyPem");
+        const auto private_key_password = StringValue(request, "privateKeyPassword");
+        const auto ca_certificate_pem = StringValue(request, "caCertificatePem");
+        if (certificate_pem.empty())
+        {
+            throw std::runtime_error("请先提供待校验的证书 PEM。");
+        }
+
+        auto certs = ReadCertificatesFlexible(certificate_pem, "");
+        X509* primary = certs.front().get();
+        auto cert_json = CertificateToJson(primary);
+        nlohmann::json checks = nlohmann::json::array();
+        bool overall_valid = true;
+
+        const auto status = cert_json.value("status", "valid");
+        const bool time_ok = status == "valid" || status == "expiringSoon";
+        if (!time_ok) overall_valid = false;
+        checks.push_back({
+            {"key", "validity"},
+            {"label", "证书有效期"},
+            {"passed", time_ok},
+            {"detail",
+             status == "expired"
+                 ? "证书已过期"
+                 : (status == "notYetValid"
+                        ? "证书尚未生效"
+                        : ("当前有效，剩余 " + std::to_string(cert_json.value("daysRemaining", 0)) + " 天"))},
+        });
+
+        if (!private_key_pem.empty())
+        {
+            try
+            {
+                auto key = ReadPrivateKey(private_key_pem, "私钥", private_key_password);
+                const bool matched = X509_check_private_key(primary, key.get()) == 1;
+                ERR_clear_error();
+                if (!matched) overall_valid = false;
+                checks.push_back({
+                    {"key", "privateKey"},
+                    {"label", "私钥匹配"},
+                    {"passed", matched},
+                    {"detail",
+                     matched ? ("私钥与证书公钥完全匹配（" + PublicKeyAlgorithm(key.get()) + " / " +
+                                std::to_string(PublicKeyBits(key.get())) + " bits）")
+                             : "私钥与该证书不匹配"},
+                });
+            }
+            catch (const std::exception& err)
+            {
+                overall_valid = false;
+                checks.push_back({
+                    {"key", "privateKey"},
+                    {"label", "私钥匹配"},
+                    {"passed", false},
+                    {"detail", err.what()},
+                });
+            }
+        }
+
+        // Combine any extra certs in certificatePem with explicit caCertificatePem
+        std::string combined_ca = ca_certificate_pem;
+        for (std::size_t i = 1; i < certs.size(); ++i)
+        {
+            combined_ca += "\n" + CertificatePem(certs[i].get());
+        }
+        if (!Trim(combined_ca).empty())
+        {
+            try
+            {
+                auto ca_chain = ReadCertificateChain(combined_ca);
+                EnsureCompleteCertificateChain(primary, ca_chain.get());
+                checks.push_back({
+                    {"key", "chain"},
+                    {"label", "CA 信任链"},
+                    {"passed", true},
+                    {"detail", "证书已通过完整 CA 信任链签名校验"},
+                });
+            }
+            catch (const std::exception& err)
+            {
+                overall_valid = false;
+                checks.push_back({
+                    {"key", "chain"},
+                    {"label", "CA 信任链"},
+                    {"passed", false},
+                    {"detail", err.what()},
+                });
+            }
+        }
+
+        return {
+            {"ok", true},
+            {"overallValid", overall_valid},
+            {"certificate", std::move(cert_json)},
+            {"checks", std::move(checks)},
+        };
+    }
+    catch (const std::exception& error)
+    {
+        return ErrorJson(error);
+    }
+}
+
+nlohmann::json InspectRemoteCertificate(const nlohmann::json& request)
+{
+    try
+    {
+        auto raw_host = Trim(StringValue(request, "host"));
+        int port = IntValue(request, "port", 443);
+        if (raw_host.empty())
+        {
+            throw std::runtime_error("请输入要检查的域名或地址。");
+        }
+        if (raw_host.rfind("https://", 0) == 0) raw_host.erase(0, 8);
+        else if (raw_host.rfind("http://", 0) == 0) raw_host.erase(0, 7);
+        const auto slash = raw_host.find('/');
+        if (slash != std::string::npos) raw_host.resize(slash);
+        if (!raw_host.empty() && raw_host.front() != '[')
+        {
+            const auto colon = raw_host.rfind(':');
+            if (colon != std::string::npos && raw_host.find(':') == colon)
+            {
+                const auto port_str = raw_host.substr(colon + 1);
+                if (!port_str.empty() && std::all_of(port_str.begin(), port_str.end(), [](unsigned char ch) { return std::isdigit(ch) != 0; }))
+                {
+                    port = std::stoi(port_str);
+                    raw_host.resize(colon);
+                }
+            }
+        }
+        if (raw_host.empty() || port < 1 || port > 65535)
+        {
+            throw std::runtime_error("主机名或端口无效。");
+        }
+
+#ifdef _WIN32
+        WSADATA wsa_data{};
+        WSAStartup(MAKEWORD(2, 2), &wsa_data);
+        struct WsaCleanup { ~WsaCleanup() { WSACleanup(); } } wsa_cleanup;
+        using SockType = SOCKET;
+        constexpr SockType kBadSock = INVALID_SOCKET;
+        auto close_sock = [](SockType s) { if (s != INVALID_SOCKET) closesocket(s); };
+#else
+        using SockType = int;
+        constexpr SockType kBadSock = -1;
+        auto close_sock = [](SockType s) { if (s >= 0) close(s); };
+#endif
+
+        addrinfo hints{};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo* addrs = nullptr;
+        const auto service = std::to_string(port);
+        if (getaddrinfo(raw_host.c_str(), service.c_str(), &hints, &addrs) != 0)
+        {
+            throw std::runtime_error("无法解析主机名：" + raw_host);
+        }
+
+        SockType sock = kBadSock;
+        for (auto* rp = addrs; rp; rp = rp->ai_next)
+        {
+            auto fd = ::socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+            if (fd == kBadSock) continue;
+#ifndef _WIN32
+            const int flags = fcntl(fd, F_GETFL, 0);
+            if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+            int rc = ::connect(fd, rp->ai_addr, rp->ai_addrlen);
+            if (rc < 0 && errno == EINPROGRESS)
+            {
+                fd_set wfds;
+                FD_ZERO(&wfds);
+                FD_SET(fd, &wfds);
+                timeval tv{8, 0};
+                if (select(fd + 1, nullptr, &wfds, nullptr, &tv) > 0)
+                {
+                    int so_err = 0;
+                    socklen_t len = sizeof(so_err);
+                    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &len) == 0 && so_err == 0) rc = 0;
+                }
+            }
+            if (flags >= 0) fcntl(fd, F_SETFL, flags);
+            if (rc == 0)
+            {
+                timeval io_tv{8, 0};
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &io_tv, sizeof(io_tv));
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &io_tv, sizeof(io_tv));
+                sock = fd;
+                break;
+            }
+#else
+            if (::connect(fd, rp->ai_addr, static_cast<int>(rp->ai_addrlen)) == 0)
+            {
+                DWORD ms = 8000;
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+                setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+                sock = fd;
+                break;
+            }
+#endif
+            close_sock(fd);
+        }
+        freeaddrinfo(addrs);
+        if (sock == kBadSock)
+        {
+            throw std::runtime_error("连接超时或目标拒绝连接：" + raw_host + ":" + service);
+        }
+
+        struct SockGuard { SockType s; decltype(close_sock) fn; ~SockGuard() { fn(s); } } sock_guard{sock, close_sock};
+
+        OpenSslPtr<SSL_CTX, SSL_CTX_free> ctx(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
+        if (!ctx) throw std::runtime_error("无法初始化 TLS 上下文。");
+        SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_NONE, nullptr);
+
+        OpenSslPtr<SSL, SSL_free> ssl(SSL_new(ctx.get()), SSL_free);
+        if (!ssl) throw std::runtime_error("无法创建 TLS 会话。");
+        SSL_set_fd(ssl.get(), static_cast<int>(sock));
+        SSL_set_tlsext_host_name(ssl.get(), raw_host.c_str());
+
+        if (SSL_connect(ssl.get()) != 1)
+        {
+            const auto err = OpenSslErrorMessage();
+            throw std::runtime_error(err.empty() ? "TLS 握手失败。" : ("TLS 握手失败：" + err));
+        }
+
+        nlohmann::json certificates = nlohmann::json::array();
+        std::string fullchain_pem;
+        STACK_OF(X509)* chain = SSL_get_peer_cert_chain(ssl.get());
+        if (chain && sk_X509_num(chain) > 0)
+        {
+            for (int i = 0; i < sk_X509_num(chain); ++i)
+            {
+                X509* cert = sk_X509_value(chain, i);
+                if (!cert) continue;
+                auto item = CertificateToJson(cert);
+                item["role"] = i == 0 ? "certificate" : "ca";
+                fullchain_pem += item.value("pem", "");
+                certificates.push_back(std::move(item));
+            }
+        }
+        else
+        {
+            X509Ptr peer(SSL_get_peer_certificate(ssl.get()), X509_free);
+            if (peer)
+            {
+                auto item = CertificateToJson(peer.get());
+                item["role"] = "certificate";
+                fullchain_pem = item.value("pem", "");
+                certificates.push_back(std::move(item));
+            }
+        }
+        if (certificates.empty())
+        {
+            throw std::runtime_error("对端未返回任何证书。");
+        }
+
+        const char* tls_ver = SSL_get_version(ssl.get());
+        const char* cipher = SSL_get_cipher_name(ssl.get());
+        SSL_shutdown(ssl.get());
+
+        return {
+            {"ok", true},
+            {"host", raw_host},
+            {"port", port},
+            {"tlsVersion", tls_ver ? tls_ver : ""},
+            {"cipher", cipher ? cipher : ""},
+            {"chainCount", certificates.size()},
+            {"fullchainPem", fullchain_pem},
+            {"certificates", std::move(certificates)},
         };
     }
     catch (const std::exception& error)

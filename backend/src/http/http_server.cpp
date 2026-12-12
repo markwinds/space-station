@@ -20,7 +20,9 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -563,25 +565,327 @@ std::string SanitizeFileName(std::string file_name)
     return file_name;
 }
 
+std::string FormatIsoUtcNow()
+{
+    const auto now = std::chrono::system_clock::now();
+    const auto seconds = std::chrono::system_clock::to_time_t(now);
+    std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &seconds);
+#else
+    gmtime_r(&seconds, &utc);
+#endif
+    char buffer[32]{};
+    std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                  utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday,
+                  utc.tm_hour, utc.tm_min, utc.tm_sec);
+    return std::string(buffer);
+}
+
+std::string TrimCopy(std::string value)
+{
+    const auto start = value.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return {};
+    const auto end = value.find_last_not_of(" \t\r\n");
+    return value.substr(start, end - start + 1);
+}
+
+std::string NormalizePathForCompare(const std::string& path)
+{
+    if (path.empty()) return {};
+    return std::filesystem::path(path).lexically_normal().generic_string();
+}
+
+nlohmann::json BuildCertificateSummaryFromFile(const std::string& cert_path)
+{
+    if (cert_path.empty())
+    {
+        return {{"loaded", false}, {"error", "未配置证书路径"}};
+    }
+    const auto pem = ReadFileBytes(cert_path);
+    if (!pem.has_value() || pem->empty())
+    {
+        return {{"loaded", false}, {"error", "证书文件不存在或无法读取"}};
+    }
+    const auto parsed = cert::ParseCertificate({{"certificatePem", *pem}});
+    if (!parsed.value("ok", false))
+    {
+        return {{"loaded", false}, {"error", parsed.value("error", "证书解析失败")}};
+    }
+    const auto subject = parsed.value("subject", nlohmann::json::object());
+    const auto issuer = parsed.value("issuer", nlohmann::json::object());
+    const auto san = parsed.value("san", nlohmann::json::object());
+    return {
+        {"loaded", true},
+        {"subjectCn", subject.value("commonName", subject.value("raw", ""))},
+        {"issuerCn", issuer.value("commonName", issuer.value("raw", ""))},
+        {"validFrom", parsed.value("validFrom", "")},
+        {"validTo", parsed.value("validTo", "")},
+        {"validFromIso", parsed.value("validFromIso", "")},
+        {"validToIso", parsed.value("validToIso", "")},
+        {"daysRemaining", parsed.value("daysRemaining", 0)},
+        {"status", parsed.value("status", "valid")},
+        {"selfSigned", parsed.value("selfSigned", false)},
+        {"sha256Fingerprint", parsed.value("sha256Fingerprint", "")},
+        {"publicKeyAlgorithm", parsed.value("publicKeyAlgorithm", "")},
+        {"publicKeyBits", parsed.value("publicKeyBits", 0)},
+        {"sanDns", san.value("dns", nlohmann::json::array())},
+        {"sanIps", san.value("ips", nlohmann::json::array())},
+    };
+}
+
+void ValidateTlsPathsOrThrow(const std::string& certificate_path,
+                             const std::string& private_key_path,
+                             const std::string& trusted_root_certificate_path)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(certificate_path, ec))
+    {
+        throw std::invalid_argument("HTTPS 证书文件不存在或不可访问：" + certificate_path);
+    }
+    const auto cert_pem = ReadFileBytes(certificate_path);
+    if (!cert_pem.has_value() || cert_pem->empty())
+    {
+        throw std::invalid_argument("无法读取 HTTPS 证书文件：" + certificate_path);
+    }
+
+    if (!std::filesystem::is_regular_file(private_key_path, ec))
+    {
+        throw std::invalid_argument("HTTPS 私钥文件不存在或不可访问：" + private_key_path);
+    }
+    const auto key_pem = ReadFileBytes(private_key_path);
+    if (!key_pem.has_value() || key_pem->empty())
+    {
+        throw std::invalid_argument("无法读取 HTTPS 私钥文件：" + private_key_path);
+    }
+
+    OpenSslPtr<BIO, BIO_free_all> cert_bio(
+        BIO_new_mem_buf(cert_pem->data(), static_cast<int>(cert_pem->size())), BIO_free_all);
+    OpenSslPtr<X509, X509_free> cert(
+        cert_bio ? PEM_read_bio_X509(cert_bio.get(), nullptr, nullptr, nullptr) : nullptr, X509_free);
+    if (!cert)
+    {
+        ERR_clear_error();
+        throw std::invalid_argument("HTTPS 证书文件不是有效的 PEM X.509 证书。");
+    }
+
+    OpenSslPtr<BIO, BIO_free_all> key_bio(
+        BIO_new_mem_buf(key_pem->data(), static_cast<int>(key_pem->size())), BIO_free_all);
+    auto no_password_cb = [](char*, int, int, void*) -> int { return 0; };
+    OpenSslPtr<EVP_PKEY, EVP_PKEY_free> key(
+        key_bio ? PEM_read_bio_PrivateKey(key_bio.get(), nullptr, no_password_cb, nullptr) : nullptr, EVP_PKEY_free);
+    if (!key)
+    {
+        ERR_clear_error();
+        throw std::invalid_argument("HTTPS 私钥文件不是有效的未加密 PEM 私钥。");
+    }
+
+    if (X509_check_private_key(cert.get(), key.get()) != 1)
+    {
+        ERR_clear_error();
+        throw std::invalid_argument("HTTPS 证书与私钥不匹配，请检查文件路径。");
+    }
+
+    if (!trusted_root_certificate_path.empty())
+    {
+        if (!std::filesystem::is_regular_file(trusted_root_certificate_path, ec))
+        {
+            throw std::invalid_argument("信任根证书文件不存在或不可访问：" + trusted_root_certificate_path);
+        }
+        const auto ca_pem = ReadFileBytes(trusted_root_certificate_path);
+        if (!ca_pem.has_value() || ca_pem->empty())
+        {
+            throw std::invalid_argument("无法读取信任根证书文件：" + trusted_root_certificate_path);
+        }
+        OpenSslPtr<BIO, BIO_free_all> ca_bio(
+            BIO_new_mem_buf(ca_pem->data(), static_cast<int>(ca_pem->size())), BIO_free_all);
+        OpenSslPtr<X509, X509_free> ca_cert(
+            ca_bio ? PEM_read_bio_X509(ca_bio.get(), nullptr, nullptr, nullptr) : nullptr, X509_free);
+        if (!ca_cert)
+        {
+            ERR_clear_error();
+            throw std::invalid_argument("信任根证书文件不是有效的 PEM X.509 证书。");
+        }
+    }
+}
+
+nlohmann::json ReadTailLogLines(const std::filesystem::path& log_path, std::size_t max_lines)
+{
+    constexpr std::uint64_t kMaxTailReadBytes = 512ULL * 1024ULL;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(log_path, ec))
+    {
+        return {
+            {"ok", true},
+            {"exists", false},
+            {"path", log_path.string()},
+            {"size", 0},
+            {"lineCount", 0},
+            {"truncated", false},
+            {"content", ""},
+        };
+    }
+
+    const auto file_size = std::filesystem::file_size(log_path, ec);
+    if (ec)
+    {
+        return {{"ok", false}, {"message", "无法获取日志文件大小。"}};
+    }
+
+    std::ifstream input(log_path, std::ios::binary);
+    if (!input)
+    {
+        return {{"ok", false}, {"message", "无法打开日志文件。"}};
+    }
+
+    bool truncated = false;
+    std::uint64_t start_offset = 0;
+    if (file_size > kMaxTailReadBytes)
+    {
+        start_offset = file_size - kMaxTailReadBytes;
+        truncated = true;
+        input.seekg(static_cast<std::streamoff>(start_offset), std::ios::beg);
+    }
+
+    std::string raw((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    if (truncated)
+    {
+        const auto first_nl = raw.find('\n');
+        if (first_nl != std::string::npos)
+        {
+            raw.erase(0, first_nl + 1);
+        }
+    }
+
+    std::vector<std::string_view> lines;
+    std::size_t pos = 0;
+    while (pos < raw.size())
+    {
+        const auto nl = raw.find('\n', pos);
+        if (nl == std::string::npos)
+        {
+            lines.emplace_back(raw.data() + pos, raw.size() - pos);
+            break;
+        }
+        std::size_t len = nl - pos;
+        if (len > 0 && raw[pos + len - 1] == '\r')
+        {
+            --len;
+        }
+        lines.emplace_back(raw.data() + pos, len);
+        pos = nl + 1;
+    }
+
+    if (lines.size() > max_lines)
+    {
+        truncated = true;
+        lines.erase(lines.begin(), lines.begin() + static_cast<std::ptrdiff_t>(lines.size() - max_lines));
+    }
+
+    std::string content;
+    content.reserve(raw.size());
+    for (std::size_t i = 0; i < lines.size(); ++i)
+    {
+        if (i > 0) content.push_back('\n');
+        content.append(lines[i].data(), lines[i].size());
+    }
+
+    return {
+        {"ok", true},
+        {"exists", true},
+        {"path", log_path.string()},
+        {"size", file_size},
+        {"lineCount", lines.size()},
+        {"truncated", truncated},
+        {"content", std::move(content)},
+    };
+}
+
 } // namespace
 
 HttpServer::HttpServer(ConfigStore& config_store, AppConfig config)
-    : port_(static_cast<std::uint16_t>(config.port)),
+    : data_path_(config.data_path),
+      port_(static_cast<std::uint16_t>(config.port)),
       http_enabled_(config.http_enabled),
       http_port_(static_cast<std::uint16_t>(config.http_port)),
       certificate_path_(std::move(config.certificate_path)),
       private_key_path_(std::move(config.private_key_path)),
       trusted_root_certificate_path_(std::move(config.trusted_root_certificate_path)),
+      started_at_(std::chrono::steady_clock::now()),
+      started_at_iso_(FormatIsoUtcNow()),
       config_store_(config_store),
       docs_service_(config_store),
       authenticator_service_(config_store),
       transfer_manager_(config_store),
-      terminal_plugin_service_(std::filesystem::path(config.data_path) / "plugins"),
+      terminal_plugin_service_(std::filesystem::path(data_path_) / "plugins"),
       serial_service_(&terminal_plugin_service_),
       browser_serial_share_service_(&terminal_plugin_service_),
       sftp_service_(config_store)
 {
     RegisterRoutes();
+}
+
+nlohmann::json HttpServer::BuildRuntimeStatusJson(const AppConfig& saved_config) const
+{
+    const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::steady_clock::now() - started_at_)
+                            .count();
+
+    auto pending_fields = nlohmann::json::array();
+    if (saved_config.port != static_cast<int>(port_)) pending_fields.push_back("port");
+    if (saved_config.http_enabled != http_enabled_) pending_fields.push_back("httpEnabled");
+    if (saved_config.http_port != static_cast<int>(http_port_)) pending_fields.push_back("httpPort");
+    if (NormalizePathForCompare(saved_config.data_path) != NormalizePathForCompare(data_path_))
+    {
+        pending_fields.push_back("dataPath");
+    }
+    if (NormalizePathForCompare(saved_config.certificate_path) != NormalizePathForCompare(certificate_path_))
+    {
+        pending_fields.push_back("certificatePath");
+    }
+    if (NormalizePathForCompare(saved_config.private_key_path) != NormalizePathForCompare(private_key_path_))
+    {
+        pending_fields.push_back("privateKeyPath");
+    }
+    if (NormalizePathForCompare(saved_config.trusted_root_certificate_path) !=
+        NormalizePathForCompare(trusted_root_certificate_path_))
+    {
+        pending_fields.push_back("trustedRootCertificatePath");
+    }
+
+    nlohmann::json disk = nullptr;
+    std::error_code ec;
+    const auto space = std::filesystem::space(data_path_, ec);
+    if (!ec && space.capacity > 0)
+    {
+        disk = {
+            {"availableBytes", space.available},
+            {"totalBytes", space.capacity},
+        };
+    }
+
+    std::uint64_t log_size = 0;
+    const auto active_log_path = std::filesystem::path(data_path_) / "logs" / "space-station.log";
+    if (std::filesystem::is_regular_file(active_log_path, ec))
+    {
+        log_size = std::filesystem::file_size(active_log_path, ec);
+    }
+
+    return {
+        {"startedAt", started_at_iso_},
+        {"uptimeSeconds", uptime < 0 ? 0 : uptime},
+        {"activePort", port_},
+        {"activeHttpEnabled", http_enabled_},
+        {"activeHttpPort", http_port_},
+        {"activeMutualTls", !trusted_root_certificate_path_.empty()},
+        {"activeDataPath", data_path_},
+        {"activeLogSize", log_size},
+        {"tlsHotReloadSeconds", static_cast<int>(kTlsCertificateReloadIntervalSeconds)},
+        {"pendingRestart", !pending_fields.empty()},
+        {"pendingRestartFields", std::move(pending_fields)},
+        {"certificate", BuildCertificateSummaryFromFile(certificate_path_)},
+        {"disk", std::move(disk)},
+    };
 }
 
 HttpServer::~HttpServer()
@@ -953,7 +1257,8 @@ void HttpServer::RegisterRoutes()
             if (!RequireSecureRequest(req, callback)) return;
             try
             {
-                auto response = config_store_.ToJson(config_store_.Load());
+                const auto saved_config = config_store_.Load();
+                auto response = config_store_.ToJson(saved_config);
                 const auto& info = GetBuildInfo();
                 response["buildInfo"] = {
                     {"version", info.version},
@@ -962,6 +1267,7 @@ void HttpServer::RegisterRoutes()
                     {"buildTime", info.build_time},
                     {"platform", info.platform},
                 };
+                response["runtime"] = BuildRuntimeStatusJson(saved_config);
                 callback(JsonResponse(std::move(response)));
             }
             catch (const std::exception& error)
@@ -978,17 +1284,59 @@ void HttpServer::RegisterRoutes()
             const auto body = nlohmann::json::parse(req->body(), nullptr, false);
             if (body.is_discarded() || !body.is_object())
             {
-                callback(JsonResponse({{"code", "invalid_json"}, {"message", "request body must be a JSON object"}},
+                callback(JsonResponse({{"code", "invalid_json"}, {"message", "请求体必须是有效的 JSON 对象。"}},
                                       drogon::k400BadRequest));
                 return;
             }
 
             try
             {
+                const auto previous = config_store_.Load();
+
+                auto resolve_candidate = [&](const char* key,
+                                             const std::string& current_value,
+                                             const std::string& default_value,
+                                             bool allow_empty) -> std::string {
+                    const auto it = body.find(key);
+                    if (it == body.end())
+                    {
+                        return current_value;
+                    }
+                    if (!it->is_string())
+                    {
+                        return allow_empty ? std::string{} : default_value;
+                    }
+                    const auto trimmed = TrimCopy(it->get<std::string>());
+                    if (trimmed.empty())
+                    {
+                        return allow_empty ? std::string{} : default_value;
+                    }
+                    return ConfigStore::ResolvePath(trimmed);
+                };
+
+                const auto candidate_cert = resolve_candidate(
+                    "certificatePath", previous.certificate_path, ConfigStore::DefaultCertificatePath().string(), false);
+                const auto candidate_key = resolve_candidate(
+                    "privateKeyPath", previous.private_key_path, ConfigStore::DefaultPrivateKeyPath().string(), false);
+                const auto candidate_ca =
+                    resolve_candidate("trustedRootCertificatePath", previous.trusted_root_certificate_path, "", true);
+
+                ValidateTlsPathsOrThrow(candidate_cert, candidate_key, candidate_ca);
+
                 config_store_.SavePartial(body);
                 const auto config = config_store_.Load();
                 Logger::Instance().SetLevel(ParseLogLevel(config.log_level));
                 logI("Configuration updated");
+
+                auto immediate_applied = nlohmann::json::array();
+                if (config.log_level != previous.log_level)
+                {
+                    immediate_applied.push_back("logLevel");
+                }
+
+                auto runtime = BuildRuntimeStatusJson(config);
+                const bool restart_required = runtime.value("pendingRestart", false);
+
                 auto response = config_store_.ToJson(config);
                 const auto& info = GetBuildInfo();
                 response["buildInfo"] = {
@@ -998,6 +1346,9 @@ void HttpServer::RegisterRoutes()
                     {"buildTime", info.build_time},
                     {"platform", info.platform},
                 };
+                response["runtime"] = std::move(runtime);
+                response["restartRequired"] = restart_required;
+                response["immediateApplied"] = std::move(immediate_applied);
                 callback(JsonResponse(std::move(response)));
             }
             catch (const std::exception& error)
@@ -1006,6 +1357,82 @@ void HttpServer::RegisterRoutes()
             }
         },
         {drogon::Put});
+
+    drogon::app().registerHandler(
+        "/api/config/validate-tls",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto cert_raw = TrimCopy(body.value("certificatePath", std::string{}));
+                const auto key_raw = TrimCopy(body.value("privateKeyPath", std::string{}));
+                const auto ca_raw = TrimCopy(body.value("trustedRootCertificatePath", std::string{}));
+                const auto cert_path =
+                    cert_raw.empty() ? ConfigStore::DefaultCertificatePath().string() : ConfigStore::ResolvePath(cert_raw);
+                const auto key_path =
+                    key_raw.empty() ? ConfigStore::DefaultPrivateKeyPath().string() : ConfigStore::ResolvePath(key_raw);
+                const auto ca_path = ca_raw.empty() ? std::string{} : ConfigStore::ResolvePath(ca_raw);
+
+                ValidateTlsPathsOrThrow(cert_path, key_path, ca_path);
+                callback(JsonResponse({
+                    {"ok", true},
+                    {"valid", true},
+                    {"message", ca_path.empty() ? "证书与私钥文件有效且匹配。" : "证书、私钥与信任根证书均有效且匹配。"},
+                    {"certificate", BuildCertificateSummaryFromFile(cert_path)},
+                }));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", true}, {"valid", false}, {"message", error.what()}}));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/config/logs",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const auto log_path = std::filesystem::path(data_path_) / "logs" / "space-station.log";
+                if (req->getParameter("download") == "1")
+                {
+                    std::error_code ec;
+                    if (!std::filesystem::is_regular_file(log_path, ec))
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "日志文件尚未生成。"}}, drogon::k404NotFound));
+                        return;
+                    }
+                    auto response = drogon::HttpResponse::newFileResponse(
+                        log_path.string(), "space-station.log", drogon::CT_TEXT_PLAIN);
+                    response->addHeader("Cache-Control", "no-store");
+                    callback(response);
+                    return;
+                }
+
+                std::size_t lines = 200;
+                const auto lines_param = req->getParameter("lines");
+                if (!lines_param.empty())
+                {
+                    std::size_t parsed = 200;
+                    const auto [ptr, ec] =
+                        std::from_chars(lines_param.data(), lines_param.data() + lines_param.size(), parsed);
+                    if (ec == std::errc() && ptr == lines_param.data() + lines_param.size())
+                    {
+                        lines = std::clamp<std::size_t>(parsed, 20, 2000);
+                    }
+                }
+                const auto result = ReadTailLogLines(log_path, lines);
+                callback(JsonResponse(result, result.value("ok", false) ? drogon::k200OK : drogon::k500InternalServerError));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
 
     drogon::app().registerHandler(
         "/api/certificates/generate",
@@ -1081,6 +1508,32 @@ void HttpServer::RegisterRoutes()
                 return;
             }
             const auto result = cert::ParsePkcs12(body);
+            callback(JsonResponse(result, StatusForToolResult(result)));
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/certificates/verify",
+        [](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback))
+            {
+                return;
+            }
+            const auto result = cert::VerifyCertificateMatch(body);
+            callback(JsonResponse(result, StatusForToolResult(result)));
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/certificates/inspect-remote",
+        [](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback))
+            {
+                return;
+            }
+            const auto result = cert::InspectRemoteCertificate(body);
             callback(JsonResponse(result, StatusForToolResult(result)));
         },
         {drogon::Post});
