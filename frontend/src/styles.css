@@ -41,6 +41,10 @@ input {
     #edf1f5;
 }
 
+.ios-pwa-statusbar-plate {
+  display: none;
+}
+
 .app-topbar {
   min-height: 72px;
   padding: calc(14px + env(safe-area-inset-top, 0px)) 28px 14px;
@@ -54,6 +58,25 @@ input {
   border-bottom: 1px solid rgba(48, 67, 86, 0.12);
   background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(12px);
+}
+
+@media (display-mode: standalone) {
+  .ios-pwa-statusbar-plate {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: env(safe-area-inset-top, 0px);
+    background-color: var(--pwa-statusbar-bg, #edf1f5);
+    z-index: 40;
+    pointer-events: none;
+  }
+
+  .app-topbar {
+    background: #ffffff;
+    backdrop-filter: none;
+  }
 }
 
 .brand-block {

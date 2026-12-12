@@ -15,7 +15,7 @@
           <SidebarToggleIcon collapsed />
           <span>位置</span>
         </button>
-        <div><strong>文件管理器</strong><small>LOCAL COMMANDER</small></div>
+        <strong class="toolbar-brand-title">文件管理器</strong>
       </div>
 
       <div class="toolbar-commands">
@@ -548,11 +548,9 @@ function errorText(error: unknown, fallback: string) { if (axios.isAxiosError(er
 
 <style scoped>
 .commander { --blue:#2d6ea3; --ink:#202b33; --muted:#77838c; --line:rgba(39,55,66,.14); height:100dvh; min-width:0; display:grid; grid-template-rows:58px minmax(0,1fr); overflow:hidden; outline:none; background:#e9edf0; color:var(--ink); }
-.commander-toolbar { display:flex; align-items:center; gap:18px; padding:7px 14px; border-bottom:1px solid var(--line); background:rgba(250,251,252,.96); box-shadow:0 1px 5px rgba(30,45,55,.06); }
-.toolbar-brand { min-width:186px; display:flex; align-items:center; gap:10px; }
-.toolbar-brand>div { display:grid; }
-.toolbar-brand strong { font-size:14px; }
-.toolbar-brand small { color:#8a969e; font-size:8px; font-weight:800; letter-spacing:.12em; }
+.commander-toolbar { display:flex; align-items:center; gap:18px; padding:7px 14px; border-bottom:1px solid var(--line); background:#fafbfc; box-shadow:0 1px 5px rgba(30,45,55,.06); }
+.toolbar-brand { min-width:166px; display:flex; align-items:center; gap:10px; }
+.toolbar-brand-title { font-size:14px; font-weight:700; color:var(--ink); white-space:nowrap; }
 .toolbar-home-logo { width:34px; height:34px; display:grid; place-items:center; flex:0 0 auto; border-radius:8px; overflow:hidden; text-decoration:none; transition:transform .14s ease, box-shadow .14s ease; }
 .toolbar-home-logo:hover { transform:scale(1.04); box-shadow:0 0 0 2px rgba(45,110,163,.32); }
 .toolbar-home-logo img { width:100%; height:100%; display:block; object-fit:cover; }
@@ -660,7 +658,7 @@ function errorText(error: unknown, fallback: string) { if (axios.isAxiosError(er
 .sidebar-mobile-close { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: #5b6e7c; font-size: 18px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .file-row-more { display: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #5b6e7c; font-size: 14px; font-weight: 700; align-items: center; justify-content: center; cursor: pointer; }
 
-@media (max-width:950px) { .commander-main{grid-template-columns:150px minmax(0,1fr)} .toolbar-brand{min-width:auto} .toolbar-brand>div{display:none} .toolbar-commands button{min-width:44px} .toolbar-commands button span{font-size:0} .toolbar-commands button span::first-letter{font-size:0} .pane-columns,.file-row{grid-template-columns:minmax(130px,1fr) 65px 92px} .file-row>span:last-child{font-size:9px} }
+@media (max-width:950px) { .commander-main{grid-template-columns:150px minmax(0,1fr)} .toolbar-brand{min-width:auto} .toolbar-brand-title{display:none} .toolbar-commands button{min-width:44px} .toolbar-commands button span{font-size:0} .toolbar-commands button span::first-letter{font-size:0} .pane-columns,.file-row{grid-template-columns:minmax(130px,1fr) 65px 92px} .file-row>span:last-child{font-size:9px} }
 @media (max-width:720px) {
   .commander { padding-top: env(safe-area-inset-top, 0px); background: #fafbfc; grid-template-rows: 52px 36px minmax(0,1fr); box-sizing: border-box; }
   .commander-toolbar { gap: 6px; padding: 5px 8px; overflow-x: auto; scrollbar-width: none; }
