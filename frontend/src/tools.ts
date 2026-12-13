@@ -11,12 +11,13 @@ import {
   HardwareChipOutline,
   ExtensionPuzzleOutline,
   CameraOutline,
+  CarSportOutline,
   DocumentTextOutline,
   FolderOpenOutline,
   ScanOutline,
 } from "@vicons/ionicons5";
 
-export type ToolId = "docs" | "jsonFormatter" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "transfer" | "networkScan" | "ssh" | "serial" | "terminalPlugins" | "runtime";
+export type ToolId = "docs" | "jsonFormatter" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "vehicleLab" | "transfer" | "networkScan" | "ssh" | "serial" | "terminalPlugins" | "runtime";
 
 export interface ToolDefinition {
   id: ToolId;
@@ -100,6 +101,14 @@ export const tools: ToolDefinition[] = [
     category: "Wellbeing",
     icon: CheckmarkCircleOutline,
     path: "/tools/habits",
+  },
+  {
+    id: "vehicleLab",
+    title: "车感训练",
+    description: "从第一性原理理解车辆转向轨迹、扫掠区与窄路停车技巧",
+    category: "Simulation",
+    icon: CarSportOutline,
+    path: "/tools/vehicle-lab",
   },
   {
     id: "transfer",

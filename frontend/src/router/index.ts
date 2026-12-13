@@ -44,6 +44,7 @@ const TextCompareTool = lazyTool(() => import("@/components/tools/TextCompareToo
 const ScreenshotTool = lazyTool(() => import("@/components/tools/ScreenshotTool.vue"));
 const FileManagerTool = lazyTool(() => import("@/components/tools/FileManagerTool.vue"));
 const DocsTool = lazyTool(() => import("@/components/tools/DocsTool.vue"));
+const VehicleLabTool = lazyTool(() => import("@/components/tools/VehicleLabTool.vue"));
 
 const router = createRouter({
   history: createWebHistory("/web/"),
@@ -143,6 +144,17 @@ const router = createRouter({
       props: {
         tool: findTool("habits"),
         component: HabitTool,
+      },
+    },
+    {
+      path: "/tools/vehicle-lab",
+      name: "vehicle-lab",
+      component: ToolView,
+      meta: { hideChrome: true },
+      props: {
+        tool: findTool("vehicleLab"),
+        component: VehicleLabTool,
+        hideHeader: true,
       },
     },
     {

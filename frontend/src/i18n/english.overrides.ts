@@ -34,6 +34,8 @@ export const curatedEnglishMessages: Record<string, string> = {
   "我的计划": "My Plan",
   "多计划表、树状任务、过滤器和日历视图": "Multiple plans, task trees, filters, and calendar view",
   "习惯养成": "Habits",
+  "车感训练": "Vehicle Control Lab",
+  "从第一性原理理解车辆转向轨迹、扫掠区与窄路停车技巧": "Explore vehicle kinematics, swept paths, and tight-space maneuvers from first principles",
   "差分传输": "Differential Transfer",
   "网络扫描": "Network Scanner",
   "发现网段内可达主机、延时和常用服务": "Discover reachable hosts, latency, and common services on a subnet",
