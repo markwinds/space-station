@@ -239,7 +239,7 @@ if (typeof window !== "undefined") {
   });
 }
 
-router.afterEach((to, from) => {
+router.afterEach((to) => {
   sessionStorage.removeItem("space-station:chunk-reload");
   const tool = tools.find((item) => item.id !== "runtime" && to.matched.some((record) => record.path === item.path));
   if (tool && !tool.disabled) recordRecentTool(tool.id);
@@ -257,15 +257,11 @@ router.afterEach((to, from) => {
       document.documentElement.style.overflow = "";
       document.body.style.overflow = "";
 
-      if (from.meta.hideChrome === true) {
-        // Force iOS WebKit PWA to recalculate document scrollability after leaving a fixed 100dvh view.
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            window.scrollTo(0, 0);
-            void document.body.offsetHeight;
-          });
-        });
-      }
+      requestAnimationFrame(() => {
+        const workspace = document.querySelector<HTMLElement>(".workspace");
+        if (workspace) workspace.scrollTop = 0;
+        window.scrollTo(0, 0);
+      });
     }
   }
 });
