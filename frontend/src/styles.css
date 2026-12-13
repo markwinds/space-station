@@ -67,9 +67,9 @@ input {
     top: 0;
     left: 0;
     right: 0;
-    height: max(env(safe-area-inset-top, 0px), 12px);
+    height: env(safe-area-inset-top, 0px);
     background-color: var(--pwa-statusbar-bg, #ffffff);
-    z-index: 40;
+    z-index: 1;
     pointer-events: none;
   }
 
@@ -131,9 +131,9 @@ html.is-pwa-standalone .ios-pwa-statusbar-plate {
   top: 0;
   left: 0;
   right: 0;
-  height: max(env(safe-area-inset-top, 0px), 12px);
+  height: env(safe-area-inset-top, 0px);
   background-color: var(--pwa-statusbar-bg, #ffffff);
-  z-index: 40;
+  z-index: 1;
   pointer-events: none;
 }
 

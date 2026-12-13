@@ -3085,6 +3085,7 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     border-left: 0;
     border-radius: 0;
     background: #ffffff;
+    box-shadow: 0 1px 3px rgba(42, 61, 78, 0.06);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     overflow-x: auto;
@@ -3282,8 +3283,11 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     border-left: 0;
     border-radius: 0;
     background: #ffffff;
+    box-shadow: 0 1px 3px rgba(42, 61, 78, 0.06);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 }
 
@@ -3303,7 +3307,10 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
   border-left: 0;
   border-radius: 0;
   background: #ffffff;
+  box-shadow: 0 1px 3px rgba(42, 61, 78, 0.06);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 </style>

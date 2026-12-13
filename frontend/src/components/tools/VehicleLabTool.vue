@@ -1,6 +1,6 @@
 <template>
-  <div class="vlab">
-    <header class="vlab-top">
+  <div class="vlab" :style="vlabStyle">
+    <header ref="topBarRef" class="vlab-top">
       <router-link class="vlab-home" to="/" aria-label="返回工作台">
         <n-icon size="18"><ChevronBackOutline /></n-icon>
       </router-link>
@@ -768,6 +768,12 @@ const view: ViewState = { cx: 0, cy: 0, scale: 30 };
 let renderer: VehicleRenderer | null = null;
 let needsRender = true;
 let resizeObserver: ResizeObserver | null = null;
+let topBarObserver: ResizeObserver | null = null;
+const topBarRef = ref<HTMLElement | null>(null);
+const topBarHeight = ref(0);
+const vlabStyle = computed(() =>
+  topBarHeight.value > 0 ? { "--vlab-top-height": `${topBarHeight.value}px` } : undefined,
+);
 
 function fitView() {
   if (!renderer) return;
@@ -1097,6 +1103,14 @@ onMounted(() => {
   resizeObserver = new ResizeObserver(applySize);
   resizeObserver.observe(stage);
   applySize();
+  if (topBarRef.value && typeof ResizeObserver !== "undefined") {
+    const syncTopHeight = () => {
+      topBarHeight.value = topBarRef.value?.getBoundingClientRect().height ?? 0;
+    };
+    syncTopHeight();
+    topBarObserver = new ResizeObserver(syncTopHeight);
+    topBarObserver.observe(topBarRef.value);
+  }
   rebuildWorld();
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keydown", onKeyDelete);
@@ -1108,6 +1122,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
   resizeObserver?.disconnect();
+  topBarObserver?.disconnect();
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("keydown", onKeyDelete);
   window.removeEventListener("keyup", onKeyUp);
@@ -1728,5 +1743,39 @@ kbd {
     flex-wrap: wrap;
     max-width: calc(100% - 150px);
   }
+}
+
+@media (display-mode: standalone) {
+  .vlab {
+    padding-top: var(--vlab-top-height, calc(52px + env(safe-area-inset-top, 0px)));
+    box-sizing: border-box;
+  }
+
+  .vlab-top {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    background: #ffffff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+:global(html.is-pwa-standalone) .vlab {
+  padding-top: var(--vlab-top-height, calc(52px + env(safe-area-inset-top, 0px)));
+  box-sizing: border-box;
+}
+
+:global(html.is-pwa-standalone) .vlab-top {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 42;
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 </style>
