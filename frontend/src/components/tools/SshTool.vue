@@ -2090,8 +2090,8 @@ function disposeTab(tab: TerminalTab) {
   .ssh-app--terminal-open :deep(.ssh-sidebar) { display: none; }
   .ssh-collapsed-home { display: none !important; }
   .ssh-sidebar-expand { display: none !important; }
-  .ssh-workspace { box-sizing: border-box; width: 100%; height: 100%; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
-  .ssh-tabs { grid-template-columns: minmax(0, 1fr) auto; }
+  .ssh-workspace { box-sizing: border-box; width: 100%; height: 100%; grid-template-rows: calc(42px + env(safe-area-inset-top, 0px)) minmax(0, 1fr); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .ssh-tabs { grid-template-columns: minmax(0, 1fr) auto; padding-top: env(safe-area-inset-top, 0px); background: #151a1f; box-sizing: border-box; }
   .ssh-tab-list .ssh-tab:not(.active) { display: none; }
   .ssh-tab-list .ssh-tab.active { min-width: 0; max-width: none; flex: 1; }
   .ssh-tab-actions { max-width: none; padding-right: max(4px, env(safe-area-inset-right, 0px)); box-shadow: none; }

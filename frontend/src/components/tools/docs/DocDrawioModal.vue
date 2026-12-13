@@ -269,18 +269,23 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
   z-index: 1500;
   width: 100vw;
   height: 100dvh;
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: calc(48px + env(safe-area-inset-top, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0px);
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   background: #ffffff;
   color: #172632;
   box-sizing: border-box;
 }
 
 .drawio-workspace-header {
-  height: 48px;
-  padding: 0 14px;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1505;
+  height: calc(48px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 14px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -288,6 +293,7 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
   border-bottom: 1px solid #dde5ec;
   background: #ffffff;
   box-shadow: 0 2px 10px rgba(24, 39, 51, 0.05);
+  box-sizing: border-box;
 }
 
 .drawio-header-left {

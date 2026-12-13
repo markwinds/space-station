@@ -19,7 +19,7 @@ body,
 #app {
   width: 100%;
   min-width: 0;
-  height: 100%;
+  min-height: 100%;
   margin: 0;
   background: #edf1f5;
   overflow-x: clip;
@@ -67,16 +67,125 @@ input {
     top: 0;
     left: 0;
     right: 0;
-    height: env(safe-area-inset-top, 0px);
-    background-color: var(--pwa-statusbar-bg, #edf1f5);
+    height: max(env(safe-area-inset-top, 0px), 12px);
+    background-color: var(--pwa-statusbar-bg, #ffffff);
     z-index: 40;
     pointer-events: none;
   }
 
   .app-topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    min-height: calc(64px + env(safe-area-inset-top, 0px));
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 20px 10px;
     background: #ffffff;
     backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
+
+  .workspace:not(.workspace--without-topbar):not(.workspace--fullscreen) {
+    padding-top: calc(84px + env(safe-area-inset-top, 0px));
+  }
+
+  .tool-header {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 16px 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    border-bottom: 1px solid rgba(48, 67, 86, 0.12);
+    background: #ffffff;
+  }
+
+  .tool-header-leading {
+    width: min(1180px, 100%);
+    margin: 0 auto;
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+
+  .tool-header h2 {
+    font-size: 18px;
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .workspace.workspace--without-topbar {
+    padding-top: calc(68px + env(safe-area-inset-top, 0px));
+  }
+}
+
+html.is-pwa-standalone .ios-pwa-statusbar-plate {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: max(env(safe-area-inset-top, 0px), 12px);
+  background-color: var(--pwa-statusbar-bg, #ffffff);
+  z-index: 40;
+  pointer-events: none;
+}
+
+html.is-pwa-standalone .app-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 42;
+  min-height: calc(64px + env(safe-area-inset-top, 0px));
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 20px 10px;
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.is-pwa-standalone .workspace:not(.workspace--without-topbar):not(.workspace--fullscreen) {
+  padding-top: calc(84px + env(safe-area-inset-top, 0px));
+}
+
+html.is-pwa-standalone .tool-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 42;
+  height: calc(52px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 16px 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  border-bottom: 1px solid rgba(48, 67, 86, 0.12);
+  background: #ffffff;
+}
+
+html.is-pwa-standalone .tool-header-leading {
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+html.is-pwa-standalone .tool-header h2 {
+  font-size: 18px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html.is-pwa-standalone .workspace.workspace--without-topbar {
+  padding-top: calc(68px + env(safe-area-inset-top, 0px));
 }
 
 .brand-block {
@@ -166,7 +275,6 @@ input {
   min-height: calc(100dvh - 72px);
   padding: 28px 28px calc(28px + env(safe-area-inset-bottom, 0px));
   overflow-x: clip;
-  overflow-y: auto;
 }
 
 .workspace--without-topbar {
@@ -685,5 +793,53 @@ input {
 
   .action-row .n-button {
     flex: 1 1 calc(50% - 10px);
+  }
+}
+
+@media (max-width: 900px) and (display-mode: standalone) {
+  .app-topbar {
+    min-height: calc(58px + env(safe-area-inset-top, 0px));
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
+  }
+
+  .workspace:not(.workspace--without-topbar):not(.workspace--fullscreen) {
+    padding-top: calc(74px + env(safe-area-inset-top, 0px));
+  }
+
+  .workspace.workspace--without-topbar {
+    padding-top: calc(66px + env(safe-area-inset-top, 0px));
+  }
+
+  .tool-header {
+    display: flex;
+    align-items: center;
+  }
+
+  .tool-header h2 {
+    font-size: 18px;
+  }
+}
+
+@media (max-width: 900px) {
+  html.is-pwa-standalone .app-topbar {
+    min-height: calc(58px + env(safe-area-inset-top, 0px));
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
+  }
+
+  html.is-pwa-standalone .workspace:not(.workspace--without-topbar):not(.workspace--fullscreen) {
+    padding-top: calc(74px + env(safe-area-inset-top, 0px));
+  }
+
+  html.is-pwa-standalone .workspace.workspace--without-topbar {
+    padding-top: calc(66px + env(safe-area-inset-top, 0px));
+  }
+
+  html.is-pwa-standalone .tool-header {
+    display: flex;
+    align-items: center;
+  }
+
+  html.is-pwa-standalone .tool-header h2 {
+    font-size: 18px;
   }
 }

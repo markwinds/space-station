@@ -1636,6 +1636,40 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
+@media (display-mode: standalone) and (min-width: 861px) {
+  .docs-workspace {
+    padding-top: 0;
+  }
+
+  .docs-sidebar-top {
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  }
+
+  .docs-header {
+    height: calc(48px + env(safe-area-inset-top, 0px));
+    padding-top: env(safe-area-inset-top, 0px);
+    background: #ffffff;
+    box-sizing: border-box;
+  }
+}
+
+@media (min-width: 861px) {
+  :global(html.is-pwa-standalone) .docs-workspace {
+    padding-top: 0;
+  }
+
+  :global(html.is-pwa-standalone) .docs-sidebar-top {
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  }
+
+  :global(html.is-pwa-standalone) .docs-header {
+    height: calc(48px + env(safe-area-inset-top, 0px));
+    padding-top: env(safe-area-inset-top, 0px);
+    background: #ffffff;
+    box-sizing: border-box;
+  }
+}
+
 @media (max-width: 860px) {
   .docs-workspace {
     position: fixed;

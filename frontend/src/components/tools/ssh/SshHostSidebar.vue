@@ -477,4 +477,40 @@ function handleImportFile(event: Event) {
   .ssh-mobile-session-more { font-weight: 800; letter-spacing: 1px; }
   .ssh-host-view-switch button { min-height: 38px; }
 }
+
+@media (max-width: 760px) and (display-mode: standalone) {
+  .ssh-sidebar {
+    padding-top: calc(64px + env(safe-area-inset-top, 0px));
+  }
+  .ssh-brand-row {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 12px 0;
+    background: #151a1f;
+    border-bottom: 1px solid #27313a;
+    box-sizing: border-box;
+  }
+}
+
+@media (max-width: 760px) {
+  :global(html.is-pwa-standalone) .ssh-sidebar {
+    padding-top: calc(64px + env(safe-area-inset-top, 0px));
+  }
+  :global(html.is-pwa-standalone) .ssh-brand-row {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 12px 0;
+    background: #151a1f;
+    border-bottom: 1px solid #27313a;
+    box-sizing: border-box;
+  }
+}
 </style>

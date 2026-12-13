@@ -1,6 +1,6 @@
 <template>
-  <div class="img-annotator-app">
-    <header class="shot-toolbar">
+  <div class="img-annotator-app" :style="annotatorAppStyle">
+    <header ref="toolbarRef" class="shot-toolbar">
       <div class="shot-brand">
         <slot name="brand">
           <div class="shot-brand-text">
@@ -398,6 +398,12 @@ const sampledPosition = ref({ x: 0, y: 0 });
 let sourceImage: HTMLImageElement | null = null;
 let interaction: DragInteraction | null = null;
 let resizeObserver: ResizeObserver | null = null;
+let toolbarObserver: ResizeObserver | null = null;
+const toolbarRef = ref<HTMLElement | null>(null);
+const toolbarHeight = ref(0);
+const annotatorAppStyle = computed(() =>
+  toolbarHeight.value > 0 ? { "--shot-toolbar-height": `${toolbarHeight.value}px` } : undefined,
+);
 let nextAnnotationId = 1;
 const textEditDirty = ref(false);
 let unmounted = false;
@@ -458,12 +464,21 @@ onMounted(() => {
     if (hasImage.value && zoom.value === 1) fitToViewport();
   });
   if (viewport.value) resizeObserver.observe(viewport.value);
+  if (toolbarRef.value && typeof ResizeObserver !== "undefined") {
+    const syncToolbarHeight = () => {
+      toolbarHeight.value = toolbarRef.value?.getBoundingClientRect().height ?? 0;
+    };
+    syncToolbarHeight();
+    toolbarObserver = new ResizeObserver(syncToolbarHeight);
+    toolbarObserver.observe(toolbarRef.value);
+  }
 });
 
 onBeforeUnmount(() => {
   unmounted = true;
   window.removeEventListener("keydown", onKeyDown);
   resizeObserver?.disconnect();
+  toolbarObserver?.disconnect();
 });
 
 async function loadFromUrl(url: string, reset = true) {
@@ -1529,7 +1544,7 @@ defineExpose({
   gap: 12px;
   z-index: 3;
   border-bottom: 1px solid rgba(36, 55, 69, 0.14);
-  background: rgba(249, 251, 252, 0.96);
+  background: #ffffff;
   box-shadow: 0 3px 18px rgba(38, 54, 66, 0.07);
 }
 
@@ -1847,7 +1862,7 @@ defineExpose({
     position: sticky;
     left: 0;
     z-index: 2;
-    background: #f9fbfc;
+    background: #ffffff;
   }
   .shot-source-actions {
     padding-right: 6px;
@@ -1873,5 +1888,41 @@ defineExpose({
   .shot-inspector:has(.tool-tip-card) {
     display: none;
   }
+}
+
+@media (display-mode: standalone) {
+  .img-annotator-app {
+    padding-top: var(--shot-toolbar-height, calc(60px + env(safe-area-inset-top, 0px)));
+    grid-template-rows: minmax(0, 1fr);
+    box-sizing: border-box;
+  }
+
+  .shot-toolbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    background: #ffffff;
+    box-sizing: border-box;
+  }
+}
+
+:global(html.is-pwa-standalone) .img-annotator-app {
+  padding-top: var(--shot-toolbar-height, calc(60px + env(safe-area-inset-top, 0px)));
+  grid-template-rows: minmax(0, 1fr);
+  box-sizing: border-box;
+}
+
+:global(html.is-pwa-standalone) .shot-toolbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 42;
+  padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  background: #ffffff;
+  box-sizing: border-box;
 }
 </style>

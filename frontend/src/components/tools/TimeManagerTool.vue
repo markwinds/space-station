@@ -3070,9 +3070,11 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
   }
 
   .tm-floating-top {
+    position: fixed;
     top: 0;
     left: 0;
     right: 0;
+    z-index: 42;
   }
 
   .tm-toolbar {
@@ -3082,6 +3084,9 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     border-right: 0;
     border-left: 0;
     border-radius: 0;
+    background: #ffffff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -3258,5 +3263,47 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
   .tm-calendar-task:nth-of-type(n + 4) {
     display: none;
   }
+}
+
+@media (display-mode: standalone) {
+  .tm-floating-top {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+  }
+
+  .tm-toolbar {
+    width: 100%;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px;
+    border-top: 0;
+    border-right: 0;
+    border-left: 0;
+    border-radius: 0;
+    background: #ffffff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+:global(html.is-pwa-standalone) .tm-floating-top {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 42;
+}
+
+:global(html.is-pwa-standalone) .tm-toolbar {
+  width: 100%;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px;
+  border-top: 0;
+  border-right: 0;
+  border-left: 0;
+  border-radius: 0;
+  background: #ffffff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 </style>

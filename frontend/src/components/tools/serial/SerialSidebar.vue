@@ -329,4 +329,40 @@ const emit = defineEmits<{
   .serial-mobile-session > button:first-child span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .serial-mobile-session > button:last-child { padding: 0 10px; border-left: 1px solid #42535e; color: #aebbc4; font-size: 18px; }
 }
+
+@media (max-width: 760px) and (display-mode: standalone) {
+  .serial-sidebar {
+    padding-top: calc(64px + env(safe-area-inset-top, 0px));
+  }
+  .serial-brand {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 14px 0;
+    background: #151d23;
+    border-bottom: 1px solid #27343d;
+    box-sizing: border-box;
+  }
+}
+
+@media (max-width: 760px) {
+  :global(html.is-pwa-standalone) .serial-sidebar {
+    padding-top: calc(64px + env(safe-area-inset-top, 0px));
+  }
+  :global(html.is-pwa-standalone) .serial-brand {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 14px 0;
+    background: #151d23;
+    border-bottom: 1px solid #27343d;
+    box-sizing: border-box;
+  }
+}
 </style>
