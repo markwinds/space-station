@@ -199,8 +199,26 @@ watch(
   height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  background: #f9fbfc;
+  background: #ffffff;
   box-sizing: border-box;
+}
+
+@media (display-mode: standalone) {
+  .doc-img-workspace-overlay {
+    padding-top: 0;
+  }
+
+  .doc-img-workspace-overlay :deep(.shot-toolbar) {
+    z-index: 1505;
+  }
+}
+
+:global(html.is-pwa-standalone) .doc-img-workspace-overlay {
+  padding-top: 0;
+}
+
+:global(html.is-pwa-standalone) .doc-img-workspace-overlay :deep(.shot-toolbar) {
+  z-index: 1505;
 }
 
 .doc-img-back-btn {

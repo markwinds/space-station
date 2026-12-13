@@ -1,6 +1,6 @@
 <template>
-  <div class="text-compare-app">
-    <header class="compare-toolbar">
+  <div class="text-compare-app" :style="compareAppStyle">
+    <header ref="toolbarRef" class="compare-toolbar">
       <div class="compare-brand">
         <router-link class="compare-home" to="/" aria-label="返回首页">
           <img src="/pwa-icon-192.png" alt="Space Station" />
@@ -190,6 +190,11 @@ const maximumFileSize = 10 * 1024 * 1024;
 const message = useMessage();
 const route = useRoute();
 const editorContainer = ref<HTMLElement | null>(null);
+const toolbarRef = ref<HTMLElement | null>(null);
+const toolbarHeight = ref(0);
+const compareAppStyle = computed(() =>
+  toolbarHeight.value > 0 ? { "--compare-toolbar-height": `${toolbarHeight.value}px` } : undefined,
+);
 const leftFileInput = ref<HTMLInputElement | null>(null);
 const rightFileInput = ref<HTMLInputElement | null>(null);
 const editorLoading = ref(true);
@@ -239,6 +244,15 @@ watch(binaryMode, async (enabled) => {
 
 onMounted(async () => {
   await nextTick();
+  if (toolbarRef.value && typeof ResizeObserver !== "undefined") {
+    const syncToolbarHeight = () => {
+      toolbarHeight.value = toolbarRef.value?.getBoundingClientRect().height ?? 0;
+    };
+    syncToolbarHeight();
+    const toolbarObserver = new ResizeObserver(syncToolbarHeight);
+    toolbarObserver.observe(toolbarRef.value);
+    disposables.push({ dispose: () => toolbarObserver.disconnect() });
+  }
   if (!editorContainer.value) return;
 
   let narrowMediaQuery: MediaQueryList | null = null;
@@ -925,5 +939,39 @@ function formatBytes(bytes: number) {
   .compare-status-bar span:first-child {
     display: none;
   }
+}
+
+@media (display-mode: standalone) {
+  .text-compare-app {
+    padding-top: var(--compare-toolbar-height, calc(58px + env(safe-area-inset-top, 0px)));
+    box-sizing: border-box;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .compare-toolbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    background: #ffffff;
+  }
+}
+
+:global(html.is-pwa-standalone) .text-compare-app {
+  padding-top: var(--compare-toolbar-height, calc(58px + env(safe-area-inset-top, 0px)));
+  box-sizing: border-box;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+:global(html.is-pwa-standalone) .compare-toolbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 42;
+  padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  background: #ffffff;
 }
 </style>

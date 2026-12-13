@@ -323,9 +323,19 @@ function readAsDataUrl(file: Blob) {
   height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  background: #f9fbfc;
+  background: #ffffff;
   box-sizing: border-box;
   overflow: hidden;
+}
+
+@media (display-mode: standalone) {
+  .shot-app {
+    padding-top: 0;
+  }
+}
+
+:global(html.is-pwa-standalone) .shot-app {
+  padding-top: 0;
 }
 
 .shot-app.capture-ui-hidden {

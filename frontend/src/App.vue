@@ -56,7 +56,7 @@
 <script setup lang="ts">
 import { LanguageOutline, SettingsOutline } from "@vicons/ionicons5";
 import { NConfigProvider, NDialogProvider, NDropdown, NIcon, NMessageProvider } from "naive-ui";
-import { computed, h, watch } from "vue";
+import { computed, h, onBeforeUnmount, onMounted, watch } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 import {
   appLocale,
@@ -73,12 +73,37 @@ const isHome = computed(() => route.name === "home");
 const isFullscreen = computed(() => route.meta.hideChrome === true);
 
 function resolveStatusBarBg(routeName: unknown): string {
-  if (routeName === "docs") return "#ffffff";
-  if (routeName === "ssh" || routeName === "serial") return "#151a1f";
+  if (routeName === "ssh") return "#151a1f";
+  if (routeName === "serial") return "#151d23";
   if (routeName === "file-manager") return "#fafbfc";
-  if (routeName === "home") return "#ffffff";
-  return "#edf1f5";
+  return "#ffffff";
 }
+
+function isStandalonePwa(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.matchMedia?.("(display-mode: standalone)")?.matches ||
+    Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone)
+  );
+}
+
+function syncStandaloneClass() {
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle("is-pwa-standalone", isStandalonePwa());
+}
+
+let standaloneMql: MediaQueryList | null = null;
+onMounted(() => {
+  syncStandaloneClass();
+  standaloneMql = window.matchMedia?.("(display-mode: standalone)") ?? null;
+  standaloneMql?.addEventListener?.("change", syncStandaloneClass);
+});
+
+onBeforeUnmount(() => {
+  standaloneMql?.removeEventListener?.("change", syncStandaloneClass);
+});
+
+syncStandaloneClass();
 
 function applySurfaceChrome(bg: string) {
   document.documentElement.style.setProperty("--pwa-statusbar-bg", bg);

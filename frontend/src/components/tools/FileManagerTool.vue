@@ -1759,4 +1759,54 @@ function errorText(error: unknown, fallback: string) {
   .file-time-cell { display: none; }
   .file-row-more { display: inline-flex; }
 }
+
+@media (display-mode: standalone) {
+  .commander {
+    padding-top: calc(52px + env(safe-area-inset-top, 0px));
+    grid-template-rows: minmax(0, 1fr);
+    box-sizing: border-box;
+  }
+
+  .commander-toolbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 42;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 10px 0;
+    background: #fafbfc;
+    box-sizing: border-box;
+  }
+}
+
+:global(html.is-pwa-standalone) .commander {
+  padding-top: calc(52px + env(safe-area-inset-top, 0px));
+  grid-template-rows: minmax(0, 1fr);
+  box-sizing: border-box;
+}
+
+:global(html.is-pwa-standalone) .commander-toolbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 42;
+  height: calc(52px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 10px 0;
+  background: #fafbfc;
+  box-sizing: border-box;
+}
+
+@media (max-width: 720px) and (display-mode: standalone) {
+  .commander {
+    grid-template-rows: 36px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  :global(html.is-pwa-standalone) .commander {
+    grid-template-rows: 36px minmax(0, 1fr);
+  }
+}
 </style>
