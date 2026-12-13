@@ -39,6 +39,7 @@
         </header>
 
         <main
+          :key="isFullscreen ? 'fullscreen' : 'page'"
           class="workspace"
           :class="{
             'workspace--without-topbar': !isHome,
