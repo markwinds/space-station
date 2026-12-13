@@ -1405,7 +1405,6 @@ defineExpose({
     padding: 6px 8px;
     flex-wrap: nowrap;
     overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     gap: 4px;
   }
@@ -1468,7 +1467,6 @@ defineExpose({
   .doc-prosemirror-host :deep(.doc-tiptap-content table) {
     display: block;
     overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
     table-layout: auto;
   }
 

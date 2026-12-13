@@ -48,6 +48,7 @@ const VehicleLabTool = lazyTool(() => import("@/components/tools/VehicleLabTool.
 
 const router = createRouter({
   history: createWebHistory("/web/"),
+  scrollBehavior: () => ({ left: 0, top: 0 }),
   routes: [
     {
       path: "/",
@@ -238,10 +239,35 @@ if (typeof window !== "undefined") {
   });
 }
 
-router.afterEach((to) => {
+router.afterEach((to, from) => {
   sessionStorage.removeItem("space-station:chunk-reload");
   const tool = tools.find((item) => item.id !== "runtime" && to.matched.some((record) => record.path === item.path));
   if (tool && !tool.disabled) recordRecentTool(tool.id);
+
+  if (typeof document !== "undefined" && typeof window !== "undefined") {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && typeof active.blur === "function") {
+      active.blur();
+    }
+
+    if (to.meta.hideChrome !== true) {
+      const lockClasses = ["ssh-page-lock", "serial-page-lock", "time-manager-page-lock"];
+      document.documentElement.classList.remove(...lockClasses);
+      document.body.classList.remove(...lockClasses);
+      document.documentElement.style.overflow = "";
+      document.body.style.overflow = "";
+
+      if (from.meta.hideChrome === true) {
+        // Force iOS WebKit PWA to recalculate document scrollability after leaving a fixed 100dvh view.
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            window.scrollTo(0, 0);
+            void document.body.offsetHeight;
+          });
+        });
+      }
+    }
+  }
 });
 
 export default router;

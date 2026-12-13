@@ -388,7 +388,6 @@ onBeforeUnmount(() => {
     top: 6px;
     max-width: calc(100vw - 44px);
     overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
   }
 
