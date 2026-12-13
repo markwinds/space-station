@@ -10,6 +10,7 @@
       </div>
       <n-tabs v-model:value="mode" type="segment" size="small" class="vlab-mode">
         <n-tab name="lab">原理实验室</n-tab>
+        <n-tab name="lesson">课程</n-tab>
         <n-tab name="challenge">场景挑战</n-tab>
       </n-tabs>
       <div class="vlab-top-spacer" />
@@ -32,7 +33,7 @@
           </section>
 
           <section class="card">
-            <h3>场地</h3>
+            <h3>场地与自定义场景</h3>
             <n-select v-model:value="labLayoutId" :options="layoutOptions" size="small" />
             <div class="row gap">
               <n-switch v-model:value="editObstacles" size="small" />
@@ -40,8 +41,21 @@
             </div>
             <div class="row gap wrap">
               <n-button size="small" @click="resetRun">回到起点</n-button>
+              <n-button size="small" @click="setLabStart">设当前为起点</n-button>
               <n-button size="small" @click="clearTrail">清除轨迹</n-button>
               <n-button size="small" :disabled="!userBoxes.length" @click="userBoxes = []">清空障碍</n-button>
+            </div>
+            <div class="row gap-sm">
+              <n-input v-model:value="sceneNameInput" size="small" placeholder="自定义场景名称" @keyup.enter="saveCustomScene" />
+              <n-button size="small" type="primary" secondary @click="saveCustomScene">保存</n-button>
+            </div>
+            <div v-if="customScenes.length" class="custom-scene-list">
+              <div v-for="cs in customScenes" :key="cs.id" class="custom-scene-item">
+                <button type="button" class="custom-scene-load" @click="loadCustomScene(cs)">
+                  {{ cs.name }} <small class="muted">({{ cs.boxes.length }} 障碍)</small>
+                </button>
+                <button type="button" class="custom-scene-del" aria-label="删除" @click="deleteCustomScene(cs.id)">×</button>
+              </div>
             </div>
           </section>
 
@@ -89,6 +103,97 @@
           </section>
         </template>
 
+        <template v-else-if="mode === 'lesson'">
+          <section class="card">
+            <div class="row space-between">
+              <h3>课程（{{ completedCount }} / {{ lessons.length }}）</h3>
+            </div>
+            <div class="scenario-list">
+              <button
+                v-for="(l, idx) in lessons"
+                :key="l.id"
+                type="button"
+                class="scenario-item"
+                :class="{ active: l.id === lessonId }"
+                @click="lessonId = l.id"
+              >
+                <span class="scenario-name">{{ idx + 1 }}. {{ l.title }}</span>
+                <span v-if="completedLessons[l.id]" class="done-mark">✔</span>
+              </button>
+            </div>
+          </section>
+
+          <section v-if="lesson" class="card">
+            <div class="row space-between gap">
+              <h3>{{ lessonIndex + 1 }}. {{ lesson.title }}</h3>
+              <div class="row gap-sm">
+                <n-button size="tiny" secondary :disabled="lessonIndex <= 0" @click="goLesson(-1)">上一课</n-button>
+                <n-button size="tiny" secondary :disabled="lessonIndex >= lessons.length - 1" @click="goLesson(1)">下一课</n-button>
+              </div>
+            </div>
+            <p v-for="(p, i) in lesson.body" :key="i" class="lesson-p">{{ p }}</p>
+            <div v-if="lesson.formulas.length" class="formula">
+              <div v-for="(fmItem, i) in lesson.formulas" :key="i" class="lesson-formula-row">
+                <code>{{ fmItem.expr }}</code>
+                <span class="muted">
+                  {{ fmItem.note }}<template v-if="fmItem.value">{{ fmItem.note ? " · " : "" }}<b>{{ fmItem.value(vehicle) }}</b></template>
+                </span>
+              </div>
+            </div>
+            <div class="subhead">观察重点</div>
+            <ul class="bullets muted">
+              <li v-for="(o, i) in lesson.observe" :key="i">{{ o }}</li>
+            </ul>
+          </section>
+
+          <section v-if="lesson" class="card">
+            <h3>动画演示</h3>
+            <div class="row gap wrap">
+              <n-button
+                v-for="(demo, i) in lesson.demos"
+                :key="i"
+                size="small"
+                :type="demo.wrong ? 'warning' : 'primary'"
+                secondary
+                @click="playLessonDemo(demo)"
+              >
+                ▶ {{ demo.label }}
+              </n-button>
+              <n-button v-if="script" size="small" @click="stopScript">暂停 / 接管</n-button>
+            </div>
+            <ol v-if="activeDemoSteps.length" class="steps">
+              <li v-for="(st, i) in activeDemoSteps" :key="i" :class="{ active: script && script.index === i }">{{ st.label }}</li>
+            </ol>
+            <small v-if="script" class="muted">按任意方向或油门键可随时接管控制</small>
+          </section>
+
+          <section v-if="lesson" class="card">
+            <h3>小练习</h3>
+            <p class="lesson-p">{{ lesson.exercise }}</p>
+            <div class="row gap">
+              <n-button size="small" type="primary" @click="resetRun">重来</n-button>
+              <n-button size="small" :disabled="!segments.length" @click="undoSegment">撤销上一段</n-button>
+            </div>
+            <ul class="checks">
+              <li v-for="c in checks" :key="c.label" :class="{ ok: c.ok }">
+                <span>{{ c.ok ? "✔" : "○" }} {{ c.label }}</span>
+                <b>{{ c.value }}</b>
+              </li>
+              <li :class="{ ok: collisions === 0 }">
+                <span>{{ collisions === 0 ? "✔" : "✖" }} 无碰撞</span>
+                <b>{{ collisions }} 次</b>
+              </li>
+            </ul>
+            <div v-if="lessonPassed" class="result">
+              <div>✔ 本课练习已完成！</div>
+              <n-button v-if="lessonIndex < lessons.length - 1" size="tiny" type="primary" style="margin-top: 6px" @click="goLesson(1)">
+                进入下一课
+              </n-button>
+            </div>
+            <small v-else-if="demoUsedInRun" class="muted">当前为演示回放，点击「重来」自己完成练习</small>
+          </section>
+        </template>
+
         <template v-else>
           <section class="card">
             <h3>场景</h3>
@@ -123,10 +228,26 @@
                 @update:value="(val: number) => setParam(p.key, val)"
               />
             </div>
-            <div class="row gap">
+            <div class="row gap wrap">
               <n-button size="small" type="primary" @click="resetRun">重来</n-button>
               <n-button size="small" :disabled="!segments.length" @click="undoSegment">撤销上一段</n-button>
+              <n-button
+                v-if="scenario.reference"
+                size="small"
+                :type="showReference ? 'primary' : 'default'"
+                secondary
+                @click="showReference = !showReference"
+              >
+                参考解对比
+              </n-button>
+              <n-button v-if="scenario.reference" size="small" secondary :disabled="!!script" @click="playReference">
+                ▶ 演示参考解
+              </n-button>
+              <n-button v-if="script" size="small" @click="stopScript">停止演示</n-button>
             </div>
+            <ol v-if="activeDemoSteps.length && mode === 'challenge'" class="steps">
+              <li v-for="(st, i) in activeDemoSteps" :key="i" :class="{ active: script && script.index === i }">{{ st.label }}</li>
+            </ol>
           </section>
 
           <section v-if="scenario" class="card">
@@ -148,7 +269,18 @@
             <div v-if="result" class="result" :class="{ fail: result.stars === 0 }">
               <div class="result-stars">{{ starText(result.stars) }}</div>
               <div>{{ result.stars === 0 ? "完成，但有碰撞" : "完成！" }} {{ result.moves }} 段 · {{ f(result.time, 1) }}s · {{ f(result.distance, 1) }}m</div>
+              <n-button
+                v-if="scenario.reference && !showReference"
+                size="tiny"
+                type="primary"
+                secondary
+                style="margin-top: 6px"
+                @click="showReference = true"
+              >
+                叠加参考解对比
+              </n-button>
             </div>
+            <small v-else-if="demoUsedInRun" class="muted">当前为参考解演示，点击「重来」自己挑战</small>
           </section>
 
           <section v-if="scenario" class="card">
@@ -242,6 +374,22 @@
             <button type="button" @click="nudge(0.1)">+10cm</button>
             <button type="button" @click="nudge(-0.1)">−10cm</button>
           </div>
+        </div>
+
+        <div v-if="historyLength > 2 && !script" class="replay-bar">
+          <button type="button" class="replay-btn" @click="toggleReplayPlay">{{ replayPlaying ? "⏸" : "▶" }}</button>
+          <n-slider
+            class="replay-slider"
+            :value="replayCursor"
+            :min="0"
+            :max="historyLength - 1"
+            :step="1"
+            :tooltip="false"
+            @update:value="scrubReplay"
+          />
+          <span class="replay-meta">{{ f(replayDistance, 1) }} m</span>
+          <button v-if="isScrubbing" type="button" class="replay-resume" @click="resumeFromReplay">从此处继续</button>
+          <button v-if="isScrubbing" type="button" class="replay-btn" @click="exitReplay">回末尾</button>
         </div>
 
         <div class="wheel-dock">
@@ -354,7 +502,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { ChevronBackOutline } from "@vicons/ionicons5";
-import { NButton, NIcon, NInputNumber, NSelect, NSlider, NSwitch, NTab, NTabs, NTag } from "naive-ui";
+import { NButton, NIcon, NInput, NInputNumber, NSelect, NSlider, NSwitch, NTab, NTabs, NTag } from "naive-ui";
 import { RouterLink } from "vue-router";
 import SteeringWheel from "./vehicle/SteeringWheel.vue";
 import { normalizeAngle, pointInPolygon, rectPolygon, type ClosestPair, type Vec } from "./vehicle/geometry";
@@ -372,6 +520,7 @@ import {
   type Pose,
   type VehicleSpec,
 } from "./vehicle/kinematics";
+import { lessons, type LessonDemo } from "./vehicle/lessons";
 import { planReciprocating, planSCurve, type ScriptStep } from "./vehicle/maneuvers";
 import { VehicleRenderer, type Layers, type ViewState } from "./vehicle/renderer";
 import { defaultParams, labLayouts, scenarios, type GoalCheck, type Obstacle, type World } from "./vehicle/scenarios";
@@ -386,17 +535,28 @@ interface BestRecord {
   time: number;
 }
 
+interface CustomScene {
+  id: string;
+  name: string;
+  layoutId: string;
+  start: Pose;
+  boxes: Obstacle[];
+}
+
 interface Persisted {
   presetId?: string;
   custom?: VehicleSpec;
-  mode?: "lab" | "challenge";
+  mode?: "lab" | "lesson" | "challenge";
   labLayoutId?: string;
+  lessonId?: string;
+  completedLessons?: Record<string, boolean>;
   scenarioId?: string;
   params?: Record<string, Record<string, number>>;
   layers?: Partial<Layers>;
   predictDistance?: number;
   speed?: number;
   best?: Record<string, BestRecord>;
+  customScenes?: CustomScene[];
 }
 
 function loadPersisted(): Persisted {
@@ -442,8 +602,22 @@ function setVehicleField(key: VehicleNumberKey, value: number | null) {
 }
 
 // ---------------------------------------------------------------- mode / world
-const mode = ref<"lab" | "challenge">(saved.mode ?? "lab");
+const mode = ref<"lab" | "lesson" | "challenge">(saved.mode ?? "lab");
 const labLayoutId = ref<string>(saved.labLayoutId ?? "open");
+const lessonId = ref<string>(saved.lessonId ?? lessons[0].id);
+const completedLessons = reactive<Record<string, boolean>>({ ...(saved.completedLessons ?? {}) });
+const lessonIndex = computed(() => Math.max(0, lessons.findIndex((l) => l.id === lessonId.value)));
+const lesson = computed(() => lessons[lessonIndex.value] ?? lessons[0]);
+const completedCount = computed(() => lessons.filter((l) => completedLessons[l.id]).length);
+const lessonPassed = ref(false);
+const demoUsedInRun = ref(false);
+const activeDemoSteps = shallowRef<ScriptStep[]>([]);
+
+function goLesson(delta: number) {
+  const next = lessons[lessonIndex.value + delta];
+  if (next) lessonId.value = next.id;
+}
+
 const scenarioId = ref<string>(saved.scenarioId ?? scenarios[0].id);
 const layoutOptions = labLayouts.map((l) => ({ label: l.title, value: l.id }));
 const scenarioParams = reactive<Record<string, Record<string, number>>>(
@@ -461,6 +635,45 @@ function setParam(key: string, value: number) {
 const world = shallowRef<World>(labLayouts[0].build(vehicle.value));
 const userBoxes = ref<Obstacle[]>([]);
 const editObstacles = ref(false);
+const customScenes = ref<CustomScene[]>(saved.customScenes ?? []);
+const sceneNameInput = ref("");
+
+function setLabStart() {
+  if (mode.value !== "lab") return;
+  world.value = { ...world.value, start: { ...pose.value } };
+  startPose.value = { ...pose.value };
+  clearTrail();
+  showToast("已将当前位置设为起点", "success");
+}
+
+function saveCustomScene() {
+  const name = sceneNameInput.value.trim() || `场景 ${customScenes.value.length + 1}`;
+  const item: CustomScene = {
+    id: `scene-${Date.now()}`,
+    name,
+    layoutId: labLayoutId.value,
+    start: { ...world.value.start },
+    boxes: JSON.parse(JSON.stringify(userBoxes.value)) as Obstacle[],
+  };
+  customScenes.value = [item, ...customScenes.value];
+  sceneNameInput.value = "";
+  showToast(`已保存「${name}」`, "success");
+}
+
+function loadCustomScene(scene: CustomScene) {
+  labLayoutId.value = scene.layoutId;
+  const base = (labLayouts.find((l) => l.id === scene.layoutId) ?? labLayouts[0]).build(vehicle.value);
+  world.value = { ...base, start: { ...scene.start } };
+  userBoxes.value = JSON.parse(JSON.stringify(scene.boxes)) as Obstacle[];
+  resetRun();
+  fitView();
+  showToast(`已载入「${scene.name}」`, "info");
+}
+
+function deleteCustomScene(id: string) {
+  customScenes.value = customScenes.value.filter((s) => s.id !== id);
+}
+
 const obstacles = computed<Obstacle[]>(() =>
   mode.value === "lab" ? [...world.value.obstacles, ...userBoxes.value] : world.value.obstacles,
 );
@@ -485,9 +698,68 @@ interface Segment {
   historyIndex: number;
   distance: number;
 }
+interface HistoryFrame {
+  pose: Pose;
+  wheelDeg: number;
+  distance: number;
+}
 const segments = ref<Segment[]>([]);
 const currentSegment = computed(() => segments.value[segments.value.length - 1] ?? null);
-let history: Pose[] = [];
+let history: HistoryFrame[] = [];
+const historyLength = ref(1);
+const replayIndex = ref<number | null>(null);
+const replayPlaying = ref(false);
+let replayAccum = 0;
+
+const isScrubbing = computed(() => replayIndex.value !== null && replayIndex.value < historyLength.value - 1);
+const replayCursor = computed(() => (replayIndex.value === null ? Math.max(0, historyLength.value - 1) : replayIndex.value));
+const replayDistance = computed(() => history[replayCursor.value]?.distance ?? totalDistance.value);
+
+function scrubReplay(idx: number) {
+  const clamped = Math.max(0, Math.min(history.length - 1, Math.round(idx)));
+  replayPlaying.value = false;
+  replayIndex.value = clamped >= history.length - 1 ? null : clamped;
+  needsRender = true;
+}
+
+function toggleReplayPlay() {
+  if (history.length <= 2) return;
+  if (replayPlaying.value) {
+    replayPlaying.value = false;
+    return;
+  }
+  if (replayIndex.value === null || replayIndex.value >= history.length - 1) {
+    replayIndex.value = 0;
+  }
+  replayAccum = 0;
+  replayPlaying.value = true;
+}
+
+function exitReplay() {
+  replayPlaying.value = false;
+  replayIndex.value = null;
+  needsRender = true;
+}
+
+function resumeFromReplay() {
+  if (replayIndex.value === null) return;
+  const idx = Math.max(0, Math.min(history.length - 1, replayIndex.value));
+  const frame = history[idx];
+  history = history.slice(0, idx + 1);
+  historyLength.value = history.length;
+  pose.value = { ...frame.pose };
+  wheelDeg.value = frame.wheelDeg;
+  totalDistance.value = frame.distance;
+  segments.value = segments.value.filter((s) => s.historyIndex <= idx + 1);
+  velocity.value = 0;
+  contact.value = false;
+  result.value = null;
+  lessonPassed.value = false;
+  goalHold = 0;
+  exitReplay();
+  updateDerived();
+  showToast("已从该位置继续", "info");
+}
 
 const steer = computed(() => steerFromWheel(vehicle.value, wheelDeg.value));
 const metrics = computed(() => turnMetrics(vehicle.value, steer.value));
@@ -594,9 +866,19 @@ function scriptPath(start: Pose, steps: ScriptStep[]): Pose[] {
   return out;
 }
 
-const ghostPath = computed(() =>
-  mode.value === "lab" && showGhost.value && !script.value ? scriptPath(pose.value, shiftPlan.value.steps) : null,
-);
+const showReference = ref(false);
+const referencePath = computed(() => {
+  if (mode.value !== "challenge" || !showReference.value || !scenario.value.reference) return null;
+  const steps = scenario.value.reference(vehicle.value, world.value, currentParams.value);
+  return steps ? scriptPath(world.value.start, steps) : null;
+});
+
+const ghostPath = computed(() => {
+  if (script.value) return null;
+  if (mode.value === "lab" && showGhost.value) return scriptPath(pose.value, shiftPlan.value.steps);
+  if (mode.value === "challenge" && showReference.value) return referencePath.value;
+  return null;
+});
 
 interface ScriptState {
   steps: ScriptStep[];
@@ -610,6 +892,31 @@ function playShift() {
   script.value = { steps: shiftPlan.value.steps, index: 0, phase: "steer", remaining: 0 };
 }
 
+function playLessonDemo(demo: LessonDemo) {
+  resetRun();
+  const steps = demo.plan(vehicle.value, world.value);
+  if (!steps || !steps.length) {
+    showToast("当前车辆参数下未能生成演示路径", "warn");
+    return;
+  }
+  demoUsedInRun.value = true;
+  activeDemoSteps.value = steps;
+  script.value = { steps, index: 0, phase: "steer", remaining: 0 };
+}
+
+function playReference() {
+  if (!scenario.value.reference) return;
+  resetRun();
+  const steps = scenario.value.reference(vehicle.value, world.value, currentParams.value);
+  if (!steps || !steps.length) {
+    showToast("当前参数下未能生成参考解", "warn");
+    return;
+  }
+  demoUsedInRun.value = true;
+  activeDemoSteps.value = steps;
+  script.value = { steps, index: 0, phase: "steer", remaining: 0 };
+}
+
 function stopScript() {
   script.value = null;
   velocity.value = 0;
@@ -621,15 +928,23 @@ function wheelDegFor(steerRad: number) {
 
 // ---------------------------------------------------------------- run control
 function rebuildWorld() {
-  world.value = mode.value === "lab"
-    ? (labLayouts.find((l) => l.id === labLayoutId.value) ?? labLayouts[0]).build(vehicle.value)
-    : scenario.value.build(vehicle.value, currentParams.value);
+  if (mode.value === "lab") {
+    world.value = (labLayouts.find((l) => l.id === labLayoutId.value) ?? labLayouts[0]).build(vehicle.value);
+  } else if (mode.value === "lesson") {
+    world.value = lesson.value.build(vehicle.value);
+    Object.assign(layers, lesson.value.layers);
+  } else {
+    world.value = scenario.value.build(vehicle.value, currentParams.value);
+  }
+  activeDemoSteps.value = [];
+  showReference.value = false;
   resetRun();
   fitView();
 }
 
 function resetRun() {
   script.value = null;
+  exitReplay();
   pose.value = { ...world.value.start };
   startPose.value = { ...world.value.start };
   wheelDeg.value = 0;
@@ -640,14 +955,19 @@ function resetRun() {
   elapsed.value = 0;
   timerRunning.value = false;
   result.value = null;
+  lessonPassed.value = false;
+  demoUsedInRun.value = false;
   goalHold = 0;
   segments.value = [];
-  history = [{ ...world.value.start }];
+  history = [{ pose: { ...world.value.start }, wheelDeg: 0, distance: 0 }];
+  historyLength.value = 1;
   updateDerived();
 }
 
 function clearTrail() {
-  history = [{ ...pose.value }];
+  exitReplay();
+  history = [{ pose: { ...pose.value }, wheelDeg: wheelDeg.value, distance: 0 }];
+  historyLength.value = 1;
   segments.value = [];
   startPose.value = { ...pose.value };
   totalDistance.value = 0;
@@ -657,9 +977,11 @@ function clearTrail() {
 function undoSegment() {
   const seg = segments.value[segments.value.length - 1];
   if (!seg) return;
+  exitReplay();
   segments.value = segments.value.slice(0, -1);
   pose.value = { ...seg.startPose };
   history = history.slice(0, Math.max(1, seg.historyIndex));
+  historyLength.value = history.length;
   totalDistance.value = Math.max(0, totalDistance.value - seg.distance);
   velocity.value = 0;
   contact.value = false;
@@ -670,7 +992,17 @@ function undoSegment() {
 
 function updateDerived() {
   nearest.value = nearestObstacle(vehicle.value, pose.value, obstacles.value, 3);
-  if (mode.value === "challenge") checks.value = scenario.value.evaluate(vehicle.value, pose.value, world.value, currentParams.value);
+  if (mode.value === "challenge") {
+    checks.value = scenario.value.evaluate(vehicle.value, pose.value, world.value, currentParams.value);
+  } else if (mode.value === "lesson") {
+    checks.value = lesson.value.evaluate(vehicle.value, pose.value, world.value, {
+      moves: segments.value.length,
+      collisions: collisions.value,
+      start: startPose.value,
+    });
+  } else {
+    checks.value = [];
+  }
   needsRender = true;
 }
 
@@ -689,9 +1021,10 @@ function drive(ds: number): boolean {
   const seg = segments.value[segments.value.length - 1];
   seg.distance += moved;
   totalDistance.value += moved;
-  const last = history[history.length - 1];
+  const last = history[history.length - 1]?.pose;
   if (!last || Math.hypot(last.x - r.pose.x, last.y - r.pose.y) > 0.04 || Math.abs(last.theta - r.pose.theta) > 0.015) {
-    history.push({ ...r.pose });
+    history.push({ pose: { ...r.pose }, wheelDeg: wheelDeg.value, distance: totalDistance.value });
+    historyLength.value = history.length;
   }
   if (r.blocked) {
     if (!contact.value) {
@@ -958,7 +1291,21 @@ function tick(time: number) {
   const maxWheel = vehicle.value.lockTurns * 360;
   const steerRate = fine ? 150 : 420;
 
-  if (script.value) {
+  if (replayPlaying.value) {
+    replayAccum += dt * 25;
+    if (replayAccum >= 1) {
+      const adv = Math.floor(replayAccum);
+      replayAccum -= adv;
+      const next = (replayIndex.value ?? 0) + adv;
+      if (next >= history.length - 1) {
+        replayIndex.value = null;
+        replayPlaying.value = false;
+      } else {
+        replayIndex.value = next;
+      }
+      needsRender = true;
+    }
+  } else if (script.value) {
     runScript(dt);
   } else {
     // steering
@@ -966,8 +1313,10 @@ function tick(time: number) {
       const left = keys.has("KeyA") || keys.has("ArrowLeft");
       const right = keys.has("KeyD") || keys.has("ArrowRight");
       if (left !== right) {
+        if (isScrubbing.value) exitReplay();
         wheelDeg.value = Math.max(-maxWheel, Math.min(maxWheel, wheelDeg.value + (left ? 1 : -1) * steerRate * dt));
       } else if (keys.has("Space")) {
+        if (isScrubbing.value) exitReplay();
         wheelDeg.value = approach(wheelDeg.value, 0, steerRate * 1.5 * dt);
       }
     }
@@ -975,6 +1324,7 @@ function tick(time: number) {
     const fwd = keys.has("KeyW") || keys.has("ArrowUp") || pedal.value > 0;
     const rev = keys.has("KeyS") || keys.has("ArrowDown") || pedal.value < 0;
     const dir = fwd === rev ? 0 : fwd ? 1 : -1;
+    if (dir !== 0 && isScrubbing.value) exitReplay();
     const target = dir * speed.value * (fine ? 0.3 : 1);
     const accel = dir === 0 || Math.sign(target) !== Math.sign(velocity.value) ? 8 : 3;
     velocity.value = approach(velocity.value, target, accel * dt);
@@ -983,11 +1333,23 @@ function tick(time: number) {
 
   if (timerRunning.value) elapsed.value += dt;
 
-  if (mode.value === "challenge" && !result.value && segments.value.length) {
+  if (mode.value === "challenge" && !result.value && !demoUsedInRun.value && !script.value && segments.value.length) {
     const idle = Math.abs(velocity.value) < 0.01 && pedal.value === 0;
     if (idle && checks.value.length && checks.value.every((c) => c.ok)) {
       goalHold += dt;
       if (goalHold > 0.6) finishRun();
+    } else {
+      goalHold = 0;
+    }
+  } else if (mode.value === "lesson" && !lessonPassed.value && !demoUsedInRun.value && !script.value && segments.value.length) {
+    const idle = Math.abs(velocity.value) < 0.01 && pedal.value === 0;
+    if (idle && collisions.value === 0 && checks.value.length && checks.value.every((c) => c.ok)) {
+      goalHold += dt;
+      if (goalHold > 0.5) {
+        lessonPassed.value = true;
+        completedLessons[lesson.value.id] = true;
+        showToast("本课练习完成！", "success");
+      }
     } else {
       goalHold = 0;
     }
@@ -1046,16 +1408,21 @@ function render() {
   if (!renderer) return;
   needsRender = false;
   const obs = draftBox.value ? [...obstacles.value, draftBox.value] : obstacles.value;
+  const scrubbing = isScrubbing.value;
+  const frame = scrubbing ? history[replayCursor.value] : null;
+  const renderPose = frame ? frame.pose : pose.value;
+  const renderSteer = frame ? steerFromWheel(vehicle.value, frame.wheelDeg) : steer.value;
+  const renderHistory = (scrubbing ? history.slice(0, replayCursor.value + 1) : history).map((h) => h.pose);
   renderer.render(view, {
     vehicle: vehicle.value,
-    pose: pose.value,
-    steer: steer.value,
+    pose: renderPose,
+    steer: renderSteer,
     world: { ...world.value, obstacles: obs },
-    history,
+    history: renderHistory,
     layers,
     predictDistance: predictDistance.value,
-    nearest: nearest.value,
-    contact: contact.value,
+    nearest: scrubbing ? nearestObstacle(vehicle.value, renderPose, obs, 3) : nearest.value,
+    contact: scrubbing ? false : contact.value,
     goalReached: checks.value.length > 0 && checks.value.every((c) => c.ok),
     selectedObstacle: mode.value === "lab" && editObstacles.value ? selectedObstacle.value : null,
     ghostPath: ghostPath.value,
@@ -1064,26 +1431,29 @@ function render() {
 }
 
 // ---------------------------------------------------------------- watchers
-watch([mode, labLayoutId, scenarioId], () => rebuildWorld());
+watch([mode, labLayoutId, lessonId, scenarioId], () => rebuildWorld());
 watch(currentParams, () => rebuildWorld(), { deep: true });
 watch(vehicle, () => rebuildWorld(), { deep: true });
-watch([wheelDeg, layers, predictDistance, ghostPath, editObstacles, selectedObstacle], () => (needsRender = true), { deep: true });
+watch([wheelDeg, layers, predictDistance, ghostPath, editObstacles, selectedObstacle, showReference], () => (needsRender = true), { deep: true });
 watch(userBoxes, () => updateDerived());
 
 watch(
-  [presetId, vehicle, mode, labLayoutId, scenarioId, scenarioParams, layers, predictDistance, speed, bestRecords],
+  [presetId, vehicle, mode, labLayoutId, lessonId, completedLessons, scenarioId, scenarioParams, layers, predictDistance, speed, bestRecords, customScenes],
   () => {
     const data: Persisted = {
       presetId: presetId.value,
       custom: presetId.value === "custom" ? vehicle.value : undefined,
       mode: mode.value,
       labLayoutId: labLayoutId.value,
+      lessonId: lessonId.value,
+      completedLessons: { ...completedLessons },
       scenarioId: scenarioId.value,
       params: JSON.parse(JSON.stringify(scenarioParams)),
       layers: { ...layers },
       predictDistance: predictDistance.value,
       speed: speed.value,
       best: JSON.parse(JSON.stringify(bestRecords)),
+      customScenes: JSON.parse(JSON.stringify(customScenes.value)),
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   },
@@ -1192,7 +1562,7 @@ function degOf(r: number) {
 }
 
 .vlab-mode {
-  width: 220px;
+  width: 280px;
 }
 
 .vlab-top-spacer {
@@ -1259,12 +1629,50 @@ function degOf(r: number) {
   align-items: center;
 }
 
+.space-between {
+  justify-content: space-between;
+}
+
 .gap {
   gap: 8px;
 }
 
+.gap-sm {
+  gap: 4px;
+}
+
 .wrap {
   flex-wrap: wrap;
+}
+
+.done-mark {
+  color: #1e8a4c;
+  font-weight: 700;
+}
+
+.lesson-p {
+  margin: 0;
+  line-height: 1.6;
+  color: #2c3a46;
+}
+
+.lesson-formula-row {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0;
+}
+
+.lesson-formula-row code {
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: #24384a;
+}
+
+.subhead {
+  font-size: 12px;
+  font-weight: 650;
+  color: #4b5a68;
+  margin-top: 2px;
 }
 
 .principles {
@@ -1709,7 +2117,105 @@ kbd {
   }
 }
 
+.custom-scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.custom-scene-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: #f5f7fa;
+  border-radius: 6px;
+  padding: 2px 4px 2px 8px;
+}
+
+.custom-scene-load {
+  flex: 1;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 4px 0;
+  font-size: 12px;
+  color: #24384a;
+  cursor: pointer;
+}
+
+.custom-scene-del {
+  border: none;
+  background: transparent;
+  color: #8a96a3;
+  cursor: pointer;
+  font-size: 15px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.custom-scene-del:hover {
+  color: #d8342a;
+  background: rgba(216, 52, 42, 0.08);
+}
+
+.replay-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 3px 12px rgba(20, 30, 40, 0.16);
+  max-width: calc(100% - 310px);
+  min-width: 240px;
+}
+
+.replay-slider {
+  flex: 1;
+  min-width: 100px;
+}
+
+.replay-meta {
+  font-size: 11px;
+  color: #4b5a68;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.replay-btn,
+.replay-resume {
+  border: none;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.replay-btn {
+  background: #eef2f5;
+  color: #26313b;
+}
+
+.replay-resume {
+  background: #2f7de1;
+  color: #fff;
+  font-weight: 600;
+}
+
 @media (max-width: 760px) {
+  .replay-bar {
+    bottom: auto;
+    top: 46px;
+    max-width: calc(100% - 20px);
+    min-width: 0;
+    width: calc(100% - 20px);
+  }
+
   .vlab {
     height: auto;
     min-height: 100dvh;
