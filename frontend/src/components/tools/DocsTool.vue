@@ -650,6 +650,8 @@ function goHome() {
   if (saveState.value === "dirty") {
     void saveCurrentDoc(false);
   }
+  closeMobileDrawers();
+  (document.activeElement as HTMLElement | null)?.blur?.();
   void router.push("/");
 }
 

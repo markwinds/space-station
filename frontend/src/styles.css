@@ -22,7 +22,6 @@ body,
   min-height: 100%;
   margin: 0;
   background: #edf1f5;
-  overflow-x: clip;
   overscroll-behavior-x: none;
 }
 
