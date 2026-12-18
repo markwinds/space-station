@@ -796,9 +796,6 @@ async function handleCredentialSaved(credential: SshCredentialProfile) {
     hostDraft.credentialId = credential.id;
     hostDraft.useAgent = false;
     hostDraft.hasCredential = true;
-    if (!editingId.value && credential.username.trim() && hostDraft.username.trim() === "root") {
-      hostDraft.username = "";
-    }
     bindCreatedCredentialToHost.value = false;
   }
 }

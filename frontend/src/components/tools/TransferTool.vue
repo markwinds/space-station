@@ -681,7 +681,7 @@ const state = reactive<TransferState>({
 });
 const server = reactive<TransferServerConfig>(defaultServer());
 const client = reactive<Omit<TransferClientRequest, "files" | "chunkSize">>({
-  host: "127.0.0.1",
+  host: "",
   port: 9443,
   tlsEnabled: true,
   certificatePath: "",

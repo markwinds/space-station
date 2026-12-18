@@ -13,7 +13,7 @@
           <n-input v-model:value="draft.name" placeholder="例如：本机 Clash，留空用地址" />
         </n-form-item>
         <n-form-item label="代理协议" required>
-          <n-select v-model:value="draft.type" :options="proxyTypeOptions" @update:value="handleTypeChange" />
+          <n-select v-model:value="draft.type" :options="proxyTypeOptions" />
         </n-form-item>
       </div>
       <div class="ssh-proxy-grid ssh-proxy-grid--endpoint">
@@ -21,7 +21,7 @@
           <n-input v-model:value="draft.host" placeholder="127.0.0.1 或代理域名" @keyup.enter="handleSave" />
         </n-form-item>
         <n-form-item label="端口" required>
-          <n-input-number v-model:value="draft.port" :min="1" :max="65535" @keyup.enter="handleSave" />
+          <n-input-number v-model:value="draft.port" :min="1" :max="65535" placeholder="例如：7890" @keyup.enter="handleSave" />
         </n-form-item>
       </div>
       <p class="ssh-field-hint ssh-proxy-hint">
@@ -84,15 +84,15 @@ const draft = reactive<{
   name: string;
   type: "socks5" | "http";
   host: string;
-  port: number;
+  port: number | null;
   username: string;
   password: string;
   clearPassword: boolean;
 }>({
   name: "",
   type: "socks5",
-  host: "127.0.0.1",
-  port: 7890,
+  host: "",
+  port: null,
   username: "",
   password: "",
   clearPassword: false,
@@ -115,21 +115,14 @@ watch(
     } else {
       draft.name = "";
       draft.type = "socks5";
-      draft.host = "127.0.0.1";
-      draft.port = 7890;
+      draft.host = "";
+      draft.port = null;
       draft.username = "";
       draft.password = "";
       draft.clearPassword = false;
     }
   },
 );
-
-function handleTypeChange(type: "socks5" | "http") {
-  if (!props.proxy) {
-    if (type === "http" && draft.port === 1080) draft.port = 8080;
-    else if (type === "socks5" && draft.port === 8080) draft.port = 1080;
-  }
-}
 
 async function handleSave() {
   const host = draft.host.trim();

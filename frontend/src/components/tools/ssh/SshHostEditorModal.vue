@@ -299,7 +299,7 @@ const usernameLabel = computed(() => {
 const usernamePlaceholder = computed(() => {
   const defaultUsername = selectedCredential.value?.username.trim();
   if (defaultUsername) return `留空则使用凭据默认：${defaultUsername}`;
-  return isTelnet(props.draft) ? "用于自动响应登录提示" : "root";
+  return isTelnet(props.draft) ? "用于自动响应登录提示" : "例如：root 或 ubuntu";
 });
 
 const jumpHostOptions = computed(() => props.hosts
@@ -396,12 +396,6 @@ function handleCredentialChange(value: string | null) {
   const nextId = value || "";
   props.draft.credentialId = nextId;
   props.draft.useAgent = false;
-  if (!props.editingId && nextId) {
-    const chosen = availableCredentials.value.find((item) => item.id === nextId);
-    if (chosen?.username.trim() && props.draft.username.trim() === "root") {
-      props.draft.username = "";
-    }
-  }
 }
 
 function handleProxyChange(value: string | null) {
@@ -411,7 +405,6 @@ function handleProxyChange(value: string | null) {
 function handleProtocolChange(protocol: "ssh" | "telnet") {
   if (protocol === "telnet") {
     if (props.draft.port === 22) props.draft.port = 23;
-    if (props.draft.username === "root") props.draft.username = "";
     props.draft.useAgent = false;
     props.draft.jumpHostId = "";
     props.draft.hostKeySha256 = "";
@@ -425,7 +418,6 @@ function handleProtocolChange(protocol: "ssh" | "telnet") {
     }
   } else {
     if (props.draft.port === 23) props.draft.port = 22;
-    if (!props.draft.username && !selectedCredential.value?.username.trim()) props.draft.username = "root";
   }
 }
 

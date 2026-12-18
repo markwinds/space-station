@@ -90,7 +90,7 @@ export function emptyHost(): SshHost {
     name: "",
     host: "",
     port: 22,
-    username: "root",
+    username: "",
     group: "",
     hostKeySha256: "",
     skipHostKeyCheck: false,
