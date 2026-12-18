@@ -125,7 +125,7 @@ interface ScanResult {
 }
 
 const message = useMessage();
-const cidr = ref("192.168.1.0/24");
+const cidr = ref("");
 const ports = ref<Array<number | string>>([22, 23, 80, 443, 445, 3389]);
 const timeoutMs = ref(800);
 const concurrency = ref(32);

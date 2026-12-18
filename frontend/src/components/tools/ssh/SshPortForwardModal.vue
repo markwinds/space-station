@@ -52,7 +52,12 @@ const emit = defineEmits<{
 const message = useMessage();
 const dialogStyle = { width: "var(--terminal-dialog-width, min(560px, calc(100vw - 32px)))" };
 const forwards = ref<SshPortForward[]>([]);
-const draft = reactive({ hostId: "", localPort: 8080, remoteHost: "127.0.0.1", remotePort: 80 });
+const draft = reactive<{
+  hostId: string;
+  localPort: number | null;
+  remoteHost: string;
+  remotePort: number | null;
+}>({ hostId: "", localPort: null, remoteHost: "", remotePort: null });
 
 const hostOptions = computed(() =>
   props.hosts.filter((host) => !isTelnet(host)).map((host) => ({ label: host.name, value: host.id })),
@@ -76,12 +81,18 @@ async function refreshForwards() {
 }
 
 async function startForward() {
-  if (!draft.hostId || !draft.remoteHost || !draft.localPort || !draft.remotePort) {
+  const remoteHost = draft.remoteHost.trim();
+  if (!draft.hostId || !remoteHost || !draft.localPort || !draft.remotePort) {
     message.warning("请填写完整的转发参数");
     return;
   }
   try {
-    await startSshPortForward({ ...draft });
+    await startSshPortForward({
+      hostId: draft.hostId,
+      localPort: draft.localPort,
+      remoteHost,
+      remotePort: draft.remotePort,
+    });
     await new Promise((resolve) => window.setTimeout(resolve, 150));
     await refreshForwards();
   } catch (error) {
