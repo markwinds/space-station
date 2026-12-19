@@ -2045,3 +2045,160 @@ export async function streamAiChat(
     reader.releaseLock();
   }
 }
+
+// --- Network Debug (Postman-like HTTP Client) ---
+import type {
+  NetDebugCollection,
+  NetDebugEnvironment,
+  NetDebugHistoryItem,
+  NetDebugRequestDraft,
+  NetDebugResponse,
+  NetDebugSavedRequest,
+} from "@/components/tools/netdebug/types";
+
+export interface NetDebugWorkspaceResponse {
+  ok: boolean;
+  collections: NetDebugCollection[];
+  requests: NetDebugSavedRequest[];
+  environments: NetDebugEnvironment[];
+}
+
+export async function fetchNetDebugWorkspace(): Promise<NetDebugWorkspaceResponse> {
+  const { data } = await axios.get<NetDebugWorkspaceResponse>("/api/tools/net-debug/workspace");
+  return data;
+}
+
+export async function sendNetDebugRequest(
+  payload: NetDebugRequestDraft & {
+    requestId: string;
+    environmentId?: string;
+    saveHistory?: boolean;
+  },
+  attachedFiles?: Record<string, File>,
+): Promise<NetDebugResponse> {
+  const hasFiles =
+    attachedFiles &&
+    ((payload.body.mode === "binary" && Boolean(attachedFiles["__binary__"])) ||
+      (payload.body.mode === "formdata" &&
+        payload.body.formdata.some((f) => f.enabled && f.type === "file" && Boolean(attachedFiles[f.id]))));
+
+  if (hasFiles && attachedFiles) {
+    const form = new FormData();
+    const clonedPayload = JSON.parse(JSON.stringify(payload));
+    if (payload.body.mode === "binary" && attachedFiles["__binary__"]) {
+      const binFile = attachedFiles["__binary__"];
+      clonedPayload.body.binaryFileName = binFile.name;
+      clonedPayload.body.binaryContentType = binFile.type || "application/octet-stream";
+      form.append("file_binary", binFile, binFile.name);
+    } else if (payload.body.mode === "formdata") {
+      clonedPayload.body.formdata = payload.body.formdata.map((f, index) => {
+        if (f.enabled && f.type === "file" && attachedFiles[f.id]) {
+          const fileObj = attachedFiles[f.id];
+          const fieldAlias = `file_${index}`;
+          form.append(fieldAlias, fileObj, fileObj.name);
+          return {
+            ...f,
+            fileField: fieldAlias,
+            fileName: fileObj.name,
+            contentType: fileObj.type || "application/octet-stream",
+          };
+        }
+        return f;
+      });
+    }
+    form.append("payload", JSON.stringify(clonedPayload));
+    const { data } = await axios.post<NetDebugResponse>("/api/tools/net-debug/send", form);
+    return data;
+  }
+
+  const { data } = await axios.post<NetDebugResponse>("/api/tools/net-debug/send", payload);
+  return data;
+}
+
+export async function cancelNetDebugRequest(requestId: string): Promise<{ ok: boolean; cancelled: boolean }> {
+  const { data } = await axios.post<{ ok: boolean; cancelled: boolean }>("/api/tools/net-debug/cancel", {
+    requestId,
+  });
+  return data;
+}
+
+export async function saveNetDebugCollection(
+  payload: Partial<NetDebugCollection> & { name: string },
+): Promise<{ ok: boolean; collection: NetDebugCollection }> {
+  const { data } = await axios.post<{ ok: boolean; collection: NetDebugCollection }>(
+    "/api/tools/net-debug/collections",
+    payload,
+  );
+  return data;
+}
+
+export async function deleteNetDebugCollection(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  const { data } = await axios.delete<{ ok: boolean; deleted: boolean }>("/api/tools/net-debug/collections", {
+    params: { id },
+  });
+  return data;
+}
+
+export async function saveNetDebugRequest(
+  payload: NetDebugRequestDraft,
+): Promise<{ ok: boolean; request: NetDebugSavedRequest }> {
+  const { data } = await axios.post<{ ok: boolean; request: NetDebugSavedRequest }>(
+    "/api/tools/net-debug/requests",
+    payload,
+  );
+  return data;
+}
+
+export async function deleteNetDebugRequest(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  const { data } = await axios.delete<{ ok: boolean; deleted: boolean }>("/api/tools/net-debug/requests", {
+    params: { id },
+  });
+  return data;
+}
+
+export async function saveNetDebugEnvironment(
+  payload: Partial<NetDebugEnvironment> & { name: string; variables: NetDebugEnvironment["variables"] },
+): Promise<{ ok: boolean; environment: NetDebugEnvironment }> {
+  const { data } = await axios.post<{ ok: boolean; environment: NetDebugEnvironment }>(
+    "/api/tools/net-debug/environments",
+    payload,
+  );
+  return data;
+}
+
+export async function deleteNetDebugEnvironment(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  const { data } = await axios.delete<{ ok: boolean; deleted: boolean }>("/api/tools/net-debug/environments", {
+    params: { id },
+  });
+  return data;
+}
+
+export async function importNetDebugWorkspace(payload: {
+  collections?: unknown[];
+  requests?: unknown[];
+  environments?: unknown[];
+}): Promise<
+  NetDebugWorkspaceResponse & { imported?: { collections: number; requests: number; environments: number } }
+> {
+  const { data } = await axios.post("/api/tools/net-debug/import", payload);
+  return data;
+}
+
+export async function fetchNetDebugHistory(limit = 100): Promise<{ ok: boolean; items: NetDebugHistoryItem[] }> {
+  const { data } = await axios.get<{ ok: boolean; items: NetDebugHistoryItem[] }>("/api/tools/net-debug/history", {
+    params: { limit },
+  });
+  return data;
+}
+
+export async function deleteNetDebugHistoryItem(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  const { data } = await axios.delete<{ ok: boolean; deleted: boolean }>("/api/tools/net-debug/history", {
+    params: { id },
+  });
+  return data;
+}
+
+export async function clearNetDebugHistory(): Promise<{ ok: boolean; cleared: boolean }> {
+  const { data } = await axios.delete<{ ok: boolean; cleared: boolean }>("/api/tools/net-debug/history");
+  return data;
+}

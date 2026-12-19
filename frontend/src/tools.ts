@@ -14,10 +14,11 @@ import {
   CarSportOutline,
   DocumentTextOutline,
   FolderOpenOutline,
+  PaperPlaneOutline,
   ScanOutline,
 } from "@vicons/ionicons5";
 
-export type ToolId = "docs" | "jsonFormatter" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "vehicleLab" | "transfer" | "networkScan" | "ssh" | "serial" | "terminalPlugins" | "runtime";
+export type ToolId = "docs" | "jsonFormatter" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "vehicleLab" | "transfer" | "networkScan" | "netDebug" | "ssh" | "serial" | "terminalPlugins" | "runtime";
 
 export interface ToolDefinition {
   id: ToolId;
@@ -125,6 +126,14 @@ export const tools: ToolDefinition[] = [
     category: "Network",
     icon: ScanOutline,
     path: "/tools/network-scan",
+  },
+  {
+    id: "netDebug",
+    title: "网络调试",
+    description: "类 Postman 多协议调试台，支持 HTTP、WebSocket、SSE、TCP/TLS/UDP 与环境变量",
+    category: "Network",
+    icon: PaperPlaneOutline,
+    path: "/tools/net-debug",
   },
   {
     id: "ssh",
