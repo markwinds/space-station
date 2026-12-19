@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_set>
 
 namespace spacestation
 {
@@ -65,6 +66,10 @@ class ConfigStore
     nlohmann::json SaveAiProfile(const nlohmann::json& profile);
     bool DeleteAiProfile(const std::string& id);
     std::optional<nlohmann::json> LoadAiProfileSecret(const std::string& id = {});
+    nlohmann::json ExportBackupModules(const std::unordered_set<std::string>& modules);
+    nlohmann::json ImportBackupModules(const nlohmann::json& data,
+                                       const std::unordered_set<std::string>& modules,
+                                       bool merge = false);
 
     static std::filesystem::path DefaultDataPath();
     static std::filesystem::path DefaultConfigPath();

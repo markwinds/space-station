@@ -1812,6 +1812,68 @@ nlohmann::json HttpDebugService::ImportWorkspace(const nlohmann::json& payload)
     return ws;
 }
 
+nlohmann::json HttpDebugService::ReplaceWorkspace(const nlohmann::json& payload)
+{
+    {
+        std::lock_guard<std::mutex> lock(db_mutex_);
+        EnsureDatabaseUnlocked();
+        ExecSql(db_, "DELETE FROM requests;");
+        ExecSql(db_, "DELETE FROM collections;");
+        ExecSql(db_, "DELETE FROM environments;");
+    }
+
+    int restored_collections = 0;
+    int restored_requests = 0;
+    int restored_environments = 0;
+
+    if (payload.contains("collections") && payload["collections"].is_array())
+    {
+        for (const auto& col : payload["collections"])
+        {
+            if (!col.is_object()) continue;
+            SaveCollection(col);
+            ++restored_collections;
+        }
+    }
+
+    if (payload.contains("requests") && payload["requests"].is_array())
+    {
+        for (const auto& req : payload["requests"])
+        {
+            if (!req.is_object()) continue;
+            SaveRequest(req);
+            ++restored_requests;
+        }
+    }
+
+    bool has_global = false;
+    if (payload.contains("environments") && payload["environments"].is_array())
+    {
+        for (const auto& env : payload["environments"])
+        {
+            if (!env.is_object()) continue;
+            if (JsonBool(env, "isGlobal", false) || JsonString(env, "id") == "global")
+            {
+                has_global = true;
+            }
+            SaveEnvironment(env);
+            ++restored_environments;
+        }
+    }
+    if (!has_global)
+    {
+        SaveEnvironment({{"id", "global"}, {"name", "全局变量"}, {"isGlobal", true}, {"variables", nlohmann::json::array()}});
+    }
+
+    auto ws = GetWorkspace();
+    ws["restored"] = {
+        {"collections", restored_collections},
+        {"requests", restored_requests},
+        {"environments", restored_environments},
+    };
+    return ws;
+}
+
 nlohmann::json HttpDebugService::ListHistory(int limit)
 {
     limit = std::clamp(limit, 1, 200);

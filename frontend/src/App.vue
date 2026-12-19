@@ -15,6 +15,19 @@
             </div>
           </router-link>
           <nav class="topbar-actions" aria-label="全局操作">
+            <button
+              class="topbar-action topbar-search-action"
+              type="button"
+              aria-label="打开命令面板"
+              title="搜索工具、主机、文档与验证码 (⌘K / Ctrl+K)"
+              @click="openCommandPalette"
+            >
+              <n-icon class="topbar-action-icon" size="17" aria-hidden="true">
+                <SearchOutline />
+              </n-icon>
+              <span class="topbar-action-label">快捷搜索</span>
+              <kbd class="topbar-shortcut-kbd" data-i18n-ignore="true">{{ shortcutHint }}</kbd>
+            </button>
             <n-dropdown
               trigger="click"
               placement="bottom-end"
@@ -48,6 +61,7 @@
         >
           <router-view />
         </main>
+        <command-palette ref="commandPaletteRef" />
       </div>
       </n-message-provider>
     </n-dialog-provider>
@@ -55,10 +69,11 @@
 </template>
 
 <script setup lang="ts">
-import { LanguageOutline, SettingsOutline } from "@vicons/ionicons5";
+import { LanguageOutline, SearchOutline, SettingsOutline } from "@vicons/ionicons5";
 import { NConfigProvider, NDialogProvider, NDropdown, NIcon, NMessageProvider } from "naive-ui";
-import { computed, h, onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
+import CommandPalette from "@/components/common/CommandPalette.vue";
 import {
   appLocale,
   appLocaleOptions,
@@ -70,8 +85,16 @@ import {
 } from "@/i18n";
 
 const route = useRoute();
+const commandPaletteRef = ref<InstanceType<typeof CommandPalette> | null>(null);
 const isHome = computed(() => route.name === "home");
 const isFullscreen = computed(() => route.meta.hideChrome === true);
+const isMac =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const shortcutHint = isMac ? "⌘K" : "Ctrl K";
+
+function openCommandPalette() {
+  commandPaletteRef.value?.open();
+}
 
 function resolveStatusBarBg(routeName: unknown): string {
   if (routeName === "ssh") return "#151a1f";

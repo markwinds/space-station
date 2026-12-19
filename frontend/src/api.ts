@@ -2202,3 +2202,192 @@ export async function clearNetDebugHistory(): Promise<{ ok: boolean; cleared: bo
   const { data } = await axios.delete<{ ok: boolean; cleared: boolean }>("/api/tools/net-debug/history");
   return data;
 }
+
+export type BackupModuleId =
+  | "docs"
+  | "ssh"
+  | "authenticator"
+  | "ai"
+  | "timeManager"
+  | "habits"
+  | "netDebug"
+  | "plugins"
+  | "transfer";
+
+export interface BackupModuleDetails {
+  docs?: { files: number; bytes: number };
+  plugins?: { files: number; bytes: number };
+  ssh?: {
+    hosts: number;
+    credentials: number;
+    proxies: number;
+    tcpSerialTargets: number;
+    commandSnippets: number;
+  };
+  authenticator?: { entries: number };
+  ai?: { profiles: number; secrets: number };
+  timeManager?: { boards: number; tasks: number };
+  habits?: { habits: number; logs: number };
+  netDebug?: { collections: number; requests: number; environments: number };
+  transfer?: { configured: boolean };
+}
+
+export interface BackupSnapshotItem {
+  filename: string;
+  size: number;
+  updatedAt: string;
+}
+
+export interface BackupSummaryResponse {
+  ok: boolean;
+  modules: BackupModuleDetails;
+  backupsDir: string;
+  snapshots: BackupSnapshotItem[];
+}
+
+export interface BackupInspectResponse {
+  ok: boolean;
+  formatVersion: number;
+  createdAt: string;
+  appVersion: string;
+  platform: string;
+  modules: BackupModuleId[];
+  details: BackupModuleDetails;
+  totalFiles: number;
+  totalFileBytes: number;
+  archiveBytes: number;
+}
+
+export interface BackupRestoreResponse {
+  ok: boolean;
+  mode: "replace" | "merge";
+  restoredModules: BackupModuleId[];
+  report: Record<string, unknown>;
+}
+
+function extractAxiosErrorMessage(error: unknown, fallback: string): string {
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data;
+    if (data && typeof data === "object" && "message" in data && typeof (data as { message?: unknown }).message === "string") {
+      return (data as { message: string }).message;
+    }
+    if (typeof data === "string" && data.trim()) {
+      try {
+        const parsed = JSON.parse(data) as { message?: string };
+        if (parsed.message) return parsed.message;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
+export async function fetchBackupSummary(): Promise<BackupSummaryResponse> {
+  const { data } = await axios.get<BackupSummaryResponse>("/api/backup/summary");
+  return data;
+}
+
+export async function exportEncryptedBackup(
+  passphrase: string,
+  modules: BackupModuleId[],
+): Promise<{ blob: Blob; filename: string }> {
+  try {
+    const response = await axios.post<Blob>(
+      "/api/backup/export",
+      { passphrase, modules },
+      { responseType: "blob" },
+    );
+    const disposition = String(response.headers["content-disposition"] || "");
+    const match = disposition.match(/filename="([^"]+)"/i);
+    const filename = match?.[1] || "space-station-backup.ssbak";
+    return { blob: response.data, filename };
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {
+      try {
+        const text = await error.response.data.text();
+        const parsed = JSON.parse(text) as { message?: string };
+        if (parsed.message) throw new Error(parsed.message);
+      } catch (inner) {
+        if (inner instanceof Error && inner.message) throw inner;
+      }
+    }
+    throw new Error(extractAxiosErrorMessage(error, "导出加密备份失败"));
+  }
+}
+
+export async function saveLocalBackupSnapshot(
+  passphrase: string,
+  modules: BackupModuleId[],
+  label?: string,
+): Promise<{ ok: boolean; snapshot: BackupSnapshotItem; snapshots: BackupSnapshotItem[] }> {
+  try {
+    const { data } = await axios.post("/api/backup/snapshots", { passphrase, modules, label });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "保存本机备份快照失败"));
+  }
+}
+
+export async function deleteLocalBackupSnapshot(
+  filename: string,
+): Promise<{ ok: boolean; snapshots: BackupSnapshotItem[] }> {
+  try {
+    const { data } = await axios.delete(`/api/backup/snapshots/${encodeURIComponent(filename)}`);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除快照失败"));
+  }
+}
+
+export async function inspectEncryptedBackup(params: {
+  file?: File | null;
+  snapshotFilename?: string;
+  passphrase: string;
+}): Promise<BackupInspectResponse> {
+  try {
+    if (params.file) {
+      const form = new FormData();
+      form.append("file", params.file);
+      form.append("passphrase", params.passphrase);
+      const { data } = await axios.post<BackupInspectResponse>("/api/backup/inspect", form);
+      return data;
+    }
+    const { data } = await axios.post<BackupInspectResponse>("/api/backup/inspect", {
+      snapshotFilename: params.snapshotFilename,
+      passphrase: params.passphrase,
+    });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "解密或校验备份文件失败"));
+  }
+}
+
+export async function restoreEncryptedBackup(params: {
+  file?: File | null;
+  snapshotFilename?: string;
+  passphrase: string;
+  modules: BackupModuleId[];
+  mode: "replace" | "merge";
+}): Promise<BackupRestoreResponse> {
+  try {
+    if (params.file) {
+      const form = new FormData();
+      form.append("file", params.file);
+      form.append("passphrase", params.passphrase);
+      form.append("modules", JSON.stringify(params.modules));
+      form.append("mode", params.mode);
+      const { data } = await axios.post<BackupRestoreResponse>("/api/backup/restore", form);
+      return data;
+    }
+    const { data } = await axios.post<BackupRestoreResponse>("/api/backup/restore", {
+      snapshotFilename: params.snapshotFilename,
+      passphrase: params.passphrase,
+      modules: params.modules,
+      mode: params.mode,
+    });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "恢复备份数据失败"));
+  }
+}

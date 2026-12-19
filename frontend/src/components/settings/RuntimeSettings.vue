@@ -241,6 +241,7 @@
       </div>
 
       <ai-profiles-section />
+      <backup-restore-section />
     </div>
 
     <!-- Right Column: Runtime Telemetry & Diagnostics -->
@@ -544,8 +545,8 @@ import {
   useDialog,
   useMessage,
 } from "naive-ui";
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
-import { onBeforeRouteLeave, useRouter } from "vue-router";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import {
   fetchConfig,
   fetchRuntimeLogs,
@@ -558,6 +559,7 @@ import {
 } from "@/api";
 import LocalPathPickerModal from "@/components/tools/transfer/LocalPathPickerModal.vue";
 import AiProfilesSection from "@/components/settings/AiProfilesSection.vue";
+import BackupRestoreSection from "@/components/settings/BackupRestoreSection.vue";
 import { isLocalAccess } from "@/tools";
 
 type ConfigForm = Pick<
@@ -608,6 +610,7 @@ const fieldLabels: Record<string, string> = {
   trustedRootCertificatePath: "信任根证书路径",
 };
 
+const route = useRoute();
 const router = useRouter();
 const toast = useMessage();
 const dialog = useDialog();
@@ -725,8 +728,25 @@ function handleBeforeUnload(event: BeforeUnloadEvent) {
   event.returnValue = "";
 }
 
+function scrollToHashIfNeeded() {
+  if (route.hash === "#backup") {
+    void nextTick(() => {
+      document.getElementById("backup")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+}
+
+watch(
+  () => route.hash,
+  () => {
+    scrollToHashIfNeeded();
+  },
+);
+
 onMounted(() => {
-  void load();
+  void load().then(() => {
+    scrollToHashIfNeeded();
+  });
   uptimeTimer = window.setInterval(() => {
     uptimeOffsetSeconds.value += 1;
   }, 1000);

@@ -2439,6 +2439,368 @@ std::optional<nlohmann::json> ConfigStore::LoadAiProfileSecret(const std::string
     };
 }
 
+nlohmann::json ConfigStore::ExportBackupModules(const std::unordered_set<std::string>& modules)
+{
+    std::lock_guard lock(mutex_);
+    const auto config_json = LoadJsonUnlocked();
+    const auto data_root = DatabasePathForConfigJson(config_json).parent_path();
+    nlohmann::json exported = nlohmann::json::object();
+
+    if (modules.contains("ssh"))
+    {
+        const auto ssh_key_path = data_root / "ssh" / "vault.key";
+        const auto hosts = LoadBusinessJsonUnlocked("sshHosts", nlohmann::json::array());
+        const auto cred_profiles = LoadBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), nlohmann::json::array());
+        const auto cred_vault = LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object());
+        const auto proxy_profiles = LoadBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), nlohmann::json::array());
+        const auto proxy_vault = LoadBusinessJsonUnlocked(std::string(kSshProxyVaultKey), nlohmann::json::object());
+        const auto tcp_targets = LoadBusinessJsonUnlocked("tcpSerialTargets", nlohmann::json::array());
+        const auto snippets = LoadBusinessJsonUnlocked("commandSnippets", nlohmann::json::array());
+
+        nlohmann::json decrypted_creds = nlohmann::json::object();
+        if (cred_vault.is_object() && !cred_vault.empty())
+        {
+            for (const auto& [id, envelope] : cred_vault.items())
+            {
+                if (!envelope.is_object()) continue;
+                try
+                {
+                    decrypted_creds[id] = DecryptCredential(ssh_key_path, id, envelope);
+                }
+                catch (...)
+                {
+                    // Skip unreadable legacy entries rather than aborting full backup.
+                }
+            }
+        }
+
+        nlohmann::json decrypted_proxies = nlohmann::json::object();
+        if (proxy_vault.is_object() && !proxy_vault.empty())
+        {
+            for (const auto& [id, envelope] : proxy_vault.items())
+            {
+                if (!envelope.is_object()) continue;
+                try
+                {
+                    decrypted_proxies[id] = DecryptCredential(ssh_key_path, "proxy:" + id, envelope);
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+
+        exported["ssh"] = {
+            {"hosts", hosts.is_array() ? hosts : nlohmann::json::array()},
+            {"credentialProfiles", cred_profiles.is_array() ? cred_profiles : nlohmann::json::array()},
+            {"credentials", std::move(decrypted_creds)},
+            {"proxyProfiles", proxy_profiles.is_array() ? proxy_profiles : nlohmann::json::array()},
+            {"proxySecrets", std::move(decrypted_proxies)},
+            {"tcpSerialTargets", tcp_targets.is_array() ? tcp_targets : nlohmann::json::array()},
+            {"commandSnippets", snippets.is_array() ? snippets : nlohmann::json::array()},
+        };
+    }
+
+    if (modules.contains("authenticator"))
+    {
+        const auto auth_key_path = data_root / "authenticator" / "vault.key";
+        const auto vault = LoadBusinessJsonUnlocked(std::string(kAuthenticatorVaultKey), nlohmann::json::object());
+        nlohmann::json entries = nlohmann::json::array();
+        if (vault.is_object() && !vault.empty())
+        {
+            for (const auto& [id, envelope] : vault.items())
+            {
+                if (!envelope.is_object()) continue;
+                try
+                {
+                    auto entry = DecryptCredential(auth_key_path, id, envelope);
+                    entry["id"] = id;
+                    entries.push_back(std::move(entry));
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+        exported["authenticator"] = {
+            {"entries", std::move(entries)},
+        };
+    }
+
+    if (modules.contains("ai"))
+    {
+        const auto ai_key_path = data_root / "ai" / "vault.key";
+        const auto profiles = LoadBusinessJsonUnlocked(std::string(kAiProfilesKey), nlohmann::json::array());
+        const auto vault = LoadBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), nlohmann::json::object());
+        nlohmann::json decrypted_secrets = nlohmann::json::object();
+        if (vault.is_object() && !vault.empty())
+        {
+            for (const auto& [id, envelope] : vault.items())
+            {
+                if (!envelope.is_object()) continue;
+                try
+                {
+                    decrypted_secrets[id] = DecryptCredential(ai_key_path, "ai:" + id, envelope);
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+        exported["ai"] = {
+            {"profiles", profiles.is_array() ? profiles : nlohmann::json::array()},
+            {"secrets", std::move(decrypted_secrets)},
+        };
+    }
+
+    if (modules.contains("timeManager"))
+    {
+        exported["timeManager"] = NormalizeTimeManagerState(
+            LoadBusinessJsonUnlocked("timeManagerState", BuildDefaultTimeManagerStateJson()));
+    }
+
+    if (modules.contains("habits"))
+    {
+        exported["habits"] = NormalizeHabitState(
+            LoadBusinessJsonUnlocked("habitState", BuildDefaultHabitStateJson()));
+    }
+
+    if (modules.contains("transfer"))
+    {
+        const auto found = config_json.find("transferServer");
+        exported["transfer"] =
+            (found != config_json.end() && found->is_object()) ? *found : nlohmann::json::object();
+    }
+
+    return exported;
+}
+
+nlohmann::json ConfigStore::ImportBackupModules(const nlohmann::json& data,
+                                                const std::unordered_set<std::string>& modules,
+                                                bool merge)
+{
+    if (!data.is_object())
+    {
+        throw std::invalid_argument("备份数据格式无效。");
+    }
+
+    auto merge_array_by_id = [](const nlohmann::json& existing, const nlohmann::json& incoming) -> nlohmann::json {
+        nlohmann::json result = existing.is_array() ? existing : nlohmann::json::array();
+        std::unordered_map<std::string, std::size_t> index_by_id;
+        for (std::size_t i = 0; i < result.size(); ++i)
+        {
+            if (result[i].is_object())
+            {
+                const auto id = TrimWhitespace(JsonString(result[i], "id"));
+                if (!id.empty()) index_by_id[id] = i;
+            }
+        }
+        if (incoming.is_array())
+        {
+            for (const auto& item : incoming)
+            {
+                if (!item.is_object()) continue;
+                const auto id = TrimWhitespace(JsonString(item, "id"));
+                if (!id.empty() && index_by_id.contains(id))
+                {
+                    result[index_by_id[id]] = item;
+                }
+                else
+                {
+                    if (!id.empty()) index_by_id[id] = result.size();
+                    result.push_back(item);
+                }
+            }
+        }
+        return result;
+    };
+
+    std::lock_guard lock(mutex_);
+    auto config_json = LoadJsonUnlocked();
+    const auto data_root = DatabasePathForConfigJson(config_json).parent_path();
+    nlohmann::json report = nlohmann::json::object();
+
+    if (modules.contains("ssh") && data.contains("ssh") && data["ssh"].is_object())
+    {
+        const auto& section = data["ssh"];
+        const auto ssh_key_path = data_root / "ssh" / "vault.key";
+
+        const auto incoming_hosts = section.contains("hosts") && section["hosts"].is_array()
+                                        ? section["hosts"]
+                                        : nlohmann::json::array();
+        const auto incoming_cred_profiles =
+            section.contains("credentialProfiles") && section["credentialProfiles"].is_array()
+                ? section["credentialProfiles"]
+                : nlohmann::json::array();
+        const auto incoming_proxy_profiles =
+            section.contains("proxyProfiles") && section["proxyProfiles"].is_array()
+                ? section["proxyProfiles"]
+                : nlohmann::json::array();
+        const auto incoming_tcp = section.contains("tcpSerialTargets") && section["tcpSerialTargets"].is_array()
+                                      ? section["tcpSerialTargets"]
+                                      : nlohmann::json::array();
+        const auto incoming_snippets = section.contains("commandSnippets") && section["commandSnippets"].is_array()
+                                           ? section["commandSnippets"]
+                                           : nlohmann::json::array();
+
+        const auto final_hosts =
+            merge ? merge_array_by_id(LoadBusinessJsonUnlocked("sshHosts", nlohmann::json::array()), incoming_hosts)
+                  : incoming_hosts;
+        const auto final_cred_profiles =
+            merge ? merge_array_by_id(
+                        LoadBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), nlohmann::json::array()),
+                        incoming_cred_profiles)
+                  : incoming_cred_profiles;
+        const auto final_proxy_profiles =
+            merge ? merge_array_by_id(
+                        LoadBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), nlohmann::json::array()),
+                        incoming_proxy_profiles)
+                  : incoming_proxy_profiles;
+        const auto final_tcp =
+            merge ? merge_array_by_id(LoadBusinessJsonUnlocked("tcpSerialTargets", nlohmann::json::array()), incoming_tcp)
+                  : incoming_tcp;
+        const auto final_snippets =
+            merge ? merge_array_by_id(LoadBusinessJsonUnlocked("commandSnippets", nlohmann::json::array()),
+                                      incoming_snippets)
+                  : incoming_snippets;
+
+        nlohmann::json cred_vault =
+            merge ? LoadBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), nlohmann::json::object())
+                  : nlohmann::json::object();
+        if (!cred_vault.is_object()) cred_vault = nlohmann::json::object();
+        int restored_creds = 0;
+        if (section.contains("credentials") && section["credentials"].is_object())
+        {
+            for (const auto& [id, secret] : section["credentials"].items())
+            {
+                if (id.empty() || !secret.is_object()) continue;
+                cred_vault[id] = EncryptCredential(ssh_key_path, id, secret);
+                ++restored_creds;
+            }
+        }
+
+        nlohmann::json proxy_vault =
+            merge ? LoadBusinessJsonUnlocked(std::string(kSshProxyVaultKey), nlohmann::json::object())
+                  : nlohmann::json::object();
+        if (!proxy_vault.is_object()) proxy_vault = nlohmann::json::object();
+        int restored_proxy_secrets = 0;
+        if (section.contains("proxySecrets") && section["proxySecrets"].is_object())
+        {
+            for (const auto& [id, secret] : section["proxySecrets"].items())
+            {
+                if (id.empty() || !secret.is_object()) continue;
+                proxy_vault[id] = EncryptCredential(ssh_key_path, "proxy:" + id, secret);
+                ++restored_proxy_secrets;
+            }
+        }
+
+        SaveBusinessJsonUnlocked("sshHosts", final_hosts);
+        SaveBusinessJsonUnlocked(std::string(kSshCredentialProfilesKey), final_cred_profiles);
+        SaveBusinessJsonUnlocked(std::string(kSshCredentialVaultKey), cred_vault);
+        SaveBusinessJsonUnlocked(std::string(kSshProxyProfilesKey), final_proxy_profiles);
+        SaveBusinessJsonUnlocked(std::string(kSshProxyVaultKey), proxy_vault);
+        SaveBusinessJsonUnlocked("tcpSerialTargets", final_tcp);
+        SaveBusinessJsonUnlocked("commandSnippets", NormalizeCommandSnippets(final_snippets));
+        ssh_config_revision_.fetch_add(1, std::memory_order_relaxed);
+
+        report["ssh"] = {
+            {"hosts", incoming_hosts.size()},
+            {"credentials", restored_creds},
+            {"proxies", incoming_proxy_profiles.size()},
+            {"proxySecrets", restored_proxy_secrets},
+            {"tcpSerialTargets", incoming_tcp.size()},
+            {"commandSnippets", incoming_snippets.size()},
+        };
+    }
+
+    if (modules.contains("authenticator") && data.contains("authenticator") && data["authenticator"].is_object())
+    {
+        const auto& section = data["authenticator"];
+        const auto auth_key_path = data_root / "authenticator" / "vault.key";
+        nlohmann::json vault =
+            merge ? LoadBusinessJsonUnlocked(std::string(kAuthenticatorVaultKey), nlohmann::json::object())
+                  : nlohmann::json::object();
+        if (!vault.is_object()) vault = nlohmann::json::object();
+
+        int count = 0;
+        if (section.contains("entries") && section["entries"].is_array())
+        {
+            for (const auto& entry : section["entries"])
+            {
+                if (!entry.is_object()) continue;
+                const auto id = TrimWhitespace(JsonString(entry, "id"));
+                const auto name = JsonString(entry, "name");
+                const auto secret = JsonString(entry, "secret");
+                if (id.empty() || name.empty() || secret.empty()) continue;
+                vault[id] = EncryptCredential(auth_key_path, id, entry);
+                ++count;
+            }
+        }
+        SaveBusinessJsonUnlocked(std::string(kAuthenticatorVaultKey), vault);
+        report["authenticator"] = {{"entries", count}};
+    }
+
+    if (modules.contains("ai") && data.contains("ai") && data["ai"].is_object())
+    {
+        const auto& section = data["ai"];
+        const auto ai_key_path = data_root / "ai" / "vault.key";
+        const auto incoming_profiles = section.contains("profiles") && section["profiles"].is_array()
+                                           ? section["profiles"]
+                                           : nlohmann::json::array();
+        const auto final_profiles =
+            merge ? merge_array_by_id(LoadBusinessJsonUnlocked(std::string(kAiProfilesKey), nlohmann::json::array()),
+                                      incoming_profiles)
+                  : incoming_profiles;
+
+        nlohmann::json vault =
+            merge ? LoadBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), nlohmann::json::object())
+                  : nlohmann::json::object();
+        if (!vault.is_object()) vault = nlohmann::json::object();
+        int secret_count = 0;
+        if (section.contains("secrets") && section["secrets"].is_object())
+        {
+            for (const auto& [id, secret] : section["secrets"].items())
+            {
+                if (id.empty() || !secret.is_object()) continue;
+                vault[id] = EncryptCredential(ai_key_path, "ai:" + id, secret);
+                ++secret_count;
+            }
+        }
+        SaveBusinessJsonUnlocked(std::string(kAiProfilesKey), final_profiles);
+        SaveBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), vault);
+        report["ai"] = {{"profiles", incoming_profiles.size()}, {"secrets", secret_count}};
+    }
+
+    if (modules.contains("timeManager") && data.contains("timeManager") && data["timeManager"].is_object())
+    {
+        const auto normalized = NormalizeTimeManagerState(data["timeManager"]);
+        SaveBusinessJsonUnlocked("timeManagerState", normalized);
+        report["timeManager"] = {
+            {"boards", normalized.contains("boards") && normalized["boards"].is_array() ? normalized["boards"].size() : 0},
+            {"tasks", normalized.contains("tasks") && normalized["tasks"].is_array() ? normalized["tasks"].size() : 0},
+        };
+    }
+
+    if (modules.contains("habits") && data.contains("habits") && data["habits"].is_object())
+    {
+        const auto normalized = NormalizeHabitState(data["habits"]);
+        SaveBusinessJsonUnlocked("habitState", normalized);
+        report["habits"] = {
+            {"habits", normalized.contains("habits") && normalized["habits"].is_array() ? normalized["habits"].size() : 0},
+            {"logs", normalized.contains("logs") && normalized["logs"].is_array() ? normalized["logs"].size() : 0},
+        };
+    }
+
+    if (modules.contains("transfer") && data.contains("transfer") && data["transfer"].is_object())
+    {
+        config_json["transferServer"] = data["transfer"];
+        SaveJsonUnlocked(config_json);
+        report["transfer"] = {{"restored", true}};
+    }
+
+    return report;
+}
+
 std::filesystem::path ConfigStore::DefaultDataPath()
 {
     return ExecutableDirectory() / "data";
