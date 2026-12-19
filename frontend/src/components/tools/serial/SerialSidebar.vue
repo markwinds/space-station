@@ -234,9 +234,7 @@ const emit = defineEmits<{
 </script>
 
 <style scoped>
-.serial-sidebar { min-height: 0; padding: 18px; display: flex; flex-direction: column; gap: 13px; overflow: auto; overscroll-behavior: contain; background: #151d23; border-right: 1px solid #2d3b45; scrollbar-color: #445865 #151d23; scrollbar-width: thin; }
-.serial-sidebar::-webkit-scrollbar { width: 8px; height: 8px; }
-.serial-sidebar::-webkit-scrollbar-thumb { background: #445865; border: 2px solid #151d23; border-radius: 8px; }
+.serial-sidebar { min-height: 0; padding: 18px; display: flex; flex-direction: column; gap: 13px; overflow: auto; overscroll-behavior: contain; background: #151d23; border-right: 1px solid #2d3b45; }
 .serial-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 3px; }
 .serial-brand > a { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; overflow: hidden; text-decoration: none; transition: transform 0.14s ease, box-shadow 0.14s ease; }
 .serial-brand > a:hover { transform: scale(1.03); box-shadow: 0 0 0 2px rgba(155, 199, 196, 0.45); }

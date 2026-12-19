@@ -2042,12 +2042,11 @@ onBeforeUnmount(() => {
 .serial-app { --terminal-split-primary: #56b8c8; --terminal-split-secondary: #d5a44d; height: 100dvh; min-width: 0; display: grid; grid-template-columns: 310px minmax(0, 1fr); overflow: hidden; overscroll-behavior: none; background: #0d1318; color: #d7e0e7; }
 .serial-app--sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
 .serial-app--sidebar-collapsed :deep(.serial-sidebar) { display: none; }
-.serial-tab-list::-webkit-scrollbar { width: 8px; height: 8px; }
-.serial-tab-list::-webkit-scrollbar-thumb { background: #445865; border: 2px solid #151d23; border-radius: 8px; }
 .serial-workspace { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .serial-search-bar { top: 88px; }
 .serial-tabs { min-height: 48px; display: flex; align-items: stretch; border-bottom: 1px solid #2c3942; background: #151d23; }
-.serial-tab-list { min-width: 0; flex: 1; display: flex; align-items: stretch; overflow-x: auto; }
+.serial-tab-list { min-width: 0; flex: 1; display: flex; align-items: stretch; overflow-x: auto; scrollbar-width: none; }
+.serial-tab-list::-webkit-scrollbar { display: none; }
 .serial-tab { flex: 0 0 auto; min-width: 130px; max-width: 230px; padding: 0 12px; display: flex; align-items: center; gap: 8px; border: 0; border-right: 1px solid #2b3841; background: #151d23; color: #9eacb6; cursor: pointer; }
 .serial-tab:hover, .serial-tab:focus { background: #202d35; color: #e5edf1; outline: none; }
 .serial-tab:focus-visible { box-shadow: inset 0 0 0 2px #9bc7c4; }

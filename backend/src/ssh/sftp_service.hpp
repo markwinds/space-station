@@ -51,6 +51,14 @@ class SftpService
     void StopForward(const std::string& id);
     nlohmann::json ForwardState() const;
 
+    struct ExecResult
+    {
+        std::string stdout_text;
+        std::string stderr_text;
+        int exit_code = 0;
+    };
+    ExecResult ExecCommand(const std::string& host_id, const std::string& command, int timeout_seconds = 15) const;
+
   private:
     struct ConnectionPool;
     struct AsyncExecutor;
@@ -78,6 +86,7 @@ class SftpService
 
     ConfigStore& config_store_;
     std::unique_ptr<ConnectionPool> connection_pool_;
+    std::unique_ptr<ConnectionPool> exec_pool_;
     std::unique_ptr<AsyncExecutor> async_executor_;
     mutable std::mutex forwards_mutex_;
     std::unordered_map<std::string, ForwardTask> forwards_;

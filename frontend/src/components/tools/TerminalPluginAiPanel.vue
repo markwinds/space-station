@@ -93,8 +93,8 @@
       </div>
 
       <div v-if="summaryProse" class="plugin-ai__prose" v-html="summaryProse" />
-      <pre v-if="extractedJs" class="plugin-ai__code">{{ extractedJs }}</pre>
-      <pre v-else-if="replyText" class="plugin-ai__code">{{ replyText }}</pre>
+      <pre v-if="extractedJs" class="plugin-ai__code terminal-dark-scroll">{{ extractedJs }}</pre>
+      <pre v-else-if="replyText" class="plugin-ai__code terminal-dark-scroll">{{ replyText }}</pre>
     </div>
 
     <ai-profile-editor-modal

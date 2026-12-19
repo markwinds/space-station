@@ -900,3 +900,38 @@ html.is-pwa-standalone .workspace.workspace--without-topbar:not(.workspace--full
     font-size: 18px;
   }
 }
+
+/* Unified sleek dark scrollbars for all terminal workspaces & dialogs */
+:where(.ssh-app, .serial-app, .terminal-dialog, .terminal-dark-scroll),
+:where(.ssh-app, .serial-app, .terminal-dialog) :where(*) {
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(114, 146, 162, 0.42) transparent;
+}
+
+:where(.ssh-app, .serial-app, .terminal-dialog, .terminal-dark-scroll)::-webkit-scrollbar,
+:where(.ssh-app, .serial-app, .terminal-dialog) :where(*)::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+:where(.ssh-app, .serial-app, .terminal-dialog, .terminal-dark-scroll)::-webkit-scrollbar-track,
+:where(.ssh-app, .serial-app, .terminal-dialog) :where(*)::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:where(.ssh-app, .serial-app, .terminal-dialog, .terminal-dark-scroll)::-webkit-scrollbar-thumb,
+:where(.ssh-app, .serial-app, .terminal-dialog) :where(*)::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(114, 146, 162, 0.36);
+}
+
+:where(.ssh-app, .serial-app, .terminal-dialog, .terminal-dark-scroll)::-webkit-scrollbar-thumb:hover,
+:where(.ssh-app, .serial-app, .terminal-dialog) :where(*)::-webkit-scrollbar-thumb:hover {
+  background: rgba(143, 191, 188, 0.68);
+}
+
+:where(.ssh-app, .serial-app, .terminal-dialog, .terminal-dark-scroll)::-webkit-scrollbar-corner,
+:where(.ssh-app, .serial-app, .terminal-dialog) :where(*)::-webkit-scrollbar-corner {
+  background: transparent;
+}

@@ -820,8 +820,34 @@ HttpServer::HttpServer(ConfigStore& config_store, AppConfig config)
       terminal_plugin_service_(std::filesystem::path(data_path_) / "plugins"),
       serial_service_(&terminal_plugin_service_),
       browser_serial_share_service_(&terminal_plugin_service_),
-      sftp_service_(config_store)
+      sftp_service_(config_store),
+      ssh_monitor_service_(
+          [this](const std::string& host_id, const std::string& command, int timeout_seconds) {
+              return sftp_service_.ExecCommand(host_id, command, timeout_seconds);
+          },
+          std::filesystem::path(data_path_) / "ssh-monitor.db",
+          true)
 {
+    try
+    {
+        const auto saved_hosts = config_store_.LoadSshHosts();
+        if (saved_hosts.is_array())
+        {
+            std::unordered_set<std::string> valid_host_ids;
+            for (const auto& item : saved_hosts)
+            {
+                if (item.is_object())
+                {
+                    const auto id = item.value("id", "");
+                    if (!id.empty()) valid_host_ids.insert(id);
+                }
+            }
+            ssh_monitor_service_.PruneDeletedHosts(valid_host_ids);
+        }
+    }
+    catch (...)
+    {
+    }
     RegisterRoutes();
 }
 
@@ -2018,9 +2044,20 @@ void HttpServer::RegisterRoutes()
             {
                 const auto started = std::chrono::steady_clock::now();
                 config_store_.SaveSshHosts(hosts);
+                std::unordered_set<std::string> valid_host_ids;
+                for (const auto& item : hosts)
+                {
+                    if (item.is_object())
+                    {
+                        const auto id = item.value("id", "");
+                        if (!id.empty()) valid_host_ids.insert(id);
+                    }
+                }
+                const int pruned_monitor_hosts = ssh_monitor_service_.PruneDeletedHosts(valid_host_ids);
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - started).count();
                 const auto message = "SSH hosts saved: count=" + std::to_string(hosts.size()) +
+                                     " prunedMonitorHosts=" + std::to_string(pruned_monitor_hosts) +
                                      " elapsedMs=" + std::to_string(elapsed);
                 logI(message.c_str());
                 callback(JsonResponse({{"ok", true}}));
@@ -2154,6 +2191,173 @@ void HttpServer::RegisterRoutes()
             callback(JsonResponse({{"ok", true}}));
         },
         {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/monitor/sample",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            const auto host_id = body.value("hostId", "");
+            std::vector<int> pids;
+            if (body.contains("pids") && body["pids"].is_array())
+            {
+                for (const auto& item : body["pids"])
+                {
+                    if (item.is_number_integer()) pids.push_back(item.get<int>());
+                }
+            }
+            std::vector<std::string> patterns;
+            if (body.contains("processPatterns") && body["processPatterns"].is_array())
+            {
+                for (const auto& item : body["processPatterns"])
+                {
+                    if (item.is_string()) patterns.push_back(item.get<std::string>());
+                }
+            }
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, host_id, pids = std::move(pids), patterns = std::move(patterns),
+                                    response_callback]() {
+                try
+                {
+                    (*response_callback)(JsonResponse(ssh_monitor_service_.Sample(host_id, pids, patterns)));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/monitor/processes",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            const auto host_id = body.value("hostId", "");
+            const auto query = body.value("query", "");
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, host_id, query, response_callback]() {
+                try
+                {
+                    (*response_callback)(JsonResponse(ssh_monitor_service_.ListProcesses(host_id, query)));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/monitor/fd-detail",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            const auto host_id = body.value("hostId", "");
+            const int pid = body.contains("pid") && body["pid"].is_number_integer() ? body["pid"].get<int>() : 0;
+            auto response_callback =
+                std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            sftp_service_.RunAsync([this, host_id, pid, response_callback]() {
+                try
+                {
+                    (*response_callback)(JsonResponse(ssh_monitor_service_.InspectProcessFds(host_id, pid)));
+                }
+                catch (const std::exception& error)
+                {
+                    (*response_callback)(
+                        JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+            });
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/monitor/config",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            const auto host_id = req->getParameter("hostId");
+            try
+            {
+                callback(JsonResponse(ssh_monitor_service_.GetHostConfigAndStatus(host_id)));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/monitor/config",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse(ssh_monitor_service_.SaveHostConfig(body)));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Put, drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/monitor/history",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto host_id = body.value("hostId", "");
+                const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::system_clock::now().time_since_epoch())
+                                        .count();
+                std::int64_t from_ms = body.value("fromMs", std::int64_t{0});
+                const std::int64_t to_ms = body.value("toMs", std::int64_t{0});
+                if (from_ms <= 0)
+                {
+                    const int range_minutes = std::clamp(body.value("rangeMinutes", 60), 1, 720 * 60);
+                    from_ms = now_ms - static_cast<std::int64_t>(range_minutes) * 60LL * 1000LL;
+                }
+                const int max_points = body.value("maxPoints", 240);
+                callback(JsonResponse(ssh_monitor_service_.QueryHistory(host_id, from_ms, to_ms, max_points)));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ssh/monitor/history",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            const auto host_id = req->getParameter("hostId");
+            try
+            {
+                const int deleted = ssh_monitor_service_.ClearHistory(host_id);
+                callback(JsonResponse({{"ok", true}, {"deleted", deleted}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Delete});
 
     drogon::app().registerHandler(
         "/api/tools/ssh/sftp/list",

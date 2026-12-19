@@ -95,6 +95,7 @@ add_executable(space-station
         src/ssh/ssh_session.cpp
         src/ssh/network_utils.cpp
         src/ssh/sftp_service.cpp
+        src/ssh/ssh_monitor_service.cpp
         src/ssh/ssh_websocket.cpp
         src/telnet/telnet_session.cpp
         src/telnet/telnet_websocket.cpp
@@ -220,6 +221,18 @@ if (BUILD_TESTING)
             unofficial::sqlite3::sqlite3
             OpenSSL::Crypto)
     add_test(NAME docs-service-test COMMAND docs-service-test)
+
+    add_executable(ssh-monitor-service-test
+            tests/ssh_monitor_service_test.cpp
+            src/ssh/ssh_monitor_service.cpp
+            src/logging/logger.cpp)
+    target_include_directories(ssh-monitor-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(ssh-monitor-service-test
+            PRIVATE
+            nlohmann_json::nlohmann_json
+            unofficial::sqlite3::sqlite3
+            Threads::Threads)
+    add_test(NAME ssh-monitor-service-test COMMAND ssh-monitor-service-test)
 endif ()
 
 if (WIN32)

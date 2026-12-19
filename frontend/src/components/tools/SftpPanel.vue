@@ -811,7 +811,7 @@ function errorText(error: unknown, fallback: string) {
 .sftp-toolbar { min-width: 0; padding: 8px 12px; display: flex; align-items: center; gap: 7px; border-bottom: 1px solid #34414b; background: #1b2329; }
 .sftp-toolbar :deep(.n-button) { color: #d3dce2; }
 .sftp-toolbar :deep(.n-button:not(.n-button--disabled):hover) { color: #9fd0cc; }
-.sftp-breadcrumb { min-width: 80px; flex: 1; padding: 4px 8px; display: flex; align-items: center; gap: 5px; overflow-x: auto; border: 1px solid #303b45; border-radius: 5px; color: #b7c2ca; font: 12px/1.4 monospace; scrollbar-width: thin; scrollbar-color: #52636f transparent; }
+.sftp-breadcrumb { min-width: 80px; flex: 1; padding: 4px 8px; display: flex; align-items: center; gap: 5px; overflow-x: auto; border: 1px solid #303b45; border-radius: 5px; color: #b7c2ca; font: 12px/1.4 monospace; }
 .sftp-breadcrumb button { padding: 1px 3px; flex: 0 0 auto; border: 0; border-radius: 3px; background: transparent; color: #91bbb8; font: inherit; cursor: pointer; }
 .sftp-breadcrumb button:hover:not(:disabled) { background: #2b373f; color: #c3e0de; }
 .sftp-breadcrumb button.current { background: #3a4a54; box-shadow: inset 0 0 0 1px #668079; color: #f0f5f6; cursor: default; }
@@ -820,18 +820,14 @@ function errorText(error: unknown, fallback: string) {
 .sftp-breadcrumb-separator { color: #5f6e79; }
 .sftp-file-input { display: none; }
 .sftp-alert { margin: 12px; }
-.sftp-uploads { max-height: min(360px, 42dvh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #20272f; scrollbar-width: thin; scrollbar-color: #527c7a #171e24; }
-.sftp-uploads::-webkit-scrollbar, .sftp-downloads::-webkit-scrollbar { width: 7px; }
-.sftp-uploads::-webkit-scrollbar-track, .sftp-downloads::-webkit-scrollbar-track { background: #171e24; }
-.sftp-uploads::-webkit-scrollbar-thumb, .sftp-downloads::-webkit-scrollbar-thumb { border-radius: 999px; background: #527c7a; }
-.sftp-uploads::-webkit-scrollbar-thumb:hover, .sftp-downloads::-webkit-scrollbar-thumb:hover { background: #83b3af; }
+.sftp-uploads { max-height: min(360px, 42dvh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #20272f; }
 .sftp-transfer-header { position: sticky; top: 0; z-index: 1; padding: 7px 14px; display: flex; justify-content: space-between; border-bottom: 1px solid #41515b; background: #192128; color: #b9c7cf; font-size: 12px; }
 .sftp-upload-progress { padding: 11px 14px 12px; border-bottom: 1px solid #34434c; }
 .sftp-upload-progress:last-child { border-bottom: 0; }
 .sftp-upload-percent { min-width: 52px; padding: 3px 8px; border: 1px solid #8fb7d4; border-radius: 999px; background: #9bc5e2; color: #101719; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; }
 .sftp-upload-progress :deep(.n-progress-graph-line-rail) { background: #0d1215; }
 .sftp-upload-progress :deep(.n-progress-graph-line-fill) { background: #9bc5e2; box-shadow: 0 0 8px rgb(155 197 226 / 45%); }
-.sftp-downloads { max-height: min(360px, 42dvh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #202a31; scrollbar-width: thin; scrollbar-color: #527c7a #171e24; }
+.sftp-downloads { max-height: min(360px, 42dvh); overflow-y: auto; border-bottom: 1px solid #41515b; background: #202a31; }
 .sftp-download-progress { padding: 11px 14px 12px; border-bottom: 1px solid #34434c; }
 .sftp-download-progress:last-child { border-bottom: 0; }
 .sftp-download-summary { margin-bottom: 9px; display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px; font-size: 13px; }
