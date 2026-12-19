@@ -65,8 +65,8 @@ export const tools: ToolDefinition[] = [
   },
   {
     id: "jsonFormatter",
-    title: "JSON 格式化",
-    description: "校验、格式化和压缩 JSON",
+    title: "代码格式化",
+    description: "校验、美化、压缩与互转 JSON、XML、HTML、SQL、CSS 与 YAML",
     category: "Formatter",
     icon: CodeSlashOutline,
     path: "/tools/json-formatter",

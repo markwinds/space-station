@@ -1,7 +1,6 @@
 import { defineAsyncComponent } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import CertificateTool from "@/components/tools/CertificateTool.vue";
-import JsonFormatterTool from "@/components/tools/JsonFormatterTool.vue";
 import RuntimeSettings from "@/components/settings/RuntimeSettings.vue";
 import HomeView from "@/views/HomeView.vue";
 import ToolView from "@/views/ToolView.vue";
@@ -32,6 +31,7 @@ function lazyTool(loader: () => Promise<any>) {
   });
 }
 
+const JsonFormatterTool = lazyTool(() => import("@/components/tools/JsonFormatterTool.vue"));
 const TimeManagerTool = lazyTool(() => import("@/components/tools/TimeManagerTool.vue"));
 const HabitTool = lazyTool(() => import("@/components/tools/HabitTool.vue"));
 const TransferTool = lazyTool(() => import("@/components/tools/TransferTool.vue"));
@@ -103,11 +103,14 @@ const router = createRouter({
     },
     {
       path: "/tools/json-formatter",
+      alias: "/tools/formatter",
       name: "json-formatter",
       component: ToolView,
+      meta: { hideChrome: true },
       props: {
         tool: findTool("jsonFormatter"),
         component: JsonFormatterTool,
+        hideHeader: true,
       },
     },
     {

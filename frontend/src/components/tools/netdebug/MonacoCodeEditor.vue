@@ -12,6 +12,8 @@ import "monaco-editor/esm/vs/basic-languages/xml/xml.contribution.js";
 import "monaco-editor/esm/vs/basic-languages/html/html.contribution.js";
 import "monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution.js";
 import "monaco-editor/esm/vs/basic-languages/css/css.contribution.js";
+import "monaco-editor/esm/vs/basic-languages/sql/sql.contribution.js";
+import "monaco-editor/esm/vs/basic-languages/yaml/yaml.contribution.js";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
@@ -64,6 +66,8 @@ function mapLanguage(lang: string): string {
   if (lower === "html" || lower.includes("html")) return "html";
   if (lower === "javascript" || lower === "js" || lower.includes("javascript")) return "javascript";
   if (lower === "css" || lower.includes("css")) return "css";
+  if (lower === "sql" || lower.includes("sql")) return "sql";
+  if (lower === "yaml" || lower === "yml" || lower.includes("yaml")) return "yaml";
   return "plaintext";
 }
 
