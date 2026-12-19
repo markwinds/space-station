@@ -2391,3 +2391,411 @@ export async function restoreEncryptedBackup(params: {
     throw new Error(extractAxiosErrorMessage(error, "恢复备份数据失败"));
   }
 }
+
+export type ClipboardItemKind = "text" | "image" | "file";
+
+export interface ClipboardItem {
+  id: string;
+  kind: ClipboardItemKind;
+  content: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  deviceLabel: string;
+  pinned: boolean;
+  burnAfterRead: boolean;
+  masked: boolean;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface ClipboardListResponse {
+  ok: boolean;
+  items: ClipboardItem[];
+  totalBytes: number;
+  serverTimeMs: number;
+  onlineCount: number;
+}
+
+export async function fetchClipboardItems(params?: {
+  kind?: string;
+  q?: string;
+}): Promise<ClipboardListResponse> {
+  const { data } = await axios.get<ClipboardListResponse>("/api/tools/clipboard/items", { params });
+  return data;
+}
+
+export async function createClipboardTextItem(payload: {
+  content: string;
+  deviceLabel?: string;
+  ttlSeconds?: number;
+  burnAfterRead?: boolean;
+  pinned?: boolean;
+}): Promise<{ ok: boolean; item: ClipboardItem }> {
+  try {
+    const { data } = await axios.post<{ ok: boolean; item: ClipboardItem }>("/api/tools/clipboard/items", payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "发送文本失败"));
+  }
+}
+
+export async function uploadClipboardFiles(params: {
+  files: File[];
+  deviceLabel?: string;
+  ttlSeconds?: number;
+  burnAfterRead?: boolean;
+  pinned?: boolean;
+  onProgress?: (percent: number) => void;
+}): Promise<{ ok: boolean; items: ClipboardItem[] }> {
+  try {
+    const form = new FormData();
+    for (const file of params.files) {
+      form.append("file", file, file.name || "clipboard-file.bin");
+    }
+    if (params.deviceLabel) form.append("deviceLabel", params.deviceLabel);
+    if (params.ttlSeconds !== undefined) form.append("ttlSeconds", String(params.ttlSeconds));
+    if (params.burnAfterRead) form.append("burnAfterRead", "1");
+    if (params.pinned) form.append("pinned", "1");
+    if (params.files.length === 1 && params.files[0].type) {
+      form.append("mimeType", params.files[0].type);
+    }
+    const { data } = await axios.post<{ ok: boolean; items: ClipboardItem[] }>("/api/tools/clipboard/items", form, {
+      onUploadProgress(event) {
+        if (params.onProgress && event.total && event.total > 0) {
+          params.onProgress(Math.min(100, Math.round((event.loaded * 100) / event.total)));
+        }
+      },
+    });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "上传文件失败"));
+  }
+}
+
+export async function updateClipboardItem(
+  id: string,
+  patch: { pinned?: boolean },
+): Promise<{ ok: boolean; item: ClipboardItem }> {
+  try {
+    const { data } = await axios.patch<{ ok: boolean; item: ClipboardItem }>(
+      `/api/tools/clipboard/items/${encodeURIComponent(id)}`,
+      patch,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "更新条目失败"));
+  }
+}
+
+export async function consumeClipboardTextItem(
+  id: string,
+): Promise<{ ok: boolean; item: ClipboardItem; burned: boolean }> {
+  try {
+    const { data } = await axios.post<{ ok: boolean; item: ClipboardItem; burned: boolean }>(
+      `/api/tools/clipboard/items/${encodeURIComponent(id)}/consume`,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "提取阅后即焚内容失败"));
+  }
+}
+
+export async function deleteClipboardItem(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  try {
+    const { data } = await axios.delete<{ ok: boolean; deleted: boolean }>(
+      `/api/tools/clipboard/items/${encodeURIComponent(id)}`,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除条目失败"));
+  }
+}
+
+export async function clearClipboardItems(keepPinned = true): Promise<{ ok: boolean; removed: number }> {
+  try {
+    const { data } = await axios.delete<{ ok: boolean; removed: number }>("/api/tools/clipboard/items", {
+      params: { keepPinned: keepPinned ? "1" : "0" },
+    });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "清空剪切板失败"));
+  }
+}
+
+export function clipboardBlobUrl(id: string, options?: { download?: boolean; consume?: boolean }): string {
+  const qs = new URLSearchParams();
+  if (options?.download) qs.set("download", "1");
+  if (options?.consume) qs.set("consume", "1");
+  const suffix = qs.toString();
+  return `/api/tools/clipboard/items/${encodeURIComponent(id)}/blob${suffix ? `?${suffix}` : ""}`;
+}
+
+export interface WebhookKeyValue {
+  key: string;
+  value: string;
+}
+
+export interface WebhookMockRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  method: string;
+  pathPattern: string;
+  statusCode: number;
+  delayMs: number;
+  contentType: string;
+  headers: WebhookKeyValue[];
+  body: string;
+}
+
+export interface WebhookEndpoint {
+  id: string;
+  name: string;
+  slug: string;
+  enabled: boolean;
+  corsEnabled: boolean;
+  defaultStatus: number;
+  defaultContentType: string;
+  defaultHeaders: WebhookKeyValue[];
+  defaultBody: string;
+  defaultDelayMs: number;
+  rules: WebhookMockRule[];
+  maxRequests: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  requestCount: number;
+}
+
+export interface WebhookCapturedRequest {
+  id: string;
+  endpointId: string;
+  method: string;
+  path: string;
+  subpath: string;
+  queryString: string;
+  queryParams: WebhookKeyValue[];
+  headers: WebhookKeyValue[];
+  contentType: string;
+  body: string;
+  bodyIsBase64: boolean;
+  bodySize: number;
+  clientIp: string;
+  matchedRuleId: string;
+  matchedRuleName: string;
+  responseStatus: number;
+  responseDelayMs: number;
+  responseHeaders: WebhookKeyValue[];
+  responseBody: string;
+  createdAtMs: number;
+}
+
+export async function fetchWebhookEndpoints(): Promise<{ ok: boolean; endpoints: WebhookEndpoint[] }> {
+  const { data } = await axios.get<{ ok: boolean; endpoints: WebhookEndpoint[] }>("/api/tools/webhook/endpoints");
+  return data;
+}
+
+export async function createWebhookEndpoint(
+  payload: Partial<WebhookEndpoint> = {},
+): Promise<{ ok: boolean; endpoint: WebhookEndpoint }> {
+  try {
+    const { data } = await axios.post<{ ok: boolean; endpoint: WebhookEndpoint }>(
+      "/api/tools/webhook/endpoints",
+      payload,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "创建 Webhook 端点失败"));
+  }
+}
+
+export async function updateWebhookEndpoint(
+  id: string,
+  payload: Partial<WebhookEndpoint>,
+): Promise<{ ok: boolean; endpoint: WebhookEndpoint }> {
+  try {
+    const { data } = await axios.put<{ ok: boolean; endpoint: WebhookEndpoint }>(
+      `/api/tools/webhook/endpoints/${encodeURIComponent(id)}`,
+      payload,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "保存端点配置失败"));
+  }
+}
+
+export async function deleteWebhookEndpoint(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  try {
+    const { data } = await axios.delete<{ ok: boolean; deleted: boolean }>(
+      `/api/tools/webhook/endpoints/${encodeURIComponent(id)}`,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除端点失败"));
+  }
+}
+
+export async function fetchWebhookRequests(
+  endpointId: string,
+  params?: { method?: string; q?: string; limit?: number },
+): Promise<{ ok: boolean; requests: WebhookCapturedRequest[] }> {
+  const { data } = await axios.get<{ ok: boolean; requests: WebhookCapturedRequest[] }>(
+    `/api/tools/webhook/endpoints/${encodeURIComponent(endpointId)}/requests`,
+    { params },
+  );
+  return data;
+}
+
+export async function clearWebhookRequests(endpointId: string): Promise<{ ok: boolean; removed: number }> {
+  try {
+    const { data } = await axios.delete<{ ok: boolean; removed: number }>(
+      `/api/tools/webhook/endpoints/${encodeURIComponent(endpointId)}/requests`,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "清空抓包记录失败"));
+  }
+}
+
+export async function deleteWebhookRequest(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  try {
+    const { data } = await axios.delete<{ ok: boolean; deleted: boolean }>(
+      `/api/tools/webhook/requests/${encodeURIComponent(id)}`,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除抓包记录失败"));
+  }
+}
+
+export type WatchdogProbeType = "http" | "tcp" | "tls";
+export type WatchdogStatus = "unknown" | "up" | "degraded" | "down";
+export type WatchdogAlertChannel = "generic" | "feishu" | "dingtalk" | "slack" | "bark";
+
+export interface WatchdogHeartbeat {
+  status: "up" | "degraded" | "down";
+  latencyMs: number;
+  statusCode: number;
+  message: string;
+  checkedAtMs: number;
+}
+
+export interface WatchdogCheckEntry extends WatchdogHeartbeat {
+  id: number;
+  certDaysRemaining: number | null;
+}
+
+export interface WatchdogMonitor {
+  id: string;
+  name: string;
+  type: WatchdogProbeType;
+  target: string;
+  enabled: boolean;
+  intervalSeconds: number;
+  timeoutSeconds: number;
+  expectedStatus: number;
+  keyword: string;
+  verifyTls: boolean;
+  tlsWarnDays: number;
+  alertEnabled: boolean;
+  alertFailThreshold: number;
+  alertWebhookUrl: string;
+  alertChannel: WatchdogAlertChannel;
+  currentStatus: WatchdogStatus;
+  consecutiveFailures: number;
+  alertActive: boolean;
+  lastCheckMs: number;
+  lastLatencyMs: number;
+  lastMessage: string;
+  lastCertDays: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+  uptime24h: number | null;
+  uptime7d: number | null;
+  avgLatency24h: number | null;
+  heartbeats: WatchdogHeartbeat[];
+}
+
+export async function fetchWatchdogMonitors(): Promise<{ ok: boolean; monitors: WatchdogMonitor[] }> {
+  const { data } = await axios.get<{ ok: boolean; monitors: WatchdogMonitor[] }>("/api/tools/watchdog/monitors");
+  return data;
+}
+
+export async function fetchWatchdogMonitorDetail(
+  id: string,
+  limit = 80,
+): Promise<{ ok: boolean; monitor: WatchdogMonitor; checks: WatchdogCheckEntry[] }> {
+  const { data } = await axios.get<{ ok: boolean; monitor: WatchdogMonitor; checks: WatchdogCheckEntry[] }>(
+    `/api/tools/watchdog/monitors/${encodeURIComponent(id)}`,
+    { params: { limit } },
+  );
+  return data;
+}
+
+export async function createWatchdogMonitor(
+  payload: Partial<WatchdogMonitor>,
+): Promise<{ ok: boolean; monitor: WatchdogMonitor }> {
+  try {
+    const { data } = await axios.post<{ ok: boolean; monitor: WatchdogMonitor }>(
+      "/api/tools/watchdog/monitors",
+      payload,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "创建监控项失败"));
+  }
+}
+
+export async function updateWatchdogMonitor(
+  id: string,
+  payload: Partial<WatchdogMonitor>,
+): Promise<{ ok: boolean; monitor: WatchdogMonitor }> {
+  try {
+    const { data } = await axios.put<{ ok: boolean; monitor: WatchdogMonitor }>(
+      `/api/tools/watchdog/monitors/${encodeURIComponent(id)}`,
+      payload,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "保存监控项失败"));
+  }
+}
+
+export async function deleteWatchdogMonitor(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  try {
+    const { data } = await axios.delete<{ ok: boolean; deleted: boolean }>(
+      `/api/tools/watchdog/monitors/${encodeURIComponent(id)}`,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除监控项失败"));
+  }
+}
+
+export async function triggerWatchdogCheckNow(
+  id: string,
+): Promise<{ ok: boolean; monitor: WatchdogMonitor; check: WatchdogCheckEntry }> {
+  try {
+    const { data } = await axios.post<{ ok: boolean; monitor: WatchdogMonitor; check: WatchdogCheckEntry }>(
+      `/api/tools/watchdog/monitors/${encodeURIComponent(id)}/check`,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "立即探测失败"));
+  }
+}
+
+export async function sendWatchdogTestAlert(
+  alertChannel: WatchdogAlertChannel,
+  alertWebhookUrl: string,
+): Promise<{ ok: boolean; statusCode: number; responsePreview: string }> {
+  try {
+    const { data } = await axios.post<{ ok: boolean; statusCode: number; responsePreview: string }>(
+      "/api/tools/watchdog/test-alert",
+      { alertChannel, alertWebhookUrl },
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "发送测试告警失败"));
+  }
+}

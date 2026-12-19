@@ -32,11 +32,14 @@ function lazyTool(loader: () => Promise<any>) {
 }
 
 const JsonFormatterTool = lazyTool(() => import("@/components/tools/JsonFormatterTool.vue"));
+const CodecLabTool = lazyTool(() => import("@/components/tools/CodecLabTool.vue"));
 const TimeManagerTool = lazyTool(() => import("@/components/tools/TimeManagerTool.vue"));
 const HabitTool = lazyTool(() => import("@/components/tools/HabitTool.vue"));
 const TransferTool = lazyTool(() => import("@/components/tools/TransferTool.vue"));
 const NetworkScanTool = lazyTool(() => import("@/components/tools/NetworkScanTool.vue"));
 const NetDebugTool = lazyTool(() => import("@/components/tools/NetDebugTool.vue"));
+const WebhookMockTool = lazyTool(() => import("@/components/tools/WebhookMockTool.vue"));
+const WatchdogTool = lazyTool(() => import("@/components/tools/WatchdogTool.vue"));
 const SshTool = lazyTool(() => import("@/components/tools/SshTool.vue"));
 const SerialTool = lazyTool(() => import("@/components/tools/SerialTool.vue"));
 const AuthenticatorTool = lazyTool(() => import("@/components/tools/AuthenticatorTool.vue"));
@@ -45,6 +48,7 @@ const TextCompareTool = lazyTool(() => import("@/components/tools/TextCompareToo
 const ScreenshotTool = lazyTool(() => import("@/components/tools/ScreenshotTool.vue"));
 const FileManagerTool = lazyTool(() => import("@/components/tools/FileManagerTool.vue"));
 const DocsTool = lazyTool(() => import("@/components/tools/DocsTool.vue"));
+const ClipboardTool = lazyTool(() => import("@/components/tools/ClipboardTool.vue"));
 const VehicleLabTool = lazyTool(() => import("@/components/tools/VehicleLabTool.vue"));
 
 const router = createRouter({
@@ -65,6 +69,15 @@ const router = createRouter({
         tool: findTool("docs"),
         component: DocsTool,
         hideHeader: true,
+      },
+    },
+    {
+      path: "/tools/clipboard",
+      name: "clipboard",
+      component: ToolView,
+      props: {
+        tool: findTool("clipboard"),
+        component: ClipboardTool,
       },
     },
     {
@@ -110,6 +123,17 @@ const router = createRouter({
       props: {
         tool: findTool("jsonFormatter"),
         component: JsonFormatterTool,
+        hideHeader: true,
+      },
+    },
+    {
+      path: "/tools/codec-lab",
+      name: "codec-lab",
+      component: ToolView,
+      meta: { hideChrome: true },
+      props: {
+        tool: findTool("codecLab"),
+        component: CodecLabTool,
         hideHeader: true,
       },
     },
@@ -190,6 +214,28 @@ const router = createRouter({
       props: {
         tool: findTool("netDebug"),
         component: NetDebugTool,
+        hideHeader: true,
+      },
+    },
+    {
+      path: "/tools/webhook-mock",
+      name: "webhook-mock",
+      component: ToolView,
+      meta: { hideChrome: true },
+      props: {
+        tool: findTool("webhookMock"),
+        component: WebhookMockTool,
+        hideHeader: true,
+      },
+    },
+    {
+      path: "/tools/watchdog",
+      name: "watchdog",
+      component: ToolView,
+      meta: { hideChrome: true },
+      props: {
+        tool: findTool("watchdog"),
+        component: WatchdogTool,
         hideHeader: true,
       },
     },

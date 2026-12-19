@@ -100,7 +100,16 @@ function resolveStatusBarBg(routeName: unknown): string {
   if (routeName === "ssh") return "#151a1f";
   if (routeName === "serial") return "#151d23";
   if (routeName === "file-manager") return "#fafbfc";
-  if (routeName === "net-debug" || routeName === "network-scan" || routeName === "json-formatter") return "#f1f5f9";
+  if (
+    routeName === "net-debug" ||
+    routeName === "webhook-mock" ||
+    routeName === "watchdog" ||
+    routeName === "codec-lab" ||
+    routeName === "network-scan" ||
+    routeName === "json-formatter"
+  ) {
+    return "#f1f5f9";
+  }
   return "#ffffff";
 }
 

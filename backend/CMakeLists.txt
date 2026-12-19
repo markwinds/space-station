@@ -81,6 +81,8 @@ add_executable(space-station
         src/authenticator/authenticator_service.cpp
         src/backup/backup_service.cpp
         src/cert/certificate_service.cpp
+        src/clipboard/clipboard_service.cpp
+        src/clipboard/clipboard_websocket.cpp
         src/config/config_store.cpp
         src/docs/docs_service.cpp
         src/files/file_manager_service.cpp
@@ -104,6 +106,10 @@ add_executable(space-station
         src/telnet/telnet_session.cpp
         src/telnet/telnet_websocket.cpp
         src/transfer/transfer_manager.cpp
+        src/webhook/webhook_service.cpp
+        src/webhook/webhook_websocket.cpp
+        src/watchdog/watchdog_service.cpp
+        src/watchdog/watchdog_websocket.cpp
         "${SPACESTATION_BUILD_INFO_CPP}"
         "${SPACESTATION_EMBED_CPP}")
 add_dependencies(space-station space-station-build-info)
@@ -277,6 +283,47 @@ if (BUILD_TESTING)
             ZLIB::ZLIB
             Threads::Threads)
     add_test(NAME backup-service-test COMMAND backup-service-test)
+
+    add_executable(clipboard-service-test
+            tests/clipboard_service_test.cpp
+            src/clipboard/clipboard_service.cpp)
+    target_include_directories(clipboard-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(clipboard-service-test
+            PRIVATE
+            nlohmann_json::nlohmann_json
+            unofficial::sqlite3::sqlite3
+            OpenSSL::Crypto
+            Threads::Threads)
+    add_test(NAME clipboard-service-test COMMAND clipboard-service-test)
+
+    add_executable(webhook-service-test
+            tests/webhook_service_test.cpp
+            src/webhook/webhook_service.cpp)
+    target_include_directories(webhook-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(webhook-service-test
+            PRIVATE
+            nlohmann_json::nlohmann_json
+            unofficial::sqlite3::sqlite3
+            OpenSSL::Crypto
+            Threads::Threads)
+    add_test(NAME webhook-service-test COMMAND webhook-service-test)
+
+    add_executable(watchdog-service-test
+            tests/watchdog_service_test.cpp
+            src/watchdog/watchdog_service.cpp)
+    target_include_directories(watchdog-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(watchdog-service-test
+            PRIVATE
+            CURL::libcurl
+            nlohmann_json::nlohmann_json
+            unofficial::sqlite3::sqlite3
+            OpenSSL::SSL
+            OpenSSL::Crypto
+            Threads::Threads)
+    if (WIN32)
+        target_link_libraries(watchdog-service-test PRIVATE ws2_32)
+    endif ()
+    add_test(NAME watchdog-service-test COMMAND watchdog-service-test)
 endif ()
 
 if (WIN32)

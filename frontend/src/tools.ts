@@ -1,7 +1,9 @@
 import {
   CalendarOutline,
   CheckmarkCircleOutline,
+  ClipboardOutline,
   CodeSlashOutline,
+  ConstructOutline,
   CubeOutline,
   GitCompareOutline,
   KeyOutline,
@@ -15,10 +17,12 @@ import {
   DocumentTextOutline,
   FolderOpenOutline,
   PaperPlaneOutline,
+  PulseOutline,
+  RadioOutline,
   ScanOutline,
 } from "@vicons/ionicons5";
 
-export type ToolId = "docs" | "jsonFormatter" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "vehicleLab" | "transfer" | "networkScan" | "netDebug" | "ssh" | "serial" | "terminalPlugins" | "runtime";
+export type ToolId = "docs" | "clipboard" | "jsonFormatter" | "codecLab" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "vehicleLab" | "transfer" | "networkScan" | "netDebug" | "webhookMock" | "watchdog" | "ssh" | "serial" | "terminalPlugins" | "runtime";
 
 export interface ToolDefinition {
   id: ToolId;
@@ -38,6 +42,14 @@ export const tools: ToolDefinition[] = [
     category: "Notes",
     icon: DocumentTextOutline,
     path: "/tools/docs",
+  },
+  {
+    id: "clipboard",
+    title: "跨设备剪切板",
+    description: "多端实时同步文本、截图与临时文件，支持阅后即焚、定时过期与扫码打开",
+    category: "Sync",
+    icon: ClipboardOutline,
+    path: "/tools/clipboard",
   },
   {
     id: "fileManager",
@@ -70,6 +82,14 @@ export const tools: ToolDefinition[] = [
     category: "Formatter",
     icon: CodeSlashOutline,
     path: "/tools/json-formatter",
+  },
+  {
+    id: "codecLab",
+    title: "编解码与换算",
+    description: "Base64/Hex/URL、MD5/SHA/CRC、AES、JWT、Cron、32位寄存器、IEEE-754 与 CIDR 子网",
+    category: "Codec",
+    icon: ConstructOutline,
+    path: "/tools/codec-lab",
   },
   {
     id: "certificate",
@@ -134,6 +154,22 @@ export const tools: ToolDefinition[] = [
     category: "Network",
     icon: PaperPlaneOutline,
     path: "/tools/net-debug",
+  },
+  {
+    id: "webhookMock",
+    title: "Webhook 与 Mock",
+    description: "实时抓包回调请求并自定义多路由 Mock 响应、状态码、延迟与动态模板",
+    category: "Network",
+    icon: RadioOutline,
+    path: "/tools/webhook-mock",
+  },
+  {
+    id: "watchdog",
+    title: "服务监控哨兵",
+    description: "定时探活 HTTP/TCP/TLS 证书到期状态，展示可用率心跳与 Webhook 故障告警",
+    category: "Network",
+    icon: PulseOutline,
+    path: "/tools/watchdog",
   },
   {
     id: "ssh",
