@@ -67,6 +67,8 @@ inline constexpr std::string_view kSshCredentialProfilesKey = "sshCredentialProf
 inline constexpr std::string_view kSshProxyProfilesKey = "sshProxyProfiles";
 inline constexpr std::string_view kSshProxyVaultKey = "sshProxySecrets";
 inline constexpr std::string_view kAuthenticatorVaultKey = "authenticatorEntries";
+inline constexpr std::string_view kAiProfilesKey = "aiProfiles";
+inline constexpr std::string_view kAiSecretsVaultKey = "aiSecrets";
 
 struct CipherContextDeleter
 {
@@ -116,6 +118,31 @@ std::string RandomProxyId()
         throw std::runtime_error("SSH 代理 ID 生成失败。");
     }
     return "proxy-" + HexEncode(bytes.data(), bytes.size());
+}
+
+std::string RandomAiProfileId()
+{
+    std::array<unsigned char, 16> bytes{};
+    if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1)
+    {
+        throw std::runtime_error("AI 模型配置 ID 生成失败。");
+    }
+    return "ai-" + HexEncode(bytes.data(), bytes.size());
+}
+
+double JsonDouble(const nlohmann::json& json, const char* key, double fallback)
+{
+    const auto it = json.find(key);
+    if (it != json.end() && it->is_number())
+    {
+        return it->get<double>();
+    }
+    return fallback;
+}
+
+bool IsHttpOrHttpsUrl(std::string_view url)
+{
+    return url.starts_with("http://") || url.starts_with("https://");
 }
 
 std::string CurrentIsoUtcTimestamp()
@@ -2096,6 +2123,320 @@ void ConfigStore::DeleteAuthenticatorEntry(const std::string& id)
     auto vault = LoadBusinessJsonUnlocked(std::string(kAuthenticatorVaultKey), nlohmann::json::object());
     if (!vault.is_object() || vault.erase(id) == 0) return;
     SaveBusinessJsonUnlocked(std::string(kAuthenticatorVaultKey), vault);
+}
+
+nlohmann::json ConfigStore::LoadAiProfiles()
+{
+    std::lock_guard lock(mutex_);
+    const auto profiles = LoadBusinessJsonUnlocked(std::string(kAiProfilesKey), nlohmann::json::array());
+    const auto vault = LoadBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), nlohmann::json::object());
+
+    auto result = nlohmann::json::array();
+    bool has_default = false;
+    if (profiles.is_array())
+    {
+        for (const auto& item : profiles)
+        {
+            if (!item.is_object()) continue;
+            const auto id = TrimWhitespace(JsonString(item, "id"));
+            const auto base_url = TrimWhitespace(JsonString(item, "baseUrl"));
+            const auto model = TrimWhitespace(JsonString(item, "model"));
+            if (id.empty() || !IsHttpOrHttpsUrl(base_url) || model.empty()) continue;
+            const auto provider = JsonString(item, "provider", "openai-compatible");
+            const bool is_default = JsonBool(item, "isDefault", false) && !has_default;
+            if (is_default) has_default = true;
+            const bool has_api_key = vault.is_object() && vault.contains(id) && vault[id].is_object();
+            result.push_back({
+                {"id", id},
+                {"name", TruncateUtf8(TrimWhitespace(JsonString(item, "name", model)), 120)},
+                {"provider", provider.empty() ? "openai-compatible" : provider},
+                {"baseUrl", TruncateUtf8(base_url, 512)},
+                {"model", TruncateUtf8(model, 200)},
+                {"hasApiKey", has_api_key},
+                {"proxy", TruncateUtf8(TrimWhitespace(JsonString(item, "proxy")), 256)},
+                {"verifyTls", JsonBool(item, "verifyTls", true)},
+                {"temperature", std::clamp(JsonDouble(item, "temperature", 0.2), 0.0, 2.0)},
+                {"maxTokens", std::clamp(JsonInt(item, "maxTokens", 2048), 64, 32768)},
+                {"timeoutSeconds", std::clamp(JsonInt(item, "timeoutSeconds", 90), 5, 600)},
+                {"isDefault", is_default},
+                {"createdAt", JsonString(item, "createdAt")},
+                {"updatedAt", JsonString(item, "updatedAt")},
+            });
+        }
+    }
+    if (!result.empty() && !has_default)
+    {
+        result[0]["isDefault"] = true;
+    }
+    return result;
+}
+
+nlohmann::json ConfigStore::SaveAiProfile(const nlohmann::json& profile)
+{
+    if (!profile.is_object())
+    {
+        throw std::invalid_argument("AI 模型配置参数无效。");
+    }
+
+    const auto requested_id = TrimWhitespace(JsonString(profile, "id"));
+    auto name = TruncateUtf8(TrimWhitespace(JsonString(profile, "name")), 120);
+    auto provider = TrimWhitespace(JsonString(profile, "provider", "openai-compatible"));
+    if (provider.empty()) provider = "openai-compatible";
+    if (provider != "openai-compatible")
+    {
+        throw std::invalid_argument("当前仅支持 OpenAI 兼容协议（openai-compatible）。");
+    }
+
+    auto base_url = TruncateUtf8(TrimWhitespace(JsonString(profile, "baseUrl")), 512);
+    while (base_url.size() > 8 && base_url.back() == '/')
+    {
+        base_url.pop_back();
+    }
+    const auto model = TruncateUtf8(TrimWhitespace(JsonString(profile, "model")), 200);
+    const auto api_key = TrimWhitespace(JsonString(profile, "apiKey"));
+    const auto clear_api_key = JsonBool(profile, "clearApiKey", false);
+    const auto proxy = TruncateUtf8(TrimWhitespace(JsonString(profile, "proxy")), 256);
+    const auto verify_tls = JsonBool(profile, "verifyTls", true);
+    const auto temperature = std::clamp(JsonDouble(profile, "temperature", 0.2), 0.0, 2.0);
+    const auto max_tokens = std::clamp(JsonInt(profile, "maxTokens", 2048), 64, 32768);
+    const auto timeout_seconds = std::clamp(JsonInt(profile, "timeoutSeconds", 90), 5, 600);
+    const bool request_default = JsonBool(profile, "isDefault", false);
+
+    if (!IsHttpOrHttpsUrl(base_url))
+    {
+        throw std::invalid_argument("API 地址必须以 http:// 或 https:// 开头。");
+    }
+    if (model.empty())
+    {
+        throw std::invalid_argument("模型名称不能为空。");
+    }
+    if (name.empty())
+    {
+        name = TruncateUtf8(model, 120);
+    }
+
+    std::lock_guard lock(mutex_);
+    auto profiles = LoadBusinessJsonUnlocked(std::string(kAiProfilesKey), nlohmann::json::array());
+    if (!profiles.is_array()) profiles = nlohmann::json::array();
+    auto vault = LoadBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), nlohmann::json::object());
+    if (!vault.is_object()) vault = nlohmann::json::object();
+
+    auto found = profiles.end();
+    if (!requested_id.empty())
+    {
+        found = std::find_if(profiles.begin(), profiles.end(), [&](const auto& item) {
+            return item.is_object() && TrimWhitespace(JsonString(item, "id")) == requested_id;
+        });
+    }
+
+    const auto key_path = DatabasePathForConfigJson(LoadJsonUnlocked()).parent_path() / "ai" / "vault.key";
+    const auto now = CurrentIsoUtcTimestamp();
+
+    std::string final_id;
+    std::string created_at = now;
+    bool was_default = false;
+    if (found != profiles.end())
+    {
+        final_id = requested_id;
+        created_at = JsonString(*found, "createdAt", now);
+        was_default = JsonBool(*found, "isDefault", false);
+    }
+    else
+    {
+        final_id = requested_id.empty() ? RandomAiProfileId() : requested_id;
+        while (std::any_of(profiles.begin(), profiles.end(), [&](const auto& item) {
+            return item.is_object() && TrimWhitespace(JsonString(item, "id")) == final_id;
+        }))
+        {
+            final_id = RandomAiProfileId();
+        }
+    }
+
+    const std::string aad = "ai:" + final_id;
+    if (clear_api_key)
+    {
+        vault.erase(final_id);
+    }
+    else if (!api_key.empty())
+    {
+        vault[final_id] = EncryptCredential(key_path, aad, {{"apiKey", api_key}});
+    }
+    const bool has_api_key = vault.contains(final_id) && vault[final_id].is_object();
+
+    const bool effective_default = request_default || profiles.empty() || (was_default && profiles.size() == 1);
+    if (effective_default)
+    {
+        for (auto& item : profiles)
+        {
+            if (item.is_object()) item["isDefault"] = false;
+        }
+    }
+
+    nlohmann::json stored = {
+        {"id", final_id},
+        {"name", name},
+        {"provider", provider},
+        {"baseUrl", base_url},
+        {"model", model},
+        {"hasApiKey", has_api_key},
+        {"proxy", proxy},
+        {"verifyTls", verify_tls},
+        {"temperature", temperature},
+        {"maxTokens", max_tokens},
+        {"timeoutSeconds", timeout_seconds},
+        {"isDefault", effective_default},
+        {"createdAt", created_at},
+        {"updatedAt", now},
+    };
+    if (found != profiles.end())
+    {
+        *found = stored;
+    }
+    else
+    {
+        profiles.push_back(stored);
+    }
+
+    bool any_default = false;
+    for (const auto& item : profiles)
+    {
+        if (item.is_object() && JsonBool(item, "isDefault", false))
+        {
+            any_default = true;
+            break;
+        }
+    }
+    if (!any_default && !profiles.empty() && profiles[0].is_object())
+    {
+        profiles[0]["isDefault"] = true;
+        if (JsonString(profiles[0], "id") == final_id)
+        {
+            stored["isDefault"] = true;
+        }
+    }
+
+    SaveBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), vault);
+    SaveBusinessJsonUnlocked(std::string(kAiProfilesKey), profiles);
+    return stored;
+}
+
+bool ConfigStore::DeleteAiProfile(const std::string& id)
+{
+    const auto target_id = TrimWhitespace(id);
+    if (target_id.empty()) return false;
+    std::lock_guard lock(mutex_);
+    auto profiles = LoadBusinessJsonUnlocked(std::string(kAiProfilesKey), nlohmann::json::array());
+    auto vault = LoadBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), nlohmann::json::object());
+
+    bool deleted = false;
+    if (profiles.is_array())
+    {
+        const auto original_size = profiles.size();
+        profiles.erase(std::remove_if(profiles.begin(), profiles.end(), [&](const auto& item) {
+            return item.is_object() && TrimWhitespace(JsonString(item, "id")) == target_id;
+        }), profiles.end());
+        deleted = profiles.size() != original_size;
+    }
+    if (vault.is_object() && vault.erase(target_id) > 0)
+    {
+        deleted = true;
+    }
+    if (!deleted) return false;
+
+    bool any_default = false;
+    if (profiles.is_array())
+    {
+        for (const auto& item : profiles)
+        {
+            if (item.is_object() && JsonBool(item, "isDefault", false))
+            {
+                any_default = true;
+                break;
+            }
+        }
+        if (!any_default && !profiles.empty() && profiles[0].is_object())
+        {
+            profiles[0]["isDefault"] = true;
+        }
+    }
+
+    SaveBusinessJsonUnlocked(std::string(kAiProfilesKey), profiles);
+    SaveBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), vault);
+    return true;
+}
+
+std::optional<nlohmann::json> ConfigStore::LoadAiProfileSecret(const std::string& id)
+{
+    const auto requested_id = TrimWhitespace(id);
+    std::lock_guard lock(mutex_);
+    const auto profiles = LoadBusinessJsonUnlocked(std::string(kAiProfilesKey), nlohmann::json::array());
+    if (!profiles.is_array() || profiles.empty()) return std::nullopt;
+
+    const nlohmann::json* chosen = nullptr;
+    if (!requested_id.empty())
+    {
+        for (const auto& item : profiles)
+        {
+            if (item.is_object() && TrimWhitespace(JsonString(item, "id")) == requested_id)
+            {
+                chosen = &item;
+                break;
+            }
+        }
+    }
+    else
+    {
+        for (const auto& item : profiles)
+        {
+            if (item.is_object() && JsonBool(item, "isDefault", false))
+            {
+                chosen = &item;
+                break;
+            }
+        }
+        if (!chosen)
+        {
+            for (const auto& item : profiles)
+            {
+                if (item.is_object())
+                {
+                    chosen = &item;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!chosen) return std::nullopt;
+    const auto profile_id = TrimWhitespace(JsonString(*chosen, "id"));
+    const auto base_url = TrimWhitespace(JsonString(*chosen, "baseUrl"));
+    const auto model = TrimWhitespace(JsonString(*chosen, "model"));
+    if (profile_id.empty() || !IsHttpOrHttpsUrl(base_url) || model.empty()) return std::nullopt;
+
+    std::string api_key;
+    const auto vault = LoadBusinessJsonUnlocked(std::string(kAiSecretsVaultKey), nlohmann::json::object());
+    if (vault.is_object() && vault.contains(profile_id) && vault[profile_id].is_object())
+    {
+        const auto key_path = DatabasePathForConfigJson(LoadJsonUnlocked()).parent_path() / "ai" / "vault.key";
+        const auto decrypted = DecryptCredential(key_path, "ai:" + profile_id, vault[profile_id]);
+        api_key = JsonString(decrypted, "apiKey");
+    }
+
+    return nlohmann::json{
+        {"id", profile_id},
+        {"name", JsonString(*chosen, "name", model)},
+        {"provider", JsonString(*chosen, "provider", "openai-compatible")},
+        {"baseUrl", base_url},
+        {"model", model},
+        {"apiKey", api_key},
+        {"hasApiKey", !api_key.empty()},
+        {"proxy", TrimWhitespace(JsonString(*chosen, "proxy"))},
+        {"verifyTls", JsonBool(*chosen, "verifyTls", true)},
+        {"temperature", std::clamp(JsonDouble(*chosen, "temperature", 0.2), 0.0, 2.0)},
+        {"maxTokens", std::clamp(JsonInt(*chosen, "maxTokens", 2048), 64, 32768)},
+        {"timeoutSeconds", std::clamp(JsonInt(*chosen, "timeoutSeconds", 90), 5, 600)},
+        {"isDefault", JsonBool(*chosen, "isDefault", false)},
+    };
 }
 
 std::filesystem::path ConfigStore::DefaultDataPath()

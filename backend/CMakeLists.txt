@@ -77,6 +77,7 @@ target_link_libraries(space-transfer-client PRIVATE space-transfer-core)
 
 add_executable(space-station
         src/main.cpp
+        src/ai/ai_service.cpp
         src/authenticator/authenticator_service.cpp
         src/cert/certificate_service.cpp
         src/config/config_store.cpp

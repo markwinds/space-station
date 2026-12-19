@@ -239,6 +239,8 @@
         <n-spin size="medium" />
         <span>正在读取运行配置…</span>
       </div>
+
+      <ai-profiles-section />
     </div>
 
     <!-- Right Column: Runtime Telemetry & Diagnostics -->
@@ -555,6 +557,7 @@ import {
   type ValidateTlsPathsResponse,
 } from "@/api";
 import LocalPathPickerModal from "@/components/tools/transfer/LocalPathPickerModal.vue";
+import AiProfilesSection from "@/components/settings/AiProfilesSection.vue";
 import { isLocalAccess } from "@/tools";
 
 type ConfigForm = Pick<

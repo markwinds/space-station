@@ -178,6 +178,26 @@ export function useTerminalSnippets(options: UseTerminalSnippetsOptions) {
     showSnippets.value = true;
   }
 
+  function quickSaveSnippet(command: string, name?: string) {
+    const normalized = options.trimCommand ? command.trim() : command;
+    if (!normalized.trim()) return;
+    const existing = snippets.value.find((item) => item.command === normalized);
+    if (existing) {
+      message.info(`命令片段已存在：「${existing.name}」`);
+      return;
+    }
+    const finalName = (name?.trim() || normalized.split(/\r?\n/)[0]?.trim() || "AI 命令").slice(0, 32);
+    snippets.value.push({
+      id: createSnippetId(),
+      name: finalName,
+      command: normalized,
+      pinned: true,
+      action: "insert",
+    });
+    persistSnippets();
+    message.success(`已保存片段「${finalName}」`);
+  }
+
   function toggleQuickSnippets() {
     showQuickSnippets.value = !showQuickSnippets.value;
     localStorage.setItem(options.quickStorageKey, String(showQuickSnippets.value));
@@ -212,6 +232,7 @@ export function useTerminalSnippets(options: UseTerminalSnippetsOptions) {
     cancelSnippetEdit,
     deleteSnippet,
     openSnippets,
+    quickSaveSnippet,
     toggleQuickSnippets,
   };
 }

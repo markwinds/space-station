@@ -61,6 +61,10 @@ class ConfigStore
     void DeleteAuthenticatorEntry(const std::string& id);
     nlohmann::json LoadTransferConfig();
     void SaveTransferConfig(const nlohmann::json& json);
+    nlohmann::json LoadAiProfiles();
+    nlohmann::json SaveAiProfile(const nlohmann::json& profile);
+    bool DeleteAiProfile(const std::string& id);
+    std::optional<nlohmann::json> LoadAiProfileSecret(const std::string& id = {});
 
     static std::filesystem::path DefaultDataPath();
     static std::filesystem::path DefaultConfigPath();

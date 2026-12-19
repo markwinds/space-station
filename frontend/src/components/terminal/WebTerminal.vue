@@ -75,7 +75,27 @@
       @touchstart.stop
     >
       <button type="button" @click="copyMobileSelection">{{ mobileCopyLabel }}</button>
+      <button v-if="props.aiEnabled" type="button" class="web-terminal__selection-ai" @click="askAiFromMobileSelection">问 AI</button>
       <button type="button" @click="clearMobileSelection">取消</button>
+    </div>
+    <div
+      v-if="showDesktopSelectionAi"
+      class="web-terminal__selection-ai-pill"
+      role="toolbar"
+      aria-label="选中文本 AI 快捷操作"
+      @pointerdown.stop
+      @mousedown.prevent
+    >
+      <span class="web-terminal__selection-ai-count">✨ {{ selectedLineCount }} 行</span>
+      <button
+        v-for="action in selectionAiActions"
+        :key="action.label"
+        type="button"
+        @click="triggerDesktopSelectionAi(action.prompt)"
+      >
+        {{ action.label }}
+      </button>
+      <button type="button" class="web-terminal__selection-ai-dismiss" title="隐藏" aria-label="隐藏" @click="selectionAiDismissed = true">×</button>
     </div>
   </div>
 </template>
@@ -118,6 +138,8 @@ const props = withDefaults(defineProps<{
   showLineTimestamps?: boolean;
   copyOnSelect?: boolean;
   visible?: boolean;
+  aiEnabled?: boolean;
+  aiMode?: "ssh" | "serial";
 }>(), {
   scrollback: 50000,
   fontSize: 13,
@@ -136,6 +158,8 @@ const props = withDefaults(defineProps<{
   showLineTimestamps: false,
   copyOnSelect: false,
   visible: true,
+  aiEnabled: false,
+  aiMode: "ssh",
 });
 
 const emit = defineEmits<{
@@ -146,6 +170,7 @@ const emit = defineEmits<{
   searchResults: [event: WebTerminalSearchResult];
   userSelectionStart: [];
   copyError: [];
+  askAi: [payload: { selection: string; prompt?: string }];
 }>();
 
 const mountElement = ref<HTMLElement>();
@@ -177,6 +202,8 @@ let fitStabilizeFrame = 0;
 let appearanceFrame = 0;
 let reportedColumns = 0;
 let reportedRows = 0;
+let outputActivityCount = 0;
+let lastOutputAt = 0;
 
 // xterm counts wrapped screen rows, so preserve text capacity across narrow viewports.
 const scrollbackReferenceColumns = 120;
@@ -263,6 +290,54 @@ const {
   clearMobileSelection,
   copyMobileSelection,
 } = terminalTouch;
+
+const selectedText = ref("");
+const selectionAiDismissed = ref(false);
+
+const selectedLineCount = computed(() => {
+  if (!selectedText.value) return 0;
+  return selectedText.value.split(/\r?\n/).length;
+});
+
+const showDesktopSelectionAi = computed(
+  () => props.aiEnabled && selectedText.value.length > 0 && !mobileSelectionToolbar.value && !selectionAiDismissed.value,
+);
+
+const selectionAiActions = computed(() =>
+  props.aiMode === "serial"
+    ? [
+        { label: "分析日志", prompt: "请分析我选中的串口日志内容，指出关键状态或异常原因。" },
+        { label: "解析 HEX", prompt: "请解析我选中的十六进制报文，拆分字段并验证校验和。" },
+        { label: "问 AI", prompt: undefined },
+      ]
+    : [
+        { label: "解释", prompt: "请用简洁的语言解释我选中的终端内容。" },
+        { label: "诊断报错", prompt: "请诊断我选中的报错或日志输出，给出根因和修复命令。" },
+        { label: "问 AI", prompt: undefined },
+      ],
+);
+
+function syncSelectedText() {
+  const next = (terminal?.getSelection() ?? "").trim();
+  if (next !== selectedText.value) {
+    selectedText.value = next;
+    selectionAiDismissed.value = false;
+  }
+}
+
+function triggerDesktopSelectionAi(prompt?: string) {
+  const selection = (terminal?.getSelection() ?? selectedText.value).trim();
+  if (!selection) return;
+  selectionAiDismissed.value = true;
+  emit("askAi", { selection, prompt });
+}
+
+function askAiFromMobileSelection() {
+  const selection = (terminal?.getSelection() ?? "").trim();
+  if (!selection) return;
+  emit("askAi", { selection });
+  clearMobileSelection();
+}
 
 function scrollbackForColumns(columns: number) {
   const safeColumns = Math.max(20, Math.trunc(columns));
@@ -414,6 +489,10 @@ function getBufferText() {
   return result.replace(/\n+$/u, "");
 }
 
+function getOutputActivity() {
+  return { count: outputActivityCount, lastAt: lastOutputAt };
+}
+
 const terminalHandle: WebTerminalHandle = {
   write,
   writeln,
@@ -424,6 +503,7 @@ const terminalHandle: WebTerminalHandle = {
   jumpToSearchIndex: terminalSearch.jumpToSearchIndex,
   openGotoLine,
   getBufferText,
+  getOutputActivity,
   clearSearch: terminalSearch.clearSearch,
   setAppearance,
   getTerminal,
@@ -454,6 +534,7 @@ onMounted(() => {
   terminal.onSelectionChange(() => {
     terminalSearch.preserveUserSelection(terminal!);
     terminalGutter.updateSelectedLineRange(terminal!);
+    syncSelectedText();
   });
   terminal.onLineFeed(() => {
     terminalGutter.addLineTimestamp(terminal);
@@ -477,7 +558,11 @@ onMounted(() => {
   attachWebglRenderer();
   if (props.restoreBuffer) terminal.write(props.restoreBuffer);
   terminal.onData((data) => emit("data", data));
-  terminal.onWriteParsed(() => terminalSearch.onWriteParsed());
+  terminal.onWriteParsed(() => {
+    outputActivityCount += 1;
+    lastOutputAt = Date.now();
+    terminalSearch.onWriteParsed();
+  });
   terminalTouch.attach(element, terminal);
   resizeObserver = new ResizeObserver(fit);
   resizeObserver.observe(element);
@@ -680,6 +765,52 @@ defineExpose(terminalHandle);
 .web-terminal__selection-toolbar button:focus { color: #ffffff; background: rgba(255, 255, 255, 0.14); outline: none; }
 .web-terminal__selection-toolbar button:focus-visible { box-shadow: inset 0 0 0 2px #9bc7c4; }
 .web-terminal__selection-toolbar button:active { color: #ffffff; background: rgba(255, 255, 255, 0.22); }
+.web-terminal__selection-toolbar .web-terminal__selection-ai { color: #a7e4df; font-weight: 600; }
+.web-terminal__selection-ai-pill {
+  position: absolute;
+  z-index: 9;
+  top: 8px;
+  right: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(143, 191, 188, 0.45);
+  background: rgba(20, 31, 38, 0.94);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(8px);
+}
+.web-terminal__selection-ai-count {
+  padding-right: 4px;
+  color: #a9dfdb;
+  font: 600 11px/1 system-ui, sans-serif;
+  white-space: nowrap;
+}
+.web-terminal__selection-ai-pill button {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #e2edf2;
+  font: 500 11.5px/1 system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.web-terminal__selection-ai-pill button:hover {
+  background: rgba(143, 191, 188, 0.22);
+  color: #ffffff;
+}
+.web-terminal__selection-ai-pill .web-terminal__selection-ai-dismiss {
+  width: 22px;
+  padding: 0;
+  color: #8ea3b0;
+  font-size: 14px;
+}
+.web-terminal__selection-ai-pill .web-terminal__selection-ai-dismiss:hover {
+  color: #ffffff;
+}
 
 @media (max-width: 760px) {
   .web-terminal__mount :deep(.xterm),

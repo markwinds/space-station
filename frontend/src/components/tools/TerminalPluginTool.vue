@@ -8,6 +8,10 @@
       <div class="terminal-plugin-actions">
         <n-button :loading="loading" @click="refresh">刷新</n-button>
         <n-button :loading="reloading" @click="reload">重新加载</n-button>
+        <n-button secondary type="primary" @click="openCreateWithAi">
+          <template #icon><n-icon><SparklesOutline /></n-icon></template>
+          AI 生成插件
+        </n-button>
         <n-button type="primary" @click="openCreate">新建插件</n-button>
       </div>
     </header>
@@ -49,8 +53,22 @@
     </div>
 
     <n-modal v-model:show="showEditor" preset="card" :title="editingId ? `编辑插件 · ${editingId}` : '新建终端插件'" :style="dialogStyle">
+      <template #header-extra>
+        <n-button size="small" :type="showPluginAi ? 'primary' : 'default'" secondary @click="showPluginAi = !showPluginAi">
+          <template #icon><n-icon><SparklesOutline /></n-icon></template>
+          {{ showPluginAi ? "收起 AI 助手" : "AI 辅助编写" }}
+        </n-button>
+      </template>
       <div v-if="editorLoading" class="terminal-plugin-editor-loading"><n-spin /></div>
-      <n-form v-else label-placement="top">
+      <div v-else>
+        <terminal-plugin-ai-panel
+          v-if="showPluginAi"
+          :current-manifest-json="currentManifestJson"
+          :current-source="draft.source"
+          :editing-existing="Boolean(editingId)"
+          @apply="applyAiGeneration"
+        />
+      <n-form label-placement="top">
         <div class="terminal-plugin-form-grid">
           <n-form-item label="插件 ID">
             <n-input v-model:value="draft.id" :disabled="Boolean(editingId)" placeholder="例如 device-lookup" />
@@ -82,6 +100,7 @@
           <n-input v-model:value="draft.source" class="terminal-plugin-source" type="textarea" :rows="isMobile ? 12 : 22" spellcheck="false" />
         </n-form-item>
       </n-form>
+      </div>
       <template #footer>
         <div class="terminal-plugin-editor-actions">
           <n-button @click="showEditor = false">取消</n-button>
@@ -94,11 +113,13 @@
 
 <script setup lang="ts">
 import axios from "axios";
+import { SparklesOutline } from "@vicons/ionicons5";
 import {
   NButton,
   NEmpty,
   NForm,
   NFormItem,
+  NIcon,
   NInput,
   NInputNumber,
   NModal,
@@ -109,7 +130,8 @@ import {
   NTag,
   useMessage,
 } from "naive-ui";
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
+import TerminalPluginAiPanel, { type PluginAiManifestPatch } from "./TerminalPluginAiPanel.vue";
 import {
   deleteTerminalPlugin,
   fetchTerminalPlugin,
@@ -183,6 +205,7 @@ const saving = ref(false);
 const editorLoading = ref(false);
 const togglingId = ref("");
 const showEditor = ref(false);
+const showPluginAi = ref(false);
 const editingId = ref("");
 const draft = reactive({
   id: "",
@@ -262,6 +285,58 @@ function detailFromDraft(enabled = draft.enabled): TerminalPluginDetail {
   return { manifest, source: draft.source };
 }
 
+const currentManifestJson = computed(() => JSON.stringify(detailFromDraft().manifest, null, 2));
+
+function openCreateWithAi() {
+  openCreate();
+  showPluginAi.value = true;
+}
+
+function applyAiGeneration(payload: { manifest?: PluginAiManifestPatch; source?: string; detectedHosts?: string[] }) {
+  const updatedParts: string[] = [];
+  if (payload.manifest) {
+    const m = payload.manifest;
+    if (!editingId.value && m.id && /^[A-Za-z0-9._-]{1,80}$/.test(m.id)) {
+      draft.id = m.id;
+    }
+    if (m.name) draft.name = m.name;
+    if (m.transports?.length) draft.transports = [...m.transports];
+    if (m.targets?.length) draft.targetsText = m.targets.join("\n");
+    if (m.allowedHosts) {
+      const merged = Array.from(new Set([...m.allowedHosts, ...(payload.detectedHosts ?? [])]));
+      draft.allowedHostsText = merged.join("\n");
+    }
+    if (typeof m.memoryLimitMiB === "number") {
+      draft.memoryLimitMiB = Math.max(1, Math.min(64, Math.round(m.memoryLimitMiB)));
+    }
+    if (typeof m.executionTimeoutMs === "number") {
+      draft.executionTimeoutMs = Math.max(5, Math.min(1000, Math.round(m.executionTimeoutMs)));
+    }
+    if (typeof m.maxConcurrentRequests === "number") {
+      draft.maxConcurrentRequests = Math.max(1, Math.min(16, Math.round(m.maxConcurrentRequests)));
+    }
+    if (typeof m.maxResponseBytes === "number") {
+      draft.maxResponseKiB = Math.max(1, Math.min(4096, Math.round(m.maxResponseBytes / 1024)));
+    }
+    updatedParts.push("清单配置");
+  }
+  if (payload.source) {
+    draft.source = payload.source;
+    updatedParts.push("index.js");
+    if (!payload.manifest?.allowedHosts && payload.detectedHosts?.length) {
+      const existingHosts = lines(draft.allowedHostsText);
+      const merged = Array.from(new Set([...existingHosts, ...payload.detectedHosts]));
+      if (merged.length > existingHosts.length) {
+        draft.allowedHostsText = merged.join("\n");
+        updatedParts.push("自动补全 allowedHosts");
+      }
+    }
+  }
+  if (updatedParts.length) {
+    message.success(`已应用 AI 生成的${updatedParts.join("、")}`);
+  }
+}
+
 async function refresh() {
   loading.value = true;
   try {
@@ -298,6 +373,7 @@ function openCreate() {
   editorRequestSeq += 1;
   editorLoading.value = false;
   editingId.value = "";
+  showPluginAi.value = false;
   resetDraft();
   showEditor.value = true;
 }
@@ -305,6 +381,7 @@ function openCreate() {
 async function openEdit(plugin: TerminalPluginStatus) {
   const seq = ++editorRequestSeq;
   editingId.value = plugin.directory;
+  showPluginAi.value = false;
   resetDraft();
   showEditor.value = true;
   editorLoading.value = true;

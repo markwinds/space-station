@@ -1594,3 +1594,217 @@ export async function clearFinishedTransferJobs(): Promise<{ removed: number }> 
   const { data } = await api.delete<{ removed: number }>("/tools/transfer/client/jobs");
   return data;
 }
+
+export interface AiProfile {
+  id: string;
+  name: string;
+  provider: "openai-compatible";
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  proxy: string;
+  verifyTls: boolean;
+  temperature: number;
+  maxTokens: number;
+  timeoutSeconds: number;
+  isDefault: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SaveAiProfilePayload {
+  id?: string;
+  name: string;
+  provider?: "openai-compatible";
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  proxy?: string;
+  verifyTls?: boolean;
+  temperature?: number;
+  maxTokens?: number;
+  timeoutSeconds?: number;
+  isDefault?: boolean;
+}
+
+export interface TestAiProfilePayload {
+  id?: string;
+  baseUrl: string;
+  model?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  proxy?: string;
+  verifyTls?: boolean;
+  timeoutSeconds?: number;
+}
+
+export interface TestAiProfileResponse {
+  ok: boolean;
+  status?: number;
+  latencyMs?: number;
+  message: string;
+  models: string[];
+}
+
+export interface AiChatMessagePayload {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AiTerminalContextPayload {
+  source?: "selection" | "tail";
+  text?: string;
+  lineCount?: number;
+  title?: string;
+  protocol?: string;
+  target?: string;
+  baudRate?: number;
+  receiveMode?: string;
+  sendMode?: string;
+  lineEnding?: string;
+}
+
+export interface AiChatStreamRequest {
+  profileId?: string;
+  model?: string;
+  mode: "ssh" | "serial" | "ssh-inline" | "serial-inline" | "terminal-plugin" | "general";
+  messages: AiChatMessagePayload[];
+  terminalContext?: AiTerminalContextPayload;
+}
+
+export interface AiChatStreamCallbacks {
+  onDelta: (delta: { content?: string; reasoning?: string }) => void;
+  onDone?: (payload: { finishReason?: string }) => void;
+  onError?: (message: string) => void;
+}
+
+export async function fetchAiProfiles(): Promise<AiProfile[]> {
+  const { data } = await api.get<{ profiles: AiProfile[] }>("/ai/profiles");
+  return Array.isArray(data.profiles) ? data.profiles : [];
+}
+
+export async function saveAiProfile(payload: SaveAiProfilePayload): Promise<{ profile: AiProfile; profiles: AiProfile[] }> {
+  const { data } = await api.put<{ ok: boolean; profile: AiProfile; profiles: AiProfile[] }>("/ai/profiles", payload);
+  return { profile: data.profile, profiles: Array.isArray(data.profiles) ? data.profiles : [] };
+}
+
+export async function deleteAiProfile(id: string): Promise<AiProfile[]> {
+  const { data } = await api.delete<{ ok: boolean; profiles: AiProfile[] }>("/ai/profiles", { params: { id } });
+  return Array.isArray(data.profiles) ? data.profiles : [];
+}
+
+export async function testAiProfile(payload: TestAiProfilePayload): Promise<TestAiProfileResponse> {
+  const { data } = await api.post<TestAiProfileResponse>("/ai/profiles/test", payload, { timeout: 25000 });
+  return data;
+}
+
+export async function streamAiChat(
+  request: AiChatStreamRequest,
+  callbacks: AiChatStreamCallbacks,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch("/api/ai/chat/stream", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify(request),
+    signal,
+  });
+
+  if (!response.ok) {
+    let message = `AI 请求失败（HTTP ${response.status}）`;
+    try {
+      const json = await response.json();
+      if (typeof json?.message === "string" && json.message.trim()) {
+        message = json.message;
+      }
+    } catch {
+      // ignore non-json error response
+    }
+    throw new Error(message);
+  }
+
+  if (!response.body) {
+    throw new Error("浏览器不支持流式读取响应。");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let currentEvent = "message";
+  let dataLines: string[] = [];
+  let finished = false;
+
+  const dispatchEvent = () => {
+    if (dataLines.length === 0) {
+      currentEvent = "message";
+      return;
+    }
+    const rawData = dataLines.join("\n").trim();
+    const eventName = currentEvent || "message";
+    currentEvent = "message";
+    dataLines = [];
+    if (!rawData) return;
+
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === "delta") {
+      callbacks.onDelta({
+        content: typeof parsed.content === "string" ? parsed.content : undefined,
+        reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning : undefined,
+      });
+    } else if (eventName === "error") {
+      const errMsg = typeof parsed.message === "string" && parsed.message ? parsed.message : "AI 响应出错";
+      finished = true;
+      callbacks.onError?.(errMsg);
+    } else if (eventName === "done") {
+      finished = true;
+      callbacks.onDone?.({
+        finishReason: typeof parsed.finishReason === "string" ? parsed.finishReason : undefined,
+      });
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const rawLine of lines) {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (line === "") {
+          dispatchEvent();
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const rawLine of buffer.split("\n")) {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (line === "") dispatchEvent();
+        else if (line.startsWith("event:")) currentEvent = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    dispatchEvent();
+    if (!finished) {
+      callbacks.onDone?.({});
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

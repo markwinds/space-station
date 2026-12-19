@@ -23,6 +23,19 @@
         <template #icon><n-icon><FlashOutline /></n-icon></template>
         片段
       </n-button>
+      <n-button
+        v-if="aiInline"
+        class="terminal-command-toggle"
+        :class="{ active: showAiInline }"
+        secondary
+        size="small"
+        :aria-pressed="showAiInline"
+        title="AI 快捷生成命令 · ⌘K / Ctrl+Shift+K"
+        @click="$emit('toggleAiInline')"
+      >
+        <template #icon><n-icon><SparklesOutline /></n-icon></template>
+        AI 命令
+      </n-button>
       <span v-if="targetLabel" class="terminal-command-target" :title="`当前输入目标：${targetLabel}`">
         <span class="terminal-command-target__dot" aria-hidden="true" />
         {{ targetLabel }}
@@ -49,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import { CodeSlashOutline, FlashOutline } from "@vicons/ionicons5";
+import { CodeSlashOutline, FlashOutline, SparklesOutline } from "@vicons/ionicons5";
 import { NButton, NIcon } from "naive-ui";
 import { ref } from "vue";
 
@@ -64,14 +77,17 @@ export interface TerminalCommandSnippet {
 withDefaults(defineProps<{
   showQuick: boolean;
   showComposer: boolean;
+  aiInline?: boolean;
+  showAiInline?: boolean;
   snippets: TerminalCommandSnippet[];
   label?: string;
   targetLabel?: string;
-}>(), { label: "命令框", targetLabel: "" });
+}>(), { aiInline: false, showAiInline: false, label: "命令框", targetLabel: "" });
 
 defineEmits<{
   toggleQuick: [];
   toggleComposer: [];
+  toggleAiInline: [];
   useSnippet: [snippet: TerminalCommandSnippet];
 }>();
 

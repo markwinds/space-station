@@ -36,6 +36,7 @@ export interface WebTerminalHandle {
   jumpToSearchIndex(index: number): boolean;
   openGotoLine(): boolean;
   getBufferText(): string;
+  getOutputActivity(): { count: number; lastAt: number };
   clearSearch(): void;
   setAppearance(options: { fontFamily?: string; fontSize?: number; lineHeight?: number; letterSpacing?: number; theme?: ITheme }): void;
   getTerminal(): Terminal | undefined;

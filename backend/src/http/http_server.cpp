@@ -1435,6 +1435,193 @@ void HttpServer::RegisterRoutes()
         {drogon::Get});
 
     drogon::app().registerHandler(
+        "/api/ai/profiles",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"profiles", config_store_.LoadAiProfiles()}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/ai/profiles",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto saved = config_store_.SaveAiProfile(body);
+                callback(JsonResponse({{"ok", true}, {"profile", saved}, {"profiles", config_store_.LoadAiProfiles()}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Put, drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/ai/profiles",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            const auto id = req->getParameter("id");
+            if (id.empty())
+            {
+                callback(JsonResponse({{"ok", false}, {"message", "缺少 AI 配置 ID。"}}, drogon::k400BadRequest));
+                return;
+            }
+            try
+            {
+                config_store_.DeleteAiProfile(id);
+                callback(JsonResponse({{"ok", true}, {"profiles", config_store_.LoadAiProfiles()}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/ai/profiles/test",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+
+            ai::AiProfileConfig profile;
+            try
+            {
+                const auto profile_id = body.value("id", body.value("profileId", ""));
+                const bool clear_api_key = body.value("clearApiKey", false);
+                if (!profile_id.empty())
+                {
+                    if (const auto stored = config_store_.LoadAiProfileSecret(profile_id))
+                    {
+                        auto merged = *stored;
+                        for (const auto& [k, v] : body.items())
+                        {
+                            if (k == "apiKey")
+                            {
+                                if (v.is_string() && !v.get<std::string>().empty())
+                                {
+                                    merged["apiKey"] = v;
+                                }
+                            }
+                            else if (k != "clearApiKey")
+                            {
+                                merged[k] = v;
+                            }
+                        }
+                        if (clear_api_key) merged["apiKey"] = "";
+                        profile = ai::AiService::ProfileFromJson(merged);
+                    }
+                    else
+                    {
+                        profile = ai::AiService::ProfileFromJson(body);
+                    }
+                }
+                else
+                {
+                    profile = ai::AiService::ProfileFromJson(body);
+                }
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                return;
+            }
+
+            auto cb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            const bool launched = ai_service_.RunAsync([this, profile = std::move(profile), cb]() {
+                try
+                {
+                    const auto result = ai_service_.TestProfile(profile);
+                    (*cb)(JsonResponse(result));
+                }
+                catch (const std::exception& error)
+                {
+                    (*cb)(JsonResponse({{"ok", false}, {"message", error.what()}, {"models", nlohmann::json::array()}}));
+                }
+            });
+            if (!launched)
+            {
+                (*cb)(JsonResponse({{"ok", false}, {"message", "AI 服务当前繁忙，请稍后再试。"}},
+                                   drogon::k503ServiceUnavailable));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/ai/chat/stream",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+
+            const auto profile_id = body.value("profileId", "");
+            std::optional<nlohmann::json> stored;
+            try
+            {
+                stored = config_store_.LoadAiProfileSecret(profile_id);
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+                return;
+            }
+            if (!stored)
+            {
+                callback(JsonResponse(
+                    {{"ok", false}, {"code", "ai_profile_missing"}, {"message", "尚未配置可用的 AI 模型，请先前往运行配置添加。"}},
+                    drogon::k400BadRequest));
+                return;
+            }
+
+            auto profile_ptr = std::make_shared<ai::AiProfileConfig>(ai::AiService::ProfileFromJson(*stored));
+            auto body_ptr = std::make_shared<nlohmann::json>(std::move(body));
+
+            auto response = drogon::HttpResponse::newAsyncStreamResponse(
+                [this, profile_ptr, body_ptr](drogon::ResponseStreamPtr stream) {
+                    auto shared_stream = std::shared_ptr<drogon::ResponseStream>(std::move(stream));
+                    const bool launched = ai_service_.RunAsync([this, profile_ptr, body_ptr, shared_stream]() {
+                        ai::AiStreamCallbacks stream_callbacks;
+                        stream_callbacks.emit = [shared_stream](const std::string& event_name,
+                                                                const nlohmann::json& payload) -> bool {
+                            if (!shared_stream) return false;
+                            const std::string frame = "event: " + event_name + "\ndata: " + payload.dump() + "\n\n";
+                            return shared_stream->send(frame);
+                        };
+                        ai_service_.StreamChat(*profile_ptr, *body_ptr, stream_callbacks);
+                        if (shared_stream)
+                        {
+                            shared_stream->close();
+                        }
+                    });
+                    if (!launched && shared_stream)
+                    {
+                        const std::string busy =
+                            "event: error\ndata: {\"message\":\"当前并发 AI 请求过多，请稍后重试。\"}\n\n";
+                        shared_stream->send(busy);
+                        shared_stream->close();
+                    }
+                },
+                true);
+            response->setContentTypeString("text/event-stream; charset=utf-8");
+            response->addHeader("Cache-Control", "no-cache, no-transform");
+            response->addHeader("X-Accel-Buffering", "no");
+            callback(response);
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
         "/api/certificates/generate",
         [](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             nlohmann::json body;
