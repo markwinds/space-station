@@ -3,6 +3,8 @@
 #include "ai/ai_service.hpp"
 #include "authenticator/authenticator_service.hpp"
 #include "backup/backup_service.hpp"
+#include "clipboard/clipboard_service.hpp"
+#include "clipboard/clipboard_websocket.hpp"
 #include "config/config_store.hpp"
 #include "docs/docs_service.hpp"
 #include "files/file_manager_service.hpp"
@@ -16,6 +18,10 @@
 #include "ssh/ssh_monitor_service.hpp"
 #include "telnet/telnet_websocket.hpp"
 #include "transfer/transfer_manager.hpp"
+#include "webhook/webhook_service.hpp"
+#include "webhook/webhook_websocket.hpp"
+#include "watchdog/watchdog_service.hpp"
+#include "watchdog/watchdog_websocket.hpp"
 
 #include <memory>
 
@@ -77,12 +83,18 @@ class HttpServer
     ssh::SshMonitorService ssh_monitor_service_;
     netdebug::HttpDebugService http_debug_service_;
     backup::BackupService backup_service_;
+    clipboard::ClipboardService clipboard_service_;
+    webhook::WebhookService webhook_service_;
+    watchdog::WatchdogService watchdog_service_;
     std::shared_ptr<serial::SerialWebSocketController> serial_websocket_controller_;
     std::shared_ptr<serial::BrowserSerialShareWebSocketController> browser_serial_share_websocket_controller_;
     std::shared_ptr<ssh::SshWebSocketController> ssh_websocket_controller_;
     std::shared_ptr<telnet::TelnetWebSocketController> telnet_websocket_controller_;
     std::shared_ptr<network::NetworkScanWebSocketController> network_scan_websocket_controller_;
     std::shared_ptr<netdebug::NetDebugWebSocketController> net_debug_websocket_controller_;
+    std::shared_ptr<clipboard::ClipboardWebSocketController> clipboard_websocket_controller_;
+    std::shared_ptr<webhook::WebhookWebSocketController> webhook_websocket_controller_;
+    std::shared_ptr<watchdog::WatchdogWebSocketController> watchdog_websocket_controller_;
     std::thread server_thread_;
     std::atomic<bool> started_{false};
 };

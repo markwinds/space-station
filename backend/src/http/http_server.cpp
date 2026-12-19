@@ -834,7 +834,10 @@ HttpServer::HttpServer(ConfigStore& config_store, AppConfig config)
           std::filesystem::path(data_path_),
           {[this]() { terminal_plugin_service_.Reload(); }},
           std::string(GetBuildInfo().version),
-          std::string(GetBuildInfo().platform))
+          std::string(GetBuildInfo().platform)),
+      clipboard_service_(std::filesystem::path(data_path_) / "clipboard", true),
+      webhook_service_(std::filesystem::path(data_path_) / "webhook-mock.db"),
+      watchdog_service_(std::filesystem::path(data_path_) / "watchdog.db", true)
 {
     try
     {
@@ -1014,6 +1017,11 @@ void HttpServer::Stop()
     if (telnet_websocket_controller_) telnet_websocket_controller_->StopAll();
     if (network_scan_websocket_controller_) network_scan_websocket_controller_->StopAll();
     if (net_debug_websocket_controller_) net_debug_websocket_controller_->StopAll();
+    if (clipboard_websocket_controller_) clipboard_websocket_controller_->StopAll();
+    if (webhook_websocket_controller_) webhook_websocket_controller_->StopAll();
+    if (watchdog_websocket_controller_) watchdog_websocket_controller_->StopAll();
+    clipboard_service_.Stop();
+    watchdog_service_.Stop();
     serial_service_.StopAll();
     browser_serial_share_service_.StopAll();
     terminal_plugin_service_.Stop();
@@ -1040,6 +1048,248 @@ void HttpServer::RegisterRoutes()
     drogon::app().registerController(network_scan_websocket_controller_);
     net_debug_websocket_controller_ = std::make_shared<netdebug::NetDebugWebSocketController>(http_debug_service_);
     drogon::app().registerController(net_debug_websocket_controller_);
+    clipboard_websocket_controller_ = std::make_shared<clipboard::ClipboardWebSocketController>();
+    drogon::app().registerController(clipboard_websocket_controller_);
+    clipboard_service_.SetEventCallback([this](const nlohmann::json& event) {
+        if (clipboard_websocket_controller_)
+        {
+            clipboard_websocket_controller_->BroadcastEvent(event);
+        }
+    });
+
+    auto encode_rfc5987_filename = [](const std::string& filename) {
+        constexpr char hex[] = "0123456789ABCDEF";
+        std::string encoded;
+        encoded.reserve(filename.size() * 3);
+        for (unsigned char ch : filename)
+        {
+            if (std::isalnum(ch) || ch == '.' || ch == '-' || ch == '_')
+            {
+                encoded.push_back(static_cast<char>(ch));
+            }
+            else
+            {
+                encoded.push_back('%');
+                encoded.push_back(hex[ch >> 4]);
+                encoded.push_back(hex[ch & 0x0F]);
+            }
+        }
+        return encoded;
+    };
+
+    drogon::app().registerHandler(
+        "/api/tools/clipboard/items",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                auto res = clipboard_service_.ListItems(req->getParameter("kind"), req->getParameter("q"));
+                res["onlineCount"] = clipboard_websocket_controller_ ? clipboard_websocket_controller_->OnlineCount() : 0;
+                callback(JsonResponse(res));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/clipboard/items",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                auto ct = req->getHeader("content-type");
+                std::transform(ct.begin(), ct.end(), ct.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (ct.find("multipart/form-data") != std::string::npos)
+                {
+                    drogon::MultiPartParser parser;
+                    if (parser.parse(req) != 0)
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "无效的文件上传表单数据。"}},
+                                              drogon::k400BadRequest));
+                        return;
+                    }
+                    const auto& files = parser.getFiles();
+                    if (files.empty())
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "请选择要上传的图片或文件。"}},
+                                              drogon::k400BadRequest));
+                        return;
+                    }
+                    const auto device_label = parser.getParameter<std::string>("deviceLabel");
+                    int ttl_seconds = 86400;
+                    const auto ttl_param = parser.getParameter<std::string>("ttlSeconds");
+                    if (!ttl_param.empty())
+                    {
+                        try
+                        {
+                            ttl_seconds = std::stoi(ttl_param);
+                        }
+                        catch (...)
+                        {
+                            ttl_seconds = 86400;
+                        }
+                    }
+                    const bool burn = parser.getParameter<std::string>("burnAfterRead") == "1" ||
+                                      parser.getParameter<std::string>("burnAfterRead") == "true";
+                    const bool pinned = parser.getParameter<std::string>("pinned") == "1" ||
+                                        parser.getParameter<std::string>("pinned") == "true";
+
+                    nlohmann::json created_items = nlohmann::json::array();
+                    for (const auto& file : files)
+                    {
+                        std::string bytes(file.fileData(), file.fileLength());
+                        std::string mime = parser.getParameter<std::string>("mimeType");
+                        const auto res = clipboard_service_.CreateFileItem(
+                            file.getFileName(), mime, bytes, device_label, ttl_seconds, burn, pinned);
+                        created_items.push_back(res["item"]);
+                    }
+                    callback(JsonResponse({
+                        {"ok", true},
+                        {"item", created_items.empty() ? nlohmann::json(nullptr) : created_items.back()},
+                        {"items", std::move(created_items)},
+                    }));
+                    return;
+                }
+
+                nlohmann::json body;
+                if (!ParseJsonBody(req, body, callback)) return;
+                callback(JsonResponse(clipboard_service_.CreateTextItem(body)));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/clipboard/items",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const auto kp = req->getParameter("keepPinned");
+                const bool keep_pinned = !(kp == "0" || kp == "false");
+                const int removed = clipboard_service_.ClearItems(keep_pinned);
+                callback(JsonResponse({{"ok", true}, {"removed", removed}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/clipboard/items/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto updated = clipboard_service_.UpdateItem(id, body);
+                if (!updated.has_value())
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", "条目不存在或已过期。"}}, drogon::k404NotFound));
+                    return;
+                }
+                callback(JsonResponse({{"ok", true}, {"item", *updated}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Patch, drogon::Put});
+
+    drogon::app().registerHandler(
+        "/api/tools/clipboard/items/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const bool deleted = clipboard_service_.DeleteItem(id);
+                callback(JsonResponse({{"ok", deleted}, {"deleted", deleted}},
+                                      deleted ? drogon::k200OK : drogon::k404NotFound));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/clipboard/items/{1}/consume",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const auto result = clipboard_service_.ConsumeTextItem(id);
+                if (!result.has_value())
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", "条目不存在、已过期或已被销毁。"}},
+                                          drogon::k404NotFound));
+                    return;
+                }
+                callback(JsonResponse(*result));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/clipboard/items/{1}/blob",
+        [this, encode_rfc5987_filename](const drogon::HttpRequestPtr& req,
+                                        std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+                                        const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const bool consume = req->getParameter("consume") == "1";
+                const bool download = req->getParameter("download") == "1";
+                const auto blob = clipboard_service_.ReadItemBlob(id, consume);
+                if (!blob.has_value())
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", "文件不存在、已过期或需要阅后即焚确认。"}},
+                                          drogon::k404NotFound));
+                    return;
+                }
+                auto response = drogon::HttpResponse::newHttpResponse();
+                response->setStatusCode(drogon::k200OK);
+                response->setContentTypeString(blob->mime_type.empty() ? "application/octet-stream" : blob->mime_type);
+                const std::string disposition_type = download ? "attachment" : "inline";
+                response->addHeader("Content-Disposition",
+                                    disposition_type + "; filename*=UTF-8''" + encode_rfc5987_filename(blob->filename));
+                response->addHeader("Cache-Control", "no-store");
+                response->addHeader("X-Content-Type-Options", "nosniff");
+                response->setBody(blob->data);
+                callback(response);
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
     drogon::app().registerHandler(
         "/api/tools/ssh/session/terminate",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
@@ -3688,6 +3938,444 @@ void HttpServer::RegisterRoutes()
             HandleStaticAsset(req, StripPrefix(req->path(), "/web"), std::move(callback));
         },
         {drogon::Get});
+
+    webhook_websocket_controller_ = std::make_shared<webhook::WebhookWebSocketController>();
+    drogon::app().registerController(webhook_websocket_controller_);
+    webhook_service_.SetEventCallback([this](const nlohmann::json& event) {
+        if (webhook_websocket_controller_)
+        {
+            webhook_websocket_controller_->BroadcastEvent(event);
+        }
+    });
+
+    watchdog_websocket_controller_ = std::make_shared<watchdog::WatchdogWebSocketController>();
+    drogon::app().registerController(watchdog_websocket_controller_);
+    watchdog_service_.SetEventCallback([this](const nlohmann::json& event) {
+        if (watchdog_websocket_controller_)
+        {
+            watchdog_websocket_controller_->BroadcastEvent(event);
+        }
+    });
+
+    drogon::app().registerHandler(
+        "/api/tools/watchdog/monitors",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse(watchdog_service_.ListMonitors()));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/watchdog/monitors",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse(watchdog_service_.CreateMonitor(body)));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/watchdog/monitors/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                int limit = 80;
+                const auto lim = req->getParameter("limit");
+                if (!lim.empty())
+                {
+                    try
+                    {
+                        limit = std::stoi(lim);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                const auto detail = watchdog_service_.GetMonitorDetail(id, limit);
+                if (!detail.has_value())
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", "监控项不存在。"}}, drogon::k404NotFound));
+                    return;
+                }
+                callback(JsonResponse(*detail));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/watchdog/monitors/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto updated = watchdog_service_.UpdateMonitor(id, body);
+                if (!updated.has_value())
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", "监控项不存在。"}}, drogon::k404NotFound));
+                    return;
+                }
+                callback(JsonResponse({{"ok", true}, {"monitor", *updated}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Put, drogon::Patch});
+
+    drogon::app().registerHandler(
+        "/api/tools/watchdog/monitors/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const bool deleted = watchdog_service_.DeleteMonitor(id);
+                callback(JsonResponse({{"ok", deleted}, {"deleted", deleted}},
+                                      deleted ? drogon::k200OK : drogon::k404NotFound));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/watchdog/monitors/{1}/check",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            auto cb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            const bool launched = http_debug_service_.RunAsync([this, id, cb]() {
+                try
+                {
+                    const auto res = watchdog_service_.CheckMonitorNow(id);
+                    if (!res.has_value())
+                    {
+                        (*cb)(JsonResponse({{"ok", false}, {"message", "监控项不存在。"}}, drogon::k404NotFound));
+                        return;
+                    }
+                    (*cb)(JsonResponse(*res));
+                }
+                catch (const std::exception& error)
+                {
+                    (*cb)(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+                }
+            });
+            if (!launched)
+            {
+                (*cb)(JsonResponse({{"ok", false}, {"message", "并发探测任务已满，请稍后再试。"}},
+                                   drogon::k503ServiceUnavailable));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/watchdog/test-alert",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            const auto channel = body.value("alertChannel", std::string("generic"));
+            const auto url = body.value("alertWebhookUrl", std::string{});
+            auto cb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            const bool launched = http_debug_service_.RunAsync([this, channel, url, cb]() {
+                try
+                {
+                    (*cb)(JsonResponse(watchdog_service_.SendTestAlert(channel, url)));
+                }
+                catch (const std::invalid_argument& error)
+                {
+                    (*cb)(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+                catch (const std::exception& error)
+                {
+                    (*cb)(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+                }
+            });
+            if (!launched)
+            {
+                (*cb)(JsonResponse({{"ok", false}, {"message", "并发任务已满，请稍后再试。"}},
+                                   drogon::k503ServiceUnavailable));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/webhook/endpoints",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse(webhook_service_.ListEndpoints()));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/webhook/endpoints",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body = nlohmann::json::object();
+            if (!req->body().empty())
+            {
+                if (!ParseJsonBody(req, body, callback)) return;
+            }
+            try
+            {
+                callback(JsonResponse(webhook_service_.CreateEndpoint(body)));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/webhook/endpoints/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto updated = webhook_service_.UpdateEndpoint(id, body);
+                if (!updated.has_value())
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", "端点不存在。"}}, drogon::k404NotFound));
+                    return;
+                }
+                callback(JsonResponse({{"ok", true}, {"endpoint", *updated}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Put, drogon::Patch});
+
+    drogon::app().registerHandler(
+        "/api/tools/webhook/endpoints/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const bool deleted = webhook_service_.DeleteEndpoint(id);
+                callback(JsonResponse({{"ok", deleted}, {"deleted", deleted}},
+                                      deleted ? drogon::k200OK : drogon::k404NotFound));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/webhook/endpoints/{1}/requests",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& endpoint_id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                if (req->method() == drogon::Delete)
+                {
+                    const int removed = webhook_service_.ClearRequests(endpoint_id);
+                    callback(JsonResponse({{"ok", true}, {"removed", removed}}));
+                    return;
+                }
+                int limit = 200;
+                const auto lim_str = req->getParameter("limit");
+                if (!lim_str.empty())
+                {
+                    try
+                    {
+                        limit = std::stoi(lim_str);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                callback(JsonResponse(webhook_service_.ListRequests(
+                    endpoint_id, req->getParameter("method"), req->getParameter("q"), limit)));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get, drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/webhook/requests/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const bool deleted = webhook_service_.DeleteRequest(id);
+                callback(JsonResponse({{"ok", deleted}, {"deleted", deleted}},
+                                      deleted ? drogon::k200OK : drogon::k404NotFound));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Delete});
+
+    // Live public Webhook capture & Mock Server receiver: /hook/<slug> and /hook/<slug>/<subpath...>
+    drogon::app().registerHandlerViaRegex(
+        "^/hook/[A-Za-z0-9_-]{3,64}(?:/.*)?$",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            try
+            {
+                const std::string full_path = req->path();
+                const std::string_view prefix = "/hook/";
+                const auto rest = std::string_view(full_path).substr(prefix.size());
+                const auto slash = rest.find('/');
+                const std::string slug(slash == std::string_view::npos ? rest : rest.substr(0, slash));
+                const std::string subpath = slash == std::string_view::npos ? "/" : std::string(rest.substr(slash));
+
+                webhook::IncomingHttpRequest incoming;
+                incoming.slug = slug;
+                incoming.method = req->methodString();
+                incoming.full_path = full_path;
+                incoming.subpath = subpath;
+                incoming.query_string = req->query();
+                for (const auto& [k, v] : req->parameters())
+                {
+                    incoming.query_params.emplace_back(k, v);
+                }
+                for (const auto& [k, v] : req->headers())
+                {
+                    incoming.headers.emplace_back(k, v);
+                }
+                incoming.content_type = req->getHeader("content-type");
+                incoming.body.assign(req->body().data(), req->body().size());
+
+                auto client_ip = req->getHeader("x-forwarded-for");
+                if (!client_ip.empty())
+                {
+                    const auto comma = client_ip.find(',');
+                    if (comma != std::string::npos) client_ip.resize(comma);
+                }
+                else
+                {
+                    client_ip = req->getHeader("x-real-ip");
+                }
+                if (client_ip.empty())
+                {
+                    client_ip = req->getPeerAddr().toIp();
+                }
+                incoming.client_ip = client_ip;
+
+                const auto dispatch = webhook_service_.HandleIncomingRequest(incoming);
+
+                auto response = drogon::HttpResponse::newHttpResponse();
+                response->setStatusCode(static_cast<drogon::HttpStatusCode>(dispatch.status_code));
+                if (!dispatch.content_type.empty())
+                {
+                    response->setContentTypeString(dispatch.content_type);
+                }
+                response->addHeader("Cache-Control", "no-store");
+                if (dispatch.cors_enabled)
+                {
+                    const auto origin = req->getHeader("origin");
+                    response->addHeader("Access-Control-Allow-Origin", origin.empty() ? "*" : origin);
+                    response->addHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS");
+                    const auto req_headers = req->getHeader("access-control-request-headers");
+                    response->addHeader("Access-Control-Allow-Headers",
+                                        req_headers.empty() ? "*" : req_headers);
+                    if (!origin.empty())
+                    {
+                        response->addHeader("Access-Control-Allow-Credentials", "true");
+                    }
+                }
+                for (const auto& [k, v] : dispatch.headers)
+                {
+                    response->addHeader(k, v);
+                }
+                if (req->method() != drogon::Head)
+                {
+                    response->setBody(dispatch.body);
+                }
+
+                if (dispatch.delay_ms > 0)
+                {
+                    auto cb_ptr =
+                        std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+                    drogon::app().getLoop()->runAfter(
+                        static_cast<double>(dispatch.delay_ms) / 1000.0,
+                        [cb_ptr, response]() { (*cb_ptr)(response); });
+                }
+                else
+                {
+                    callback(response);
+                }
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get, drogon::Post, drogon::Put, drogon::Patch, drogon::Delete, drogon::Head, drogon::Options});
 }
 
 void HttpServer::HandleStaticAsset(const drogon::HttpRequestPtr& req,
