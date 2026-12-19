@@ -1,5 +1,22 @@
 <template>
   <div class="terminal-action-bar">
+    <n-tooltip v-if="ai" trigger="hover" placement="bottom">
+      <template #trigger>
+        <n-button
+          class="terminal-action-bar__icon terminal-action-bar__ai"
+          :class="{ 'is-active': aiOpen }"
+          secondary
+          circle
+          size="tiny"
+          :aria-pressed="aiOpen"
+          aria-label="AI 终端助手"
+          @click="emit('ai')"
+        >
+          <template #icon><n-icon><SparklesOutline /></n-icon></template>
+        </n-button>
+      </template>
+      {{ aiOpen ? "关闭 AI 终端助手" : "打开 AI 终端助手" }}
+    </n-tooltip>
     <n-tooltip v-if="search" trigger="hover" placement="bottom">
       <template #trigger>
         <n-button class="terminal-action-bar__icon" secondary circle size="tiny" aria-label="搜索终端" @click="emit('search')">
@@ -48,6 +65,7 @@ import {
   EllipsisHorizontalOutline,
   RadioButtonOnOutline,
   SearchOutline,
+  SparklesOutline,
   StopOutline,
 } from "@vicons/ionicons5";
 import { NButton, NDropdown, NIcon, NTooltip, type DropdownOption } from "naive-ui";
@@ -55,6 +73,8 @@ import { computed } from "vue";
 import type { TerminalRenderer } from "./WebTerminal.types";
 
 const props = withDefaults(defineProps<{
+  ai?: boolean;
+  aiOpen?: boolean;
   search?: boolean;
   snippets?: boolean;
   download?: boolean;
@@ -64,6 +84,8 @@ const props = withDefaults(defineProps<{
   settings?: boolean;
   renderer?: TerminalRenderer;
 }>(), {
+  ai: false,
+  aiOpen: false,
   search: true,
   snippets: true,
   download: false,
@@ -75,6 +97,7 @@ const props = withDefaults(defineProps<{
 });
 
 const emit = defineEmits<{
+  ai: [];
   search: [];
   snippets: [];
   download: [];
@@ -115,6 +138,7 @@ function handleMoreSelect(key: string | number) {
 .terminal-action-bar :deep(.n-button:focus-visible) { box-shadow: 0 0 0 2px #101418, 0 0 0 4px #9bc7c4; }
 .terminal-action-bar :deep(.n-button.n-button--disabled) { color: #8999a3; background: #202b32; border-color: #394852; opacity: 1; }
 .terminal-action-bar :deep(.terminal-action-bar__icon) { width: 28px; min-width: 28px; height: 28px; padding: 0; }
+.terminal-action-bar :deep(.terminal-action-bar__ai.is-active) { color: #102027; background: #8fbfbc; border-color: #8fbfbc; }
 .terminal-action-bar :deep(.terminal-action-bar__recording.n-button--error-type) { color: #ffd8d5; background: #71352f; border-color: #a65349; }
 .terminal-action-bar :deep(.terminal-action-bar__recording.n-button--error-type:hover),
 .terminal-action-bar :deep(.terminal-action-bar__recording.n-button--error-type:focus) { color: #fff; background: #a8443a; border-color: #c25a4f; }

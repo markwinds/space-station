@@ -89,11 +89,14 @@
           <terminal-action-bar
             v-if="isTerminalPaneVisible"
             class="ssh-desktop-action"
+            ai
+            :ai-open="showAiDrawer"
             clearable
             download
             :recording="activeTab.recording"
             :renderer="activeTab.renderer"
             settings
+            @ai="toggleAiDrawer"
             @search="searchController.toggleSearch"
             @snippets="snippetsController.openSnippets"
             @clear="clearActiveTerminal"
@@ -151,8 +154,8 @@
         </template>
       </section>
 
+      <div v-show="tabs.length > 0" class="ssh-workspace-stage">
       <div
-        v-show="tabs.length > 0"
         class="ssh-workspace-body"
         :class="{ 'ssh-workspace-body--split': activePane === 'split' }"
       >
@@ -206,6 +209,8 @@
                 :visible="terminalSplit.isPaneVisible(tab.id) && isTerminalPaneVisible"
                 :restore-buffer="tab.restoreBuffer"
                 :search-highlight-limit="searchController.highlightLimit"
+                ai-enabled
+                ai-mode="ssh"
                 @ready="handleTerminalReady(tab, $event)"
                 @data="handleTerminalData(tab, $event)"
                 @resize="handleTerminalResize(tab, $event)"
@@ -213,6 +218,7 @@
                 @search-results="updateTabSearchResults(tab, $event)"
                 @user-selection-start="searchController.cancelPendingSearch"
                 @copy-error="settingsController.warnClipboardAccess('浏览器不允许复制终端选区，请检查站点剪贴板权限')"
+                @ask-ai="handleSelectionAskAi(tab, $event)"
               />
             </div>
             <div
@@ -239,6 +245,20 @@
             @modifier="toggleTerminalModifier(activeTab, $event)"
             @focus="activeTab.terminal?.focus()"
           />
+          <terminal-ai-inline-bar
+            v-if="activeTab"
+            :open="showAiInline"
+            mode="ssh"
+            :can-run="canRunAiCommand"
+            :get-terminal-handle="() => activeTab?.terminalView"
+            :get-terminal-meta="getAiTerminalMeta"
+            @close="closeAiInline"
+            @open-drawer="openAiDrawerFromInline"
+            @insert-command="insertAiCommand"
+            @run-command="runAiCommand"
+            @save-snippet="saveAiSnippet"
+            @continue-in-drawer="continueInlineInDrawer"
+          />
           <terminal-command-panel
             v-if="activeTab"
             class="ssh-shared-command-panel"
@@ -246,10 +266,13 @@
             :style="terminalSplit.tabStyle(activeTab.id)"
             :show-quick="snippetsController.showQuickSnippets.value"
             :show-composer="terminalSettings.showCommandComposer"
+            ai-inline
+            :show-ai-inline="showAiInline"
             :snippets="snippetsController.pinnedSnippets.value"
             :target-label="terminalSplit.isSplit.value ? tabTitle(activeTab) : ''"
             @toggle-quick="snippetsController.toggleQuickSnippets"
             @toggle-composer="settingsController.toggleCommandComposer"
+            @toggle-ai-inline="toggleAiInline"
             @use-snippet="useSnippet(activeTab, $event, false)"
           >
             <template #composer>
@@ -286,6 +309,21 @@
           :compact="activePane === 'split'"
           @request-credentials="requestPersistentCredentials(tab.host)"
         />
+      </div>
+      <terminal-ai-drawer
+        ref="aiDrawerRef"
+        :open="showAiDrawer && Boolean(activeTab)"
+        mode="ssh"
+        :target-label="activeTab ? tabTitle(activeTab) : ''"
+        :can-run="canRunAiCommand"
+        :get-terminal-handle="() => activeTab?.terminalView"
+        :get-terminal-meta="getAiTerminalMeta"
+        :execute-command="runAiCommand"
+        @close="closeAiDrawer"
+        @insert-command="insertAiCommand"
+        @run-command="runAiCommand"
+        @save-snippet="saveAiSnippet"
+      />
       </div>
     </main>
 
@@ -424,6 +462,9 @@ import { writeClipboard } from "@/utils/clipboard";
 import type { CommandSnippet } from "@/utils/commandSnippets";
 import SftpPanel from "./SftpPanel.vue";
 import TerminalActionBar from "../terminal/TerminalActionBar.vue";
+import TerminalAiDrawer from "../terminal/TerminalAiDrawer.vue";
+import TerminalAiInlineBar from "../terminal/TerminalAiInlineBar.vue";
+import { buildSnippetNameFromCommand, type TerminalAiSnapshotMeta } from "../terminal/terminalAi";
 import TerminalCommandPanel from "../terminal/TerminalCommandPanel.vue";
 import TerminalPaneHeader from "../terminal/TerminalPaneHeader.vue";
 import TerminalPluginEntry from "../terminal/TerminalPluginEntry.vue";
@@ -552,6 +593,12 @@ function setSearchInputRef(instance: unknown) {
 }
 
 const showPortForwards = ref(false);
+const showAiDrawer = ref(false);
+const showAiInline = ref(false);
+const aiDrawerRef = ref<InstanceType<typeof TerminalAiDrawer> | null>(null);
+const canRunAiCommand = computed(() =>
+  Boolean(activeTab.value && activeTab.value.status === "connected" && activeTab.value.socket.readyState === WebSocket.OPEN),
+);
 const showCredentialsManager = ref(false);
 const showCredentialEditor = ref(false);
 const editingCredential = ref<SshCredentialProfile | null>(null);
@@ -597,6 +644,7 @@ const mobileActionOptions = computed(() => {
   if (tab.status === "closed" || tab.status === "error") options.push({ label: "重新连接", key: "reconnect" });
   if (isTerminalPaneVisible.value) {
     options.push(
+      { label: showAiDrawer.value ? "关闭 AI 助手" : "AI 终端助手", key: "ai" },
       { label: showMobileCommandPanel.value ? "隐藏底部命令框" : "显示底部命令框", key: "mobile-composer" },
       { label: "搜索终端", key: "search" },
       { label: "命令片段", key: "snippets" },
@@ -1159,6 +1207,11 @@ function handleTerminalReady(tab: TerminalTab, event: WebTerminalReadyEvent) {
       keyEvent.preventDefault();
       return false;
     }
+    if ((isMetaShortcut || isCtrlShiftShortcut) && key === "k") {
+      if (!keyEvent.defaultPrevented) toggleAiInline();
+      keyEvent.preventDefault();
+      return false;
+    }
     if ((isMetaShortcut || isCtrlShiftShortcut) && key === "g" && terminalSettings.showLineNumbers) {
       tab.terminalView?.openGotoLine();
       keyEvent.preventDefault();
@@ -1493,6 +1546,7 @@ function handleMobileAction(key: string) {
   const tab = activeTab.value;
   if (!tab) return;
   if (key === "reconnect") reconnectTab(tab);
+  else if (key === "ai") toggleAiDrawer();
   else if (key === "mobile-composer") {
     showMobileCommandPanel.value = !showMobileCommandPanel.value;
     nextTick(() => tab.terminalView?.fit());
@@ -1759,6 +1813,14 @@ function handleGlobalShortcut(event: KeyboardEvent) {
     closeTabContextMenu();
     return;
   }
+  const key = event.key.toLowerCase();
+  const isMetaShortcut = event.metaKey && !event.ctrlKey && !event.altKey;
+  const isCtrlShiftShortcut = event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey;
+  if ((isMetaShortcut || isCtrlShiftShortcut) && key === "k" && activeTab.value && isTerminalPaneVisible.value) {
+    event.preventDefault();
+    toggleAiInline();
+    return;
+  }
   searchController.handleTerminalShortcut(event);
 }
 
@@ -1852,6 +1914,103 @@ function sendCommand(tab: TerminalTab) {
 
 function sendTerminalCommand(tab: TerminalTab, command: string) {
   tab.socket.send(new TextEncoder().encode(`${command}\r`));
+}
+
+function fitVisibleTerminals() {
+  nextTick(() => {
+    for (const tab of tabs.value) {
+      if (terminalSplit.isPaneVisible(tab.id)) {
+        tab.terminalView?.fit();
+        sendResize(tab);
+      }
+    }
+  });
+}
+
+function toggleAiDrawer() {
+  showAiDrawer.value = !showAiDrawer.value;
+  fitVisibleTerminals();
+}
+
+function closeAiDrawer() {
+  if (!showAiDrawer.value) return;
+  showAiDrawer.value = false;
+  fitVisibleTerminals();
+  focusTerminalAfterUi();
+}
+
+function toggleAiInline() {
+  showAiInline.value = !showAiInline.value;
+  fitVisibleTerminals();
+  if (!showAiInline.value) focusTerminalAfterUi();
+}
+
+function closeAiInline() {
+  if (!showAiInline.value) return;
+  showAiInline.value = false;
+  fitVisibleTerminals();
+  focusTerminalAfterUi();
+}
+
+function openAiDrawerFromInline() {
+  showAiInline.value = false;
+  showAiDrawer.value = true;
+  fitVisibleTerminals();
+}
+
+function continueInlineInDrawer(payload: { prompt: string; reply: string; model?: string }) {
+  showAiInline.value = false;
+  showAiDrawer.value = true;
+  fitVisibleTerminals();
+  void nextTick(() => {
+    aiDrawerRef.value?.continueFromInline(payload);
+  });
+}
+
+function handleSelectionAskAi(tab: TerminalTab, payload: { selection: string; prompt?: string }) {
+  activateTab(tab.id);
+  showAiDrawer.value = true;
+  fitVisibleTerminals();
+  void nextTick(() => {
+    void aiDrawerRef.value?.askWithSelection(payload.selection, payload.prompt);
+  });
+}
+
+function getAiTerminalMeta(): TerminalAiSnapshotMeta {
+  const tab = activeTab.value;
+  if (!tab) return {};
+  return {
+    title: tabTitle(tab),
+    protocol: hostProtocolLabel(tab.host),
+    target: tab.host.username ? `${tab.host.username}@${tab.host.host}` : tab.host.host,
+  };
+}
+
+function insertAiCommand(command: string) {
+  const tab = activeTab.value;
+  if (!tab) return;
+  tab.commandDraft = command;
+  settingsController.setShowCommandComposer(true);
+  showMobileCommandPanel.value = true;
+  nextTick(() => tab.terminalView?.fit());
+  message.success("已填入命令框");
+}
+
+function runAiCommand(command: string): boolean {
+  const tab = activeTab.value;
+  if (!tab) return false;
+  if (tab.socket.readyState !== WebSocket.OPEN || tab.status !== "connected") {
+    message.warning("远程终端尚未连接");
+    return false;
+  }
+  sendTerminalCommand(tab, command);
+  rememberCommand(tab, command);
+  tab.terminal?.focus();
+  return true;
+}
+
+function saveAiSnippet(command: string) {
+  snippetsController.quickSaveSnippet(command, buildSnippetNameFromCommand(command));
 }
 
 function rememberCommand(tab: TerminalTab, command: string) {
@@ -2035,7 +2194,8 @@ function disposeTab(tab: TerminalTab) {
 .ssh-status-text.closed { border-color: #56616a; color: #a8b2ba; background: #252c31; }
 .ssh-status-text.is-clickable { cursor: pointer; transition: filter 0.14s ease, border-color 0.14s ease; }
 .ssh-status-text.is-clickable:hover { filter: brightness(1.18); border-color: currentColor; }
-.ssh-workspace-body { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+.ssh-workspace-stage { min-width: 0; min-height: 0; display: flex; overflow: hidden; }
+.ssh-workspace-body { flex: 1 1 auto; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .ssh-workspace-body--split { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr); }
 .ssh-workspace-body--split .ssh-sftp-pane { border-left: 1px solid #2b3943; }
 .ssh-terminal-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: #101418; }

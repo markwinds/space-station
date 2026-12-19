@@ -296,6 +296,74 @@ int main()
         const auto reloaded_tcp = store.LoadTcpSerialTargets();
         Expect(reloaded_tcp.size() == 1 && !reloaded_tcp.dump().empty(), "TCP serial target UTF-8 reload failed");
 
+        // AI profile vault tests
+        const auto saved_ai = store.SaveAiProfile({
+            {"name", "DeepSeek"},
+            {"baseUrl", "https://api.deepseek.com/v1/"},
+            {"model", "deepseek-chat"},
+            {"apiKey", "sk-secret-test-key-12345"},
+            {"proxy", "http://127.0.0.1:7890"},
+            {"temperature", 0.3},
+            {"maxTokens", 4096},
+            {"timeoutSeconds", 60},
+        });
+        const auto ai_id = saved_ai.value("id", "");
+        Expect(!ai_id.empty(), "saved AI profile id was empty");
+        Expect(saved_ai.value("baseUrl", "") == "https://api.deepseek.com/v1", "AI baseUrl trailing slash was not trimmed");
+        Expect(saved_ai.value("hasApiKey", false), "saved AI profile did not mark hasApiKey");
+        Expect(!saved_ai.contains("apiKey"), "saved AI profile leaked plaintext apiKey");
+        Expect(saved_ai.value("isDefault", false), "first AI profile should become default");
+
+        std::ifstream ai_db_input(database, std::ios::binary);
+        const std::string ai_db_contents((std::istreambuf_iterator<char>(ai_db_input)), std::istreambuf_iterator<char>());
+        Expect(ai_db_contents.find("sk-secret-test-key-12345") == std::string::npos, "AI apiKey was stored as plaintext");
+        Expect(std::filesystem::file_size(root / "data" / "ai" / "vault.key") == 32, "AI vault key has the wrong size");
+
+        const auto resolved_ai = store.LoadAiProfileSecret();
+        Expect(resolved_ai.has_value() && resolved_ai->value("apiKey", "") == "sk-secret-test-key-12345",
+               "default AI profile secret did not decrypt");
+
+        store.SaveAiProfile({
+            {"id", ai_id},
+            {"name", "DeepSeek Updated"},
+            {"baseUrl", "https://api.deepseek.com/v1"},
+            {"model", "deepseek-reasoner"},
+        });
+        const auto updated_ai = store.LoadAiProfileSecret(ai_id);
+        Expect(updated_ai.has_value() && updated_ai->value("model", "") == "deepseek-reasoner" &&
+                   updated_ai->value("apiKey", "") == "sk-secret-test-key-12345",
+               "updating AI profile metadata did not preserve saved apiKey");
+
+        store.SaveAiProfile({
+            {"id", ai_id},
+            {"name", "DeepSeek NoKey"},
+            {"baseUrl", "https://api.deepseek.com/v1"},
+            {"model", "deepseek-chat"},
+            {"clearApiKey", true},
+        });
+        const auto cleared_ai = store.LoadAiProfileSecret(ai_id);
+        Expect(cleared_ai.has_value() && cleared_ai->value("apiKey", "").empty() && !cleared_ai->value("hasApiKey", true),
+               "clearing AI apiKey failed");
+
+        const auto second_ai = store.SaveAiProfile({
+            {"name", "Local Ollama"},
+            {"baseUrl", "http://127.0.0.1:11434/v1"},
+            {"model", "qwen2.5-coder:7b"},
+            {"isDefault", true},
+        });
+        const auto second_ai_id = second_ai.value("id", "");
+        const auto all_ai = store.LoadAiProfiles();
+        Expect(all_ai.size() == 2, "expected 2 AI profiles");
+        Expect(!all_ai[0].value("isDefault", true) && all_ai[1].value("isDefault", false),
+               "default flag did not transfer to second AI profile");
+
+        Expect(store.DeleteAiProfile(second_ai_id), "second AI profile was not deleted");
+        const auto remaining_ai = store.LoadAiProfiles();
+        Expect(remaining_ai.size() == 1 && remaining_ai[0].value("isDefault", false),
+               "remaining AI profile did not become default after deletion");
+        Expect(store.DeleteAiProfile(ai_id), "first AI profile was not deleted");
+        Expect(store.LoadAiProfiles().empty(), "AI profiles should be empty");
+
         std::filesystem::remove_all(root);
         return 0;
     }

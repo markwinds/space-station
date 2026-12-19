@@ -102,11 +102,14 @@
           />
           <terminal-action-bar
             class="serial-desktop-actions"
+            ai
+            :ai-open="showAiDrawer"
             clearable
             download
             :recording="Boolean(activeView?.recording)"
             :renderer="activeView?.renderer"
             settings
+            @ai="toggleAiDrawer"
             @search="searchController.toggleSearch"
             @snippets="snippetsController.openSnippets"
             @clear="activeView && clearViewTerminal(activeView)"
@@ -163,8 +166,9 @@
         <n-button class="serial-empty-mobile" type="primary" @click="mobileSetup = true">选择串口</n-button>
       </section>
 
+      <div v-show="views.length > 0" class="serial-workspace-stage">
+      <div class="serial-terminal-column">
       <div
-        v-show="views.length > 0"
         ref="terminalSplitContainerRef"
         class="serial-terminal-split"
         :class="{
@@ -212,12 +216,15 @@
             :copy-on-select="terminalSettings.copyOnSelect"
             :visible="terminalSplit.isPaneVisible(view.id)"
             :search-highlight-limit="searchController.highlightLimit"
+            ai-enabled
+            ai-mode="serial"
             @ready="handleTerminalReady(view, $event)"
             @data="handleTerminalData(view, $event)"
             @renderer="view.renderer = $event"
             @search-results="searchController.updateSearchResults(view, $event)"
             @user-selection-start="searchController.cancelPendingSearch"
             @copy-error="settingsController.warnClipboardAccess('浏览器不允许复制终端选区，请检查站点剪贴板权限')"
+            @ask-ai="handleSelectionAskAi(view, $event)"
           />
           <div v-if="sessionFor(view)?.error" class="serial-error">{{ sessionFor(view)?.error }}</div>
         </section>
@@ -246,6 +253,20 @@
         @modifier="toggleViewModifier(activeView, $event)"
         @focus="activeView.terminalView?.focus()"
       />
+      <terminal-ai-inline-bar
+        v-if="activeView"
+        :open="showAiInline"
+        mode="serial"
+        :can-run="Boolean(activeView && canWrite(activeView))"
+        :get-terminal-handle="() => activeView?.terminalView"
+        :get-terminal-meta="getAiTerminalMeta"
+        @close="closeAiInline"
+        @open-drawer="openAiDrawerFromInline"
+        @insert-command="insertAiCommand"
+        @run-command="runAiCommand"
+        @save-snippet="saveAiSnippet"
+        @continue-in-drawer="continueInlineInDrawer"
+      />
       <terminal-command-panel
         v-if="activeView"
         class="serial-shared-command-panel"
@@ -253,11 +274,14 @@
         :style="terminalSplit.tabStyle(activeView.id)"
         :show-quick="snippetsController.showQuickSnippets.value"
         :show-composer="terminalSettings.showCommandComposer"
+        ai-inline
+        :show-ai-inline="showAiInline"
         :snippets="snippetsController.pinnedSnippets.value"
         :target-label="terminalSplit.isSplit.value ? activeView.title : ''"
         label="发送框"
         @toggle-quick="snippetsController.toggleQuickSnippets"
         @toggle-composer="settingsController.toggleCommandComposer"
+        @toggle-ai-inline="toggleAiInline"
         @use-snippet="useSnippet(activeView, $event)"
       >
         <template #composer>
@@ -275,6 +299,22 @@
           />
         </template>
       </terminal-command-panel>
+      </div>
+      <terminal-ai-drawer
+        ref="aiDrawerRef"
+        :open="showAiDrawer && Boolean(activeView)"
+        mode="serial"
+        :target-label="activeView ? activeView.title : ''"
+        :can-run="Boolean(activeView && canWrite(activeView))"
+        :get-terminal-handle="() => activeView?.terminalView"
+        :get-terminal-meta="getAiTerminalMeta"
+        :execute-command="runAiCommand"
+        @close="closeAiDrawer"
+        @insert-command="insertAiCommand"
+        @run-command="runAiCommand"
+        @save-snippet="saveAiSnippet"
+      />
+      </div>
     </main>
 
     <terminal-snippets-modal
@@ -326,6 +366,9 @@ import {
 import { writeClipboard } from "@/utils/clipboard";
 import type { CommandSnippet } from "@/utils/commandSnippets";
 import TerminalActionBar from "../terminal/TerminalActionBar.vue";
+import TerminalAiDrawer from "../terminal/TerminalAiDrawer.vue";
+import TerminalAiInlineBar from "../terminal/TerminalAiInlineBar.vue";
+import { buildSnippetNameFromCommand, type TerminalAiSnapshotMeta } from "../terminal/terminalAi";
 import TerminalCommandPanel from "../terminal/TerminalCommandPanel.vue";
 import TerminalPaneHeader from "../terminal/TerminalPaneHeader.vue";
 import TerminalPluginEntry from "../terminal/TerminalPluginEntry.vue";
@@ -435,6 +478,9 @@ const showMobileCommandPanel = ref(false);
 const sidebarCollapsed = ref(localStorage.getItem("space-station:serial-sidebar-collapsed") === "true");
 const showRecordingOptions = ref(false);
 const recordingTargetId = ref("");
+const showAiDrawer = ref(false);
+const showAiInline = ref(false);
+const aiDrawerRef = ref<InstanceType<typeof TerminalAiDrawer> | null>(null);
 
 const settingsController = useTerminalSettings({
   getTerminalHandles: () => views.map((view) => view.terminalView),
@@ -540,6 +586,7 @@ const mobileActionOptions = computed(() => {
   const options: Array<{ label: string; key: string; disabled?: boolean }> = [];
   if (session.status === "closed" || session.status === "error") options.push({ label: "重新连接", key: "reconnect" });
   options.push(
+    { label: showAiDrawer.value ? "关闭 AI 助手" : "AI 终端助手", key: "ai" },
     { label: showMobileCommandPanel.value ? "隐藏底部发送框" : "显示底部发送框", key: "mobile-composer" },
     { label: "搜索终端", key: "search" },
     { label: "命令片段", key: "snippets" },
@@ -1306,6 +1353,11 @@ function handleTerminalReady(view: SerialView, event: WebTerminalReadyEvent) {
       keyboardEvent.preventDefault();
       return false;
     }
+    if ((isMetaShortcut || isCtrlShiftShortcut) && key === "k") {
+      if (!keyboardEvent.defaultPrevented) toggleAiInline();
+      keyboardEvent.preventDefault();
+      return false;
+    }
     if ((isMetaShortcut || isCtrlShiftShortcut) && key === "g" && terminalSettings.showLineNumbers) {
       view.terminalView?.openGotoLine();
       keyboardEvent.preventDefault();
@@ -1701,6 +1753,7 @@ function handleMobileAction(key: string) {
   const view = activeView.value;
   if (!view) return;
   if (key === "reconnect") void reconnectActive();
+  else if (key === "ai") toggleAiDrawer();
   else if (key === "mobile-composer") {
     showMobileCommandPanel.value = !showMobileCommandPanel.value;
     nextTick(() => view.terminalView?.fit());
@@ -1729,6 +1782,106 @@ async function sendRawCommand(view: SerialView, rawCommand: string) {
 async function sendFromComposer(view: SerialView) {
   const sent = await sendRawCommand(view, view.command);
   if (sent && !view.repeatEnabled) view.command = "";
+}
+
+function fitVisibleViews() {
+  nextTick(() => {
+    for (const view of views) {
+      if (terminalSplit.isPaneVisible(view.id)) {
+        view.terminalView?.fit();
+      }
+    }
+  });
+}
+
+function toggleAiDrawer() {
+  showAiDrawer.value = !showAiDrawer.value;
+  fitVisibleViews();
+}
+
+function closeAiDrawer() {
+  if (!showAiDrawer.value) return;
+  showAiDrawer.value = false;
+  fitVisibleViews();
+  focusTerminalAfterUi();
+}
+
+function toggleAiInline() {
+  showAiInline.value = !showAiInline.value;
+  fitVisibleViews();
+  if (!showAiInline.value) focusTerminalAfterUi();
+}
+
+function closeAiInline() {
+  if (!showAiInline.value) return;
+  showAiInline.value = false;
+  fitVisibleViews();
+  focusTerminalAfterUi();
+}
+
+function openAiDrawerFromInline() {
+  showAiInline.value = false;
+  showAiDrawer.value = true;
+  fitVisibleViews();
+}
+
+function continueInlineInDrawer(payload: { prompt: string; reply: string; model?: string }) {
+  showAiInline.value = false;
+  showAiDrawer.value = true;
+  fitVisibleViews();
+  void nextTick(() => {
+    aiDrawerRef.value?.continueFromInline(payload);
+  });
+}
+
+function handleSelectionAskAi(view: SerialView, payload: { selection: string; prompt?: string }) {
+  activateView(view.id);
+  showAiDrawer.value = true;
+  fitVisibleViews();
+  void nextTick(() => {
+    void aiDrawerRef.value?.askWithSelection(payload.selection, payload.prompt);
+  });
+}
+
+function getAiTerminalMeta(): TerminalAiSnapshotMeta {
+  const view = activeView.value;
+  const session = activeSession.value;
+  if (!view || !session) return {};
+  return {
+    title: view.title,
+    protocol: locationText(session.location),
+    target: session.location === "tcp" ? `${session.tcpHost}:${session.tcpPort}` : session.portId,
+    baudRate: session.location === "tcp" ? undefined : session.settings.baudRate,
+    receiveMode: view.receiveMode,
+    sendMode: view.sendMode,
+    lineEnding: view.lineEnding,
+  };
+}
+
+function insertAiCommand(command: string) {
+  const view = activeView.value;
+  if (!view) return;
+  view.command = command;
+  settingsController.setShowCommandComposer(true);
+  showMobileCommandPanel.value = true;
+  nextTick(() => view.terminalView?.fit());
+  message.success("已填入发送框");
+}
+
+async function runAiCommand(command: string): Promise<boolean> {
+  const view = activeView.value;
+  if (!view) return false;
+  if (!canWrite(view)) {
+    message.warning("当前串口尚未连接或为只读模式");
+    return false;
+  }
+  const sent = await sendRawCommand(view, command);
+  view.terminalView?.focus();
+  return sent;
+}
+
+function saveAiSnippet(command: string) {
+  snippetsController.quickSaveSnippet(command, buildSnippetNameFromCommand(command));
 }
 
 async function useSnippet(view: SerialView, snippet: CommandSnippet) {
@@ -1792,6 +1945,14 @@ function focusTerminalAfterUi(view = activeView.value) {
 }
 
 function handleGlobalShortcut(event: KeyboardEvent) {
+  const key = event.key.toLowerCase();
+  const isMetaShortcut = event.metaKey && !event.ctrlKey && !event.altKey;
+  const isCtrlShiftShortcut = event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey;
+  if ((isMetaShortcut || isCtrlShiftShortcut) && key === "k" && activeView.value) {
+    event.preventDefault();
+    toggleAiInline();
+    return;
+  }
   searchController.handleTerminalShortcut(event);
 }
 
@@ -1952,6 +2113,8 @@ onBeforeUnmount(() => {
 .serial-empty h1 { margin: 20px 0 8px; font-size: 24px; }
 .serial-empty p { margin: 0; color: #83939e; }
 .serial-empty-mobile { display: none; margin-top: 18px; }
+.serial-workspace-stage { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
+.serial-terminal-column { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .serial-terminal-split { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: #101418; }
 .serial-terminal-section { position: absolute; inset: 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .serial-terminal-section.is-pane-hidden { visibility: hidden; pointer-events: none; }

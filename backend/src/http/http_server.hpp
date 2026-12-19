@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ai/ai_service.hpp"
 #include "authenticator/authenticator_service.hpp"
 #include "config/config_store.hpp"
 #include "docs/docs_service.hpp"
@@ -60,6 +61,7 @@ class HttpServer
     std::chrono::steady_clock::time_point started_at_;
     std::string started_at_iso_;
     ConfigStore& config_store_;
+    ai::AiService ai_service_;
     docs::DocsService docs_service_;
     authenticator::AuthenticatorService authenticator_service_;
     transfer::TransferManager transfer_manager_;
