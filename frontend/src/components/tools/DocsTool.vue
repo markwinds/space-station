@@ -364,7 +364,7 @@
 <script setup lang="ts">
 import { NButton, NDropdown, NInput, NModal, NSelect, useDialog, useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {
   createDoc,
   createDocFolder,
@@ -403,6 +403,7 @@ interface TreeRow {
   doc?: DocMeta;
 }
 
+const route = useRoute();
 const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
@@ -662,7 +663,9 @@ async function refreshTree(preserveSelection = true) {
     folders.value = data.folders;
     docs.value = data.docs;
     if (!preserveSelection && !currentDoc.value && data.docs.length > 0) {
-      await openDoc(data.docs[0].id);
+      const requestedId = typeof route.query.doc === "string" ? route.query.doc.trim() : "";
+      const matched = requestedId ? data.docs.find((d) => d.id === requestedId) : undefined;
+      await openDoc((matched ?? data.docs[0]).id);
     }
   } catch (error) {
     message.error(error instanceof Error ? error.message : "加载文档目录失败");
@@ -1037,6 +1040,16 @@ watch(searchQuery, (q) => {
     }
   }, 240);
 });
+
+watch(
+  () => route.query.doc,
+  (nextDocId) => {
+    const id = typeof nextDocId === "string" ? nextDocId.trim() : "";
+    if (id && docs.value.some((d) => d.id === id)) {
+      void openDoc(id);
+    }
+  },
+);
 
 onMounted(() => {
   mobileMediaQuery = window.matchMedia("(max-width: 860px)");

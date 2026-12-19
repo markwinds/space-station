@@ -79,6 +79,7 @@ add_executable(space-station
         src/main.cpp
         src/ai/ai_service.cpp
         src/authenticator/authenticator_service.cpp
+        src/backup/backup_service.cpp
         src/cert/certificate_service.cpp
         src/config/config_store.cpp
         src/docs/docs_service.cpp
@@ -259,6 +260,23 @@ if (BUILD_TESTING)
         target_link_libraries(network-scan-utils-test PRIVATE ws2_32)
     endif ()
     add_test(NAME network-scan-utils-test COMMAND network-scan-utils-test)
+
+    add_executable(backup-service-test
+            tests/backup_service_test.cpp
+            src/backup/backup_service.cpp
+            src/config/config_store.cpp
+            src/netdebug/http_debug_service.cpp
+            src/logging/logger.cpp)
+    target_include_directories(backup-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(backup-service-test
+            PRIVATE
+            CURL::libcurl
+            nlohmann_json::nlohmann_json
+            unofficial::sqlite3::sqlite3
+            OpenSSL::Crypto
+            ZLIB::ZLIB
+            Threads::Threads)
+    add_test(NAME backup-service-test COMMAND backup-service-test)
 endif ()
 
 if (WIN32)

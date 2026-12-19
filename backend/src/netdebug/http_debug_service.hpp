@@ -57,6 +57,7 @@ class HttpDebugService
     bool DeleteEnvironment(const std::string& id);
 
     nlohmann::json ImportWorkspace(const nlohmann::json& payload);
+    nlohmann::json ReplaceWorkspace(const nlohmann::json& payload);
 
     // History
     nlohmann::json ListHistory(int limit = 100);

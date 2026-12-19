@@ -39,7 +39,7 @@ namespace spacestation
 {
 namespace
 {
-constexpr std::size_t kMaximumHttpRequestBodySize = 12ULL * 1024ULL * 1024ULL;
+constexpr std::size_t kMaximumHttpRequestBodySize = 128ULL * 1024ULL * 1024ULL;
 constexpr double kTlsCertificateReloadIntervalSeconds = 60.0;
 
 template <typename T, void (*Deleter)(T*)>
@@ -827,7 +827,14 @@ HttpServer::HttpServer(ConfigStore& config_store, AppConfig config)
           },
           std::filesystem::path(data_path_) / "ssh-monitor.db",
           true),
-      http_debug_service_(std::filesystem::path(data_path_) / "net-debug.db")
+      http_debug_service_(std::filesystem::path(data_path_) / "net-debug.db"),
+      backup_service_(
+          config_store,
+          http_debug_service_,
+          std::filesystem::path(data_path_),
+          {[this]() { terminal_plugin_service_.Reload(); }},
+          std::string(GetBuildInfo().version),
+          std::string(GetBuildInfo().platform))
 {
     try
     {
@@ -1516,6 +1523,276 @@ void HttpServer::RegisterRoutes()
             {
                 callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
             }
+        },
+        {drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/backup/summary",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse(backup_service_.GetSummary()));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/backup/export",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto passphrase = body.value("passphrase", std::string{});
+                std::vector<std::string> modules;
+                if (body.contains("modules") && body["modules"].is_array())
+                {
+                    for (const auto& item : body["modules"])
+                    {
+                        if (item.is_string()) modules.push_back(item.get<std::string>());
+                    }
+                }
+                const auto archive = backup_service_.CreateEncryptedBackup(passphrase, modules);
+                const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+                std::tm local_tm{};
+#ifdef _WIN32
+                localtime_s(&local_tm, &now);
+#else
+                localtime_r(&now, &local_tm);
+#endif
+                char fname[64]{};
+                std::snprintf(fname, sizeof(fname), "space-station-backup-%04d%02d%02d-%02d%02d%02d.ssbak",
+                              local_tm.tm_year + 1900, local_tm.tm_mon + 1, local_tm.tm_mday,
+                              local_tm.tm_hour, local_tm.tm_min, local_tm.tm_sec);
+                auto response = drogon::HttpResponse::newHttpResponse();
+                response->setStatusCode(drogon::k200OK);
+                response->setContentTypeCode(drogon::CT_APPLICATION_OCTET_STREAM);
+                response->addHeader("Content-Disposition", std::string("attachment; filename=\"") + fname + "\"");
+                response->addHeader("Cache-Control", "no-store");
+                response->setBody(archive);
+                callback(response);
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/backup/inspect",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                std::string archive_bytes;
+                std::string passphrase;
+                auto ct = req->getHeader("content-type");
+                std::transform(ct.begin(), ct.end(), ct.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (ct.find("multipart/form-data") != std::string::npos)
+                {
+                    drogon::MultiPartParser parser;
+                    if (parser.parse(req) != 0)
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "无效的上传表单数据。"}}, drogon::k400BadRequest));
+                        return;
+                    }
+                    passphrase = parser.getParameter<std::string>("passphrase");
+                    const auto& files = parser.getFiles();
+                    if (files.empty())
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "请选择 .ssbak 备份文件。"}}, drogon::k400BadRequest));
+                        return;
+                    }
+                    archive_bytes.assign(files[0].fileData(), files[0].fileLength());
+                }
+                else
+                {
+                    nlohmann::json body;
+                    if (!ParseJsonBody(req, body, callback)) return;
+                    passphrase = body.value("passphrase", std::string{});
+                    const auto snapshot_name = body.value("snapshotFilename", std::string{});
+                    const auto snap = backup_service_.ReadLocalSnapshot(snapshot_name);
+                    if (!snap.has_value())
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "未找到指定的本机备份快照。"}}, drogon::k404NotFound));
+                        return;
+                    }
+                    archive_bytes = std::move(snap->second);
+                }
+                callback(JsonResponse(backup_service_.InspectEncryptedBackup(archive_bytes, passphrase)));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/backup/restore",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                std::string archive_bytes;
+                std::string passphrase;
+                std::vector<std::string> modules;
+                std::string mode = "replace";
+
+                auto ct = req->getHeader("content-type");
+                std::transform(ct.begin(), ct.end(), ct.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (ct.find("multipart/form-data") != std::string::npos)
+                {
+                    drogon::MultiPartParser parser;
+                    if (parser.parse(req) != 0)
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "无效的上传表单数据。"}}, drogon::k400BadRequest));
+                        return;
+                    }
+                    passphrase = parser.getParameter<std::string>("passphrase");
+                    const auto mode_param = parser.getParameter<std::string>("mode");
+                    if (!mode_param.empty()) mode = mode_param;
+                    const auto modules_text = parser.getParameter<std::string>("modules");
+                    if (!modules_text.empty())
+                    {
+                        const auto parsed = nlohmann::json::parse(modules_text, nullptr, false);
+                        if (parsed.is_array())
+                        {
+                            for (const auto& m : parsed)
+                            {
+                                if (m.is_string()) modules.push_back(m.get<std::string>());
+                            }
+                        }
+                    }
+                    const auto& files = parser.getFiles();
+                    if (files.empty())
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "请选择 .ssbak 备份文件。"}}, drogon::k400BadRequest));
+                        return;
+                    }
+                    archive_bytes.assign(files[0].fileData(), files[0].fileLength());
+                }
+                else
+                {
+                    nlohmann::json body;
+                    if (!ParseJsonBody(req, body, callback)) return;
+                    passphrase = body.value("passphrase", std::string{});
+                    mode = body.value("mode", std::string("replace"));
+                    if (body.contains("modules") && body["modules"].is_array())
+                    {
+                        for (const auto& m : body["modules"])
+                        {
+                            if (m.is_string()) modules.push_back(m.get<std::string>());
+                        }
+                    }
+                    const auto snapshot_name = body.value("snapshotFilename", std::string{});
+                    const auto snap = backup_service_.ReadLocalSnapshot(snapshot_name);
+                    if (!snap.has_value())
+                    {
+                        callback(JsonResponse({{"ok", false}, {"message", "未找到指定的本机备份快照。"}}, drogon::k404NotFound));
+                        return;
+                    }
+                    archive_bytes = std::move(snap->second);
+                }
+
+                const auto result = backup_service_.RestoreEncryptedBackup(archive_bytes, passphrase, modules, mode);
+                callback(JsonResponse(result));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/backup/snapshots",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto passphrase = body.value("passphrase", std::string{});
+                const auto label = body.value("label", std::string{});
+                std::vector<std::string> modules;
+                if (body.contains("modules") && body["modules"].is_array())
+                {
+                    for (const auto& item : body["modules"])
+                    {
+                        if (item.is_string()) modules.push_back(item.get<std::string>());
+                    }
+                }
+                auto res = backup_service_.SaveLocalSnapshot(passphrase, modules, label);
+                res["snapshots"] = backup_service_.ListLocalSnapshots()["snapshots"];
+                callback(JsonResponse(res));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/backup/snapshots/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& filename) {
+            if (!RequireSecureRequest(req, callback)) return;
+            const auto snap = backup_service_.ReadLocalSnapshot(filename);
+            if (!snap.has_value())
+            {
+                callback(JsonResponse({{"ok", false}, {"message", "快照文件不存在。"}}, drogon::k404NotFound));
+                return;
+            }
+            auto response = drogon::HttpResponse::newHttpResponse();
+            response->setStatusCode(drogon::k200OK);
+            response->setContentTypeCode(drogon::CT_APPLICATION_OCTET_STREAM);
+            response->addHeader("Content-Disposition", "attachment; filename=\"" + snap->first + "\"");
+            response->addHeader("Cache-Control", "no-store");
+            response->setBody(snap->second);
+            callback(response);
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/backup/snapshots/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& filename) {
+            if (!RequireSecureRequest(req, callback)) return;
+            if (!backup_service_.DeleteLocalSnapshot(filename))
+            {
+                callback(JsonResponse({{"ok", false}, {"message", "快照文件不存在或无法删除。"}}, drogon::k404NotFound));
+                return;
+            }
+            callback(JsonResponse({{"ok", true}, {"snapshots", backup_service_.ListLocalSnapshots()["snapshots"]}}));
         },
         {drogon::Delete});
 

@@ -468,7 +468,7 @@
 import type { Terminal } from "@xterm/xterm";
 import { AddOutline, CloseOutline } from "@vicons/ionicons5";
 import { NButton, NConfigProvider, NDropdown, NIcon, NInput, useDialog, useMessage } from "naive-ui";
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";
 import {
@@ -889,6 +889,14 @@ async function handleCredentialDeleted(deletedId: string) {
 }
 
 function openHostFromRoute() {
+  const hostId = typeof route.query.hostId === "string" ? route.query.hostId.trim() : "";
+  if (hostId) {
+    const byId = hosts.value.find((item) => item.id === hostId);
+    if (byId) {
+      openCredentials(byId);
+      return;
+    }
+  }
   const host = typeof route.query.host === "string" ? route.query.host.trim() : "";
   if (!host) return;
   const protocol = route.query.protocol === "telnet" ? "telnet" : "ssh";
@@ -910,6 +918,15 @@ function openHostFromRoute() {
     hostDraft.skipHostKeyCheck = false;
   }
 }
+
+watch(
+  () => route.query.hostId,
+  (nextHostId) => {
+    if (typeof nextHostId === "string" && nextHostId.trim() && hosts.value.length > 0) {
+      openHostFromRoute();
+    }
+  },
+);
 
 async function toggleHostFavorite(host: SshHost) {
   const previous = Boolean(host.favorite);

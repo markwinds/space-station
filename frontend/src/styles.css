@@ -305,6 +305,54 @@ html.is-pwa-standalone .workspace.workspace--without-topbar:not(.workspace--full
   flex: 0 0 auto;
 }
 
+.topbar-shortcut-kbd {
+  margin-left: 2px;
+  padding: 1px 6px;
+  border: 1px solid rgba(21, 50, 67, 0.16);
+  border-radius: 5px;
+  background: rgba(241, 245, 249, 0.9);
+  color: #516678;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.tool-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.tool-header-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid rgba(21, 50, 67, 0.14);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.78);
+  color: #2b4252;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 140ms ease;
+}
+
+.tool-header-btn:hover {
+  border-color: rgba(21, 50, 67, 0.34);
+  background: #ffffff;
+  color: #153243;
+}
+
+.tool-header-kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  opacity: 0.78;
+}
+
 .topbar-action.router-link-active {
   border-color: rgba(21, 50, 67, 0.34);
   background: #153243;
@@ -804,7 +852,8 @@ html.is-pwa-standalone .workspace.workspace--without-topbar:not(.workspace--full
   }
 
   .brand-block p,
-  .topbar-action-label {
+  .topbar-action-label,
+  .topbar-shortcut-kbd {
     display: none;
   }
 
@@ -935,3 +984,4 @@ html.is-pwa-standalone .workspace.workspace--without-topbar:not(.workspace--full
 :where(.ssh-app, .serial-app, .terminal-dialog) :where(*)::-webkit-scrollbar-corner {
   background: transparent;
 }
+
