@@ -1,6 +1,7 @@
 <template>
   <n-modal
     :show="show"
+    :class="{ 'terminal-dialog': dark }"
     preset="card"
     :title="editingProfile ? '编辑 AI 模型配置' : '添加 AI 模型配置'"
     style="width: min(560px, calc(100vw - 24px))"
@@ -191,6 +192,7 @@ const providerOptions = [{ label: "OpenAI 兼容接口", value: "openai-compatib
 const props = defineProps<{
   show: boolean;
   editingProfile?: AiProfile | null;
+  dark?: boolean;
 }>();
 
 const emit = defineEmits<{

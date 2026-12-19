@@ -1548,6 +1548,243 @@ export async function stopSshPortForward(id: string): Promise<void> {
   await api.delete(`/tools/ssh/forwards/${encodeURIComponent(id)}`);
 }
 
+export interface SshMonitorCpuTicks {
+  id: string;
+  user: number;
+  system: number;
+  iowait: number;
+  idle: number;
+  steal: number;
+  total: number;
+}
+
+export interface SshMonitorProcessSample {
+  pid: number;
+  matchTag: string;
+  matchedPattern: string;
+  comm: string;
+  cmdline: string;
+  cpuTicks: number;
+  rssKiB: number;
+  vmSizeKiB: number;
+  threads: number;
+  fdReadable: boolean;
+  fdCount: number;
+  fdSoftLimit: number;
+  fdHardLimit: number;
+}
+
+export interface SshMonitorSampleResponse {
+  supported: boolean;
+  os?: string;
+  message?: string;
+  timestampMs: number;
+  host?: {
+    hostname: string;
+    kernel: string;
+    arch: string;
+    uptimeSeconds: number;
+    load1: number;
+    load5: number;
+    load15: number;
+  };
+  cpu?: {
+    total: SshMonitorCpuTicks;
+    cores: SshMonitorCpuTicks[];
+  };
+  memory?: {
+    totalKiB: number;
+    availableKiB: number;
+    usedKiB: number;
+    freeKiB: number;
+    buffersKiB: number;
+    cachedKiB: number;
+    swapTotalKiB: number;
+    swapUsedKiB: number;
+  };
+  systemFd?: {
+    allocated: number;
+    free: number;
+    max: number;
+  };
+  processes?: SshMonitorProcessSample[];
+}
+
+export interface SshMonitorProcessListItem {
+  pid: number;
+  comm: string;
+  cmdline: string;
+  rssKiB: number;
+  threads: number;
+  fdReadable: boolean;
+  fdCount: number;
+}
+
+export interface SshMonitorProcessListResponse {
+  supported: boolean;
+  os?: string;
+  processes: SshMonitorProcessListItem[];
+}
+
+export interface SshMonitorFdDetailResponse {
+  found: boolean;
+  permissionDenied?: boolean;
+  pid: number;
+  comm?: string;
+  total?: number;
+  sampled?: number;
+  truncated?: boolean;
+  softLimit?: number;
+  hardLimit?: number;
+  message?: string;
+  categories?: {
+    socket: number;
+    pipe: number;
+    anon_inode: number;
+    device: number;
+    file: number;
+    deleted: number;
+  };
+  topTargets?: Array<{ target: string; count: number }>;
+}
+
+export async function fetchSshMonitorSample(payload: {
+  hostId: string;
+  pids?: number[];
+  processPatterns?: string[];
+}): Promise<SshMonitorSampleResponse> {
+  const { data } = await api.post<SshMonitorSampleResponse>("/tools/ssh/monitor/sample", payload, { timeout: 15000 });
+  return data;
+}
+
+export async function fetchSshMonitorProcesses(payload: {
+  hostId: string;
+  query?: string;
+}): Promise<SshMonitorProcessListResponse> {
+  const { data } = await api.post<SshMonitorProcessListResponse>("/tools/ssh/monitor/processes", payload, { timeout: 18000 });
+  return data;
+}
+
+export async function fetchSshMonitorFdDetail(payload: {
+  hostId: string;
+  pid: number;
+}): Promise<SshMonitorFdDetailResponse> {
+  const { data } = await api.post<SshMonitorFdDetailResponse>("/tools/ssh/monitor/fd-detail", payload, { timeout: 15000 });
+  return data;
+}
+
+export interface SshMonitorConfig {
+  hostId: string;
+  enabled: boolean;
+  intervalSeconds: number;
+  retentionHours: number;
+  pids: number[];
+  processPatterns: string[];
+  updatedAtMs: number;
+}
+
+export interface SshMonitorCollectorStatus {
+  running: boolean;
+  lastSampleMs: number;
+  lastError: string;
+  consecutiveErrors: number;
+  hostMeta?: {
+    hostname?: string;
+    kernel?: string;
+    arch?: string;
+    uptimeSeconds?: number;
+    load1?: number;
+    load5?: number;
+    load15?: number;
+  };
+}
+
+export interface SshMonitorStorageStats {
+  sampleCount: number;
+  oldestSampleMs: number;
+  newestSampleMs: number;
+}
+
+export interface SshMonitorConfigResponse {
+  config: SshMonitorConfig;
+  status: SshMonitorCollectorStatus;
+  storage: SshMonitorStorageStats;
+}
+
+export interface SshMonitorHistoryProcessPoint {
+  pid: number;
+  comm: string;
+  cmdline?: string;
+  matchedPattern?: string;
+  fdReadable: boolean;
+  fdCount: number;
+  fdSoftLimit: number;
+  fdHardLimit: number;
+  rssKiB: number;
+  threads: number;
+  cpuPct: number | null;
+}
+
+export interface SshMonitorHistoryPoint {
+  tsMs: number;
+  cpuTotal: number | null;
+  cpuUser: number | null;
+  cpuSys: number | null;
+  cpuIowait: number | null;
+  cores: Record<string, number>;
+  memTotalKiB: number;
+  memUsedKiB: number;
+  memAvailKiB: number;
+  memCachedKiB: number;
+  swapTotalKiB: number;
+  swapUsedKiB: number;
+  sysFdAlloc: number;
+  sysFdMax: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  uptimeSec: number;
+  processes: SshMonitorHistoryProcessPoint[];
+}
+
+export interface SshMonitorHistoryResponse extends SshMonitorConfigResponse {
+  totalInRange: number;
+  points: SshMonitorHistoryPoint[];
+}
+
+export async function fetchSshMonitorConfig(hostId: string): Promise<SshMonitorConfigResponse> {
+  const { data } = await api.get<SshMonitorConfigResponse>("/tools/ssh/monitor/config", { params: { hostId } });
+  return data;
+}
+
+export async function saveSshMonitorConfig(payload: {
+  hostId: string;
+  enabled?: boolean;
+  intervalSeconds?: number;
+  retentionHours?: number;
+  pids?: number[];
+  processPatterns?: string[];
+}): Promise<SshMonitorConfigResponse> {
+  const { data } = await api.put<SshMonitorConfigResponse>("/tools/ssh/monitor/config", payload);
+  return data;
+}
+
+export async function fetchSshMonitorHistory(payload: {
+  hostId: string;
+  rangeMinutes?: number;
+  fromMs?: number;
+  toMs?: number;
+  maxPoints?: number;
+}): Promise<SshMonitorHistoryResponse> {
+  const { data } = await api.post<SshMonitorHistoryResponse>("/tools/ssh/monitor/history", payload, { timeout: 15000 });
+  return data;
+}
+
+export async function clearSshMonitorHistory(hostId: string): Promise<{ ok: boolean; deleted: number }> {
+  const { data } = await api.delete<{ ok: boolean; deleted: number }>("/tools/ssh/monitor/history", { params: { hostId } });
+  return data;
+}
+
 export async function fetchTransferState(): Promise<TransferState> {
   const { data } = await api.get<TransferState>("/tools/transfer/state");
   return data;

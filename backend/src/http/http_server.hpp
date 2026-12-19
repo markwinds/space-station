@@ -10,6 +10,7 @@
 #include "serial/serial_service.hpp"
 #include "serial/browser_serial_share_service.hpp"
 #include "ssh/sftp_service.hpp"
+#include "ssh/ssh_monitor_service.hpp"
 #include "telnet/telnet_websocket.hpp"
 #include "transfer/transfer_manager.hpp"
 
@@ -70,6 +71,7 @@ class HttpServer
     serial::BrowserSerialShareService browser_serial_share_service_;
     files::FileManagerService file_manager_service_;
     ssh::SftpService sftp_service_;
+    ssh::SshMonitorService ssh_monitor_service_;
     std::shared_ptr<serial::SerialWebSocketController> serial_websocket_controller_;
     std::shared_ptr<serial::BrowserSerialShareWebSocketController> browser_serial_share_websocket_controller_;
     std::shared_ptr<ssh::SshWebSocketController> ssh_websocket_controller_;

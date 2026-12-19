@@ -325,6 +325,7 @@
     <ai-profile-editor-modal
       v-model:show="profileModalOpen"
       :editing-profile="editingProfile"
+      dark
       @saved="handleProfileSaved"
     />
   </aside>
@@ -882,7 +883,21 @@ function continueFromInline(payload: { prompt: string; reply: string; model?: st
   scrollToBottom(true);
 }
 
+async function askPrompt(prompt: string) {
+  const trimmed = prompt.trim();
+  if (!trimmed) return;
+  if (profiles.value.length === 0) {
+    await loadProfiles();
+  }
+  if (profiles.value.length > 0 && !streaming.value) {
+    await sendMessage(trimmed, { skipExtraContext: true, customContextBadge: "附带设备监测快照" });
+  } else {
+    draft.value = trimmed;
+  }
+}
+
 defineExpose({
+  askPrompt,
   askWithSelection,
   continueFromInline,
 });

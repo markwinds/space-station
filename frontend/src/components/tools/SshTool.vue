@@ -114,8 +114,19 @@
           </n-dropdown>
           <div class="ssh-pane-switch">
             <button type="button" :class="{ active: activePane === 'terminal' }" @click="showTerminalPane">终端</button>
-            <button v-if="!isTelnet(activeTab.host)" class="ssh-pane-switch-split" type="button" :class="{ active: activePane === 'split' }" title="终端与 SFTP 文件同屏对照" @click="showSplitSftpPane">同屏</button>
             <button v-if="!isTelnet(activeTab.host)" type="button" :class="{ active: activePane === 'sftp' }" @click="showSftpPane">文件</button>
+            <button v-if="!isTelnet(activeTab.host)" type="button" :class="{ active: activePane === 'monitor' }" title="实时监测设备 CPU 核心、内存与进程 FD" @click="showMonitorPane">监测</button>
+            <button
+              v-if="!isTelnet(activeTab.host) && activePane !== 'terminal'"
+              class="ssh-pane-switch-split ssh-pane-switch-side"
+              type="button"
+              :class="{ active: sideBySidePane }"
+              :aria-pressed="sideBySidePane"
+              :title="sideBySidePane ? '当前为与终端分屏对照，点击切换全屏' : '点击与终端左右同屏对照'"
+              @click="toggleSideBySidePane"
+            >
+              同屏
+            </button>
           </div>
         </div>
       </div>
@@ -157,7 +168,9 @@
       <div v-show="tabs.length > 0" class="ssh-workspace-stage">
       <div
         class="ssh-workspace-body"
-        :class="{ 'ssh-workspace-body--split': activePane === 'split' }"
+        :class="{
+          'ssh-workspace-body--split': isSideBySideActive,
+        }"
       >
         <div v-show="isTerminalPaneVisible" class="ssh-terminal-column">
           <div
@@ -306,8 +319,18 @@
           :key="`sftp-${tab.id}`"
           class="ssh-sftp-pane"
           :host="tab.host"
-          :compact="activePane === 'split'"
+          :compact="isSideBySideActive"
           @request-credentials="requestPersistentCredentials(tab.host)"
+        />
+        <ssh-monitor-panel
+          v-for="tab in openedMonitorTabs"
+          v-show="tab.id === activeTabId && isMonitorPaneVisible"
+          :key="`monitor-${tab.id}`"
+          class="ssh-monitor-pane"
+          :host="tab.host"
+          :active="tab.id === activeTabId && isMonitorPaneVisible"
+          @request-credentials="requestPersistentCredentials(tab.host)"
+          @ask-ai="handleMonitorAskAi"
         />
       </div>
       <terminal-ai-drawer
@@ -461,6 +484,7 @@ import {
 import { writeClipboard } from "@/utils/clipboard";
 import type { CommandSnippet } from "@/utils/commandSnippets";
 import SftpPanel from "./SftpPanel.vue";
+import SshMonitorPanel from "./ssh/SshMonitorPanel.vue";
 import TerminalActionBar from "../terminal/TerminalActionBar.vue";
 import TerminalAiDrawer from "../terminal/TerminalAiDrawer.vue";
 import TerminalAiInlineBar from "../terminal/TerminalAiInlineBar.vue";
@@ -541,12 +565,17 @@ const proxies = ref<SshProxyProfile[]>([]);
 const tabs = ref<TerminalTab[]>([]);
 const activeTabId = ref("");
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId.value));
-const activePane = ref<"terminal" | "split" | "sftp">("terminal");
-const isTerminalPaneVisible = computed(() => activePane.value === "terminal" || activePane.value === "split");
-const isSftpPaneVisible = computed(() => activePane.value === "sftp" || activePane.value === "split");
+const activePane = ref<"terminal" | "sftp" | "monitor">("terminal");
+const sideBySidePane = ref(localStorage.getItem("space-station:ssh-side-by-side") !== "false");
+const isSideBySideActive = computed(() => activePane.value !== "terminal" && sideBySidePane.value);
+const isTerminalPaneVisible = computed(() => activePane.value === "terminal" || isSideBySideActive.value);
+const isSftpPaneVisible = computed(() => activePane.value === "sftp");
+const isMonitorPaneVisible = computed(() => activePane.value === "monitor");
 const showMobileCommandPanel = ref(false);
 const openedSftpTabIds = ref<string[]>([]);
 const openedSftpTabs = computed(() => tabs.value.filter((tab) => !isTelnet(tab.host) && openedSftpTabIds.value.includes(tab.id)));
+const openedMonitorTabIds = ref<string[]>([]);
+const openedMonitorTabs = computed(() => tabs.value.filter((tab) => !isTelnet(tab.host) && openedMonitorTabIds.value.includes(tab.id)));
 
 const terminalSplit = useTerminalSplit(activeTabId, () => tabs.value.map((tab) => tab.id), "space-station:ssh-terminal-split");
 const terminalSplitContainerRef = terminalSplit.containerRef;
@@ -975,7 +1004,7 @@ async function deleteHost() {
   const confirmed = await new Promise<boolean>((resolve) => {
     dialog.warning({
       title: "删除远程主机",
-      content: `确定删除远程主机“${hostDraft.name}”吗？凭据库中的共享凭据会保留。`,
+      content: `确定删除远程主机“${hostDraft.name}”吗？该主机的持久化监测数据与后台采集任务会同步删除，凭据库中的共享凭据会保留。`,
       positiveText: "删除",
       negativeText: "取消",
       onPositiveClick: () => resolve(true),
@@ -990,7 +1019,11 @@ async function deleteHost() {
     const next = hosts.value.filter((host) => host.id !== removedId);
     await enqueueHostSave(next);
     hosts.value = next;
-    if (removedId) credentialCache.delete(removedId);
+    if (removedId) {
+      credentialCache.delete(removedId);
+      localStorage.removeItem(`space-station:ssh-monitor:cores:${removedId}`);
+      localStorage.removeItem(`space-station:ssh-monitor:watch:${removedId}`);
+    }
     showHostEditor.value = false;
     void Promise.all([loadCredentials(), loadProxies()]);
   } catch (error) {
@@ -1524,6 +1557,7 @@ function activateTab(id: string) {
   if (selected && isTelnet(selected.host)) activePane.value = "terminal";
   activeTabId.value = id;
   if (isSftpPaneVisible.value && !openedSftpTabIds.value.includes(id)) openedSftpTabIds.value.push(id);
+  if (isMonitorPaneVisible.value && !openedMonitorTabIds.value.includes(id)) openedMonitorTabIds.value.push(id);
   nextTick(() => {
     const tab = tabs.value.find((item) => item.id === id);
     if (isTerminalPaneVisible.value) {
@@ -1756,22 +1790,34 @@ function showTerminalPane() {
   });
 }
 
-function showSplitSftpPane() {
-  const tab = activeTab.value;
-  if (!tab || isTelnet(tab.host)) return;
-  if (!openedSftpTabIds.value.includes(tab.id)) openedSftpTabIds.value.push(tab.id);
-  activePane.value = "split";
-  nextTick(() => {
-    tab.terminalView?.fit();
-    sendResize(tab);
-  });
-}
-
 function showSftpPane() {
   const tab = activeTab.value;
   if (!tab || isTelnet(tab.host)) return;
   if (!openedSftpTabIds.value.includes(tab.id)) openedSftpTabIds.value.push(tab.id);
   activePane.value = "sftp";
+  if (sideBySidePane.value) fitVisibleTerminals();
+}
+
+function showMonitorPane() {
+  const tab = activeTab.value;
+  if (!tab || isTelnet(tab.host)) return;
+  if (!openedMonitorTabIds.value.includes(tab.id)) openedMonitorTabIds.value.push(tab.id);
+  activePane.value = "monitor";
+  if (sideBySidePane.value) fitVisibleTerminals();
+}
+
+function toggleSideBySidePane() {
+  sideBySidePane.value = !sideBySidePane.value;
+  localStorage.setItem("space-station:ssh-side-by-side", String(sideBySidePane.value));
+  fitVisibleTerminals();
+}
+
+function handleMonitorAskAi(prompt: string) {
+  showAiDrawer.value = true;
+  fitVisibleTerminals();
+  void nextTick(() => {
+    void aiDrawerRef.value?.askPrompt(prompt);
+  });
 }
 
 function reconnectTab(tab: TerminalTab) {
@@ -2077,6 +2123,7 @@ function closeTab(id: string) {
   const wasActive = activeTabId.value === id;
   const [tab] = tabs.value.splice(index, 1);
   openedSftpTabIds.value = openedSftpTabIds.value.filter((tabId) => tabId !== id);
+  openedMonitorTabIds.value = openedMonitorTabIds.value.filter((tabId) => tabId !== id);
   disposeTab(tab);
   if (wasActive) {
     const nextTab = tabs.value[Math.min(index, tabs.value.length - 1)];
@@ -2085,6 +2132,8 @@ function closeTab(id: string) {
       activePane.value = "terminal";
     } else if (isSftpPaneVisible.value && activeTabId.value && !openedSftpTabIds.value.includes(activeTabId.value)) {
       openedSftpTabIds.value.push(activeTabId.value);
+    } else if (isMonitorPaneVisible.value && activeTabId.value && !openedMonitorTabIds.value.includes(activeTabId.value)) {
+      openedMonitorTabIds.value.push(activeTabId.value);
     }
   }
 }
@@ -2185,6 +2234,8 @@ function disposeTab(tab: TerminalTab) {
 .ssh-pane-switch button:hover, .ssh-pane-switch button:focus { background: #202b32; color: #f4f9fb; outline: none; }
 .ssh-pane-switch button:focus-visible { box-shadow: inset 0 0 0 1px #9bc7c4; }
 .ssh-pane-switch button.active { background: #2b3a42; color: #dce4e9; }
+.ssh-pane-switch .ssh-pane-switch-side { margin-left: 4px; padding-left: 8px; border-left: 1px solid #2b3740; border-radius: 0 4px 4px 0; color: #8ba3af; }
+.ssh-pane-switch .ssh-pane-switch-side.active { background: #234443; color: #b7ece8; }
 .ssh-split-trigger { display: inline-flex; }
 .ssh-search-bar { top: 47px; }
 .ssh-status-text { align-self: center; max-width: 220px; padding: 2px 6px; overflow: hidden; border: 1px solid #3c4851; border-radius: 4px; color: #8c9aa4; font: 10px/1.4 monospace; text-overflow: ellipsis; white-space: nowrap; }
@@ -2197,7 +2248,8 @@ function disposeTab(tab: TerminalTab) {
 .ssh-workspace-stage { min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .ssh-workspace-body { flex: 1 1 auto; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .ssh-workspace-body--split { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.95fr); }
-.ssh-workspace-body--split .ssh-sftp-pane { border-left: 1px solid #2b3943; }
+.ssh-workspace-body--split .ssh-sftp-pane,
+.ssh-workspace-body--split .ssh-monitor-pane { border-left: 1px solid #2b3943; }
 .ssh-terminal-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: #101418; }
 .ssh-terminal-split { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: #101418; }
 .ssh-terminal-pane { position: absolute; inset: 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -2276,6 +2328,7 @@ function disposeTab(tab: TerminalTab) {
   .ssh-terminal-split.is-split .ssh-terminal-pane:not(.focused) { visibility: hidden; pointer-events: none; }
   .ssh-pane-switch-split { display: none; }
   .ssh-workspace-body--split { grid-template-columns: minmax(0, 1fr); }
+  .ssh-workspace-body--split .ssh-terminal-column { display: none !important; }
   .ssh-shared-command-panel:not(.is-mobile-visible) { display: none; }
   .ssh-terminal-divider { display: none !important; }
   .ssh-command-editor { grid-template-columns: minmax(0, 1fr) auto 64px; gap: 6px; }

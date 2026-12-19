@@ -1301,7 +1301,8 @@ struct SftpService::ConnectionPool
         TimePoint last_used{};
     };
 
-    explicit ConnectionPool(ConfigStore& store) : store_(store)
+    explicit ConnectionPool(ConfigStore& store, bool initialize_sftp = true)
+        : store_(store), initialize_sftp_(initialize_sftp)
     {
         reaper_ = std::jthread([this](std::stop_token stop_token) { RunMaintenance(stop_token); });
     }
@@ -1347,7 +1348,7 @@ struct SftpService::ConnectionPool
             {
                 return;
             }
-            entry->connection = std::make_unique<Connection>(OpenConnection(store_, host_id));
+            entry->connection = std::make_unique<Connection>(OpenConnection(store_, host_id, initialize_sftp_));
             entry->configuration_revision = revision;
             entry->last_used = Clock::now();
             const auto msg = "SFTP pooled connection prewarmed: host=" + host_id;
@@ -1381,7 +1382,7 @@ struct SftpService::ConnectionPool
             const auto reused = static_cast<bool>(entry->connection);
             if (!entry->connection)
             {
-                entry->connection = std::make_unique<Connection>(OpenConnection(store_, host_id));
+                entry->connection = std::make_unique<Connection>(OpenConnection(store_, host_id, initialize_sftp_));
                 entry->configuration_revision = revision;
                 const auto opened_message = "SFTP pooled connection opened: host=" + host_id;
                 logI(opened_message.c_str());
@@ -1480,6 +1481,7 @@ struct SftpService::ConnectionPool
     }
 
     ConfigStore& store_;
+    bool initialize_sftp_ = true;
     std::mutex entries_mutex_;
     std::unordered_map<std::string, std::shared_ptr<Entry>> entries_;
     std::mutex prewarm_mutex_;
@@ -1492,8 +1494,9 @@ struct SftpService::ConnectionPool
 
 SftpService::SftpService(ConfigStore& config_store)
     : config_store_(config_store),
-      connection_pool_(std::make_unique<ConnectionPool>(config_store)),
-      async_executor_(std::make_unique<AsyncExecutor>(4))
+      connection_pool_(std::make_unique<ConnectionPool>(config_store, true)),
+      exec_pool_(std::make_unique<ConnectionPool>(config_store, false)),
+      async_executor_(std::make_unique<AsyncExecutor>(6))
 {
 }
 
@@ -1533,6 +1536,7 @@ SftpService::~SftpService()
     for (auto& [_, task] : uploads)
         if (task.thread.joinable()) task.thread.join();
 
+    exec_pool_.reset();
     connection_pool_.reset();
 }
 
@@ -2307,5 +2311,95 @@ nlohmann::json SftpService::ForwardState() const
                          {"message", status}});
     }
     return {{"forwards", items}};
+}
+
+SftpService::ExecResult SftpService::ExecCommand(const std::string& host_id,
+                                                 const std::string& command,
+                                                 int timeout_seconds) const
+{
+    constexpr std::size_t kMaxOutputBytes = 2ULL * 1024ULL * 1024ULL;
+    const auto timeout = std::chrono::seconds(std::clamp(timeout_seconds, 3, 60));
+
+    return exec_pool_->Use(host_id, true, [&](Connection& connection) {
+        std::stop_token no_stop{};
+        auto* raw_channel = RunNonBlockingPtr<LIBSSH2_CHANNEL*>(
+            connection, no_stop, timeout, "打开 SSH 执行通道超时。", "操作已取消。",
+            [&] { return libssh2_channel_open_session(connection.session.get()); });
+        ChannelPtr channel(raw_channel);
+        if (!channel)
+        {
+            throw MakeSftpFailure(connection, libssh2_session_last_errno(connection.session.get()), "打开 SSH 执行通道失败");
+        }
+
+        const auto exec_rc = RunNonBlockingInt(
+            connection, no_stop, timeout, "执行远程命令超时。", "操作已取消。",
+            [&] { return libssh2_channel_exec(channel.get(), command.c_str()); });
+        if (exec_rc != 0)
+        {
+            throw MakeSftpFailure(connection, exec_rc, "执行远程命令失败");
+        }
+
+        ExecResult result;
+        std::array<char, 8192> buffer{};
+        const auto deadline = NewDeadline(timeout);
+        while (true)
+        {
+            CheckDeadline(no_stop, deadline, "读取远程命令输出超时。");
+            bool progressed = false;
+
+            const auto out_rc = libssh2_channel_read_ex(channel.get(), 0, buffer.data(), buffer.size());
+            if (out_rc > 0)
+            {
+                progressed = true;
+                if (result.stdout_text.size() < kMaxOutputBytes)
+                {
+                    const auto take = std::min<std::size_t>(static_cast<std::size_t>(out_rc),
+                                                            kMaxOutputBytes - result.stdout_text.size());
+                    result.stdout_text.append(buffer.data(), take);
+                }
+            }
+            else if (out_rc < 0 && out_rc != LIBSSH2_ERROR_EAGAIN)
+            {
+                throw MakeSftpFailure(connection, out_rc, "读取远程命令输出失败");
+            }
+
+            const auto err_rc = libssh2_channel_read_ex(channel.get(), SSH_EXTENDED_DATA_STDERR, buffer.data(), buffer.size());
+            if (err_rc > 0)
+            {
+                progressed = true;
+                if (result.stderr_text.size() < kMaxOutputBytes)
+                {
+                    const auto take = std::min<std::size_t>(static_cast<std::size_t>(err_rc),
+                                                            kMaxOutputBytes - result.stderr_text.size());
+                    result.stderr_text.append(buffer.data(), take);
+                }
+            }
+            else if (err_rc < 0 && err_rc != LIBSSH2_ERROR_EAGAIN)
+            {
+                throw MakeSftpFailure(connection, err_rc, "读取远程错误输出失败");
+            }
+
+            if (libssh2_channel_eof(channel.get()) == 1 && out_rc <= 0 && err_rc <= 0)
+            {
+                break;
+            }
+            if (!progressed)
+            {
+                MaybeSendKeepalive(connection);
+                WaitConnection(connection, 50);
+            }
+        }
+
+        const auto close_deadline = NewDeadline(kHandleCloseTimeout);
+        while (Clock::now() < close_deadline)
+        {
+            const auto close_rc = libssh2_channel_close(channel.get());
+            if (close_rc == 0) break;
+            if (close_rc != LIBSSH2_ERROR_EAGAIN) break;
+            WaitConnection(connection, 30);
+        }
+        result.exit_code = libssh2_channel_get_exit_status(channel.get());
+        return result;
+    });
 }
 } // namespace spacestation::ssh
