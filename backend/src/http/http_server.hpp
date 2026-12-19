@@ -5,6 +5,8 @@
 #include "config/config_store.hpp"
 #include "docs/docs_service.hpp"
 #include "files/file_manager_service.hpp"
+#include "netdebug/http_debug_service.hpp"
+#include "netdebug/net_debug_websocket.hpp"
 #include "network/network_scan_websocket.hpp"
 #include "plugins/terminal_plugin_service.hpp"
 #include "serial/serial_service.hpp"
@@ -72,11 +74,13 @@ class HttpServer
     files::FileManagerService file_manager_service_;
     ssh::SftpService sftp_service_;
     ssh::SshMonitorService ssh_monitor_service_;
+    netdebug::HttpDebugService http_debug_service_;
     std::shared_ptr<serial::SerialWebSocketController> serial_websocket_controller_;
     std::shared_ptr<serial::BrowserSerialShareWebSocketController> browser_serial_share_websocket_controller_;
     std::shared_ptr<ssh::SshWebSocketController> ssh_websocket_controller_;
     std::shared_ptr<telnet::TelnetWebSocketController> telnet_websocket_controller_;
     std::shared_ptr<network::NetworkScanWebSocketController> network_scan_websocket_controller_;
+    std::shared_ptr<netdebug::NetDebugWebSocketController> net_debug_websocket_controller_;
     std::thread server_thread_;
     std::atomic<bool> started_{false};
 };

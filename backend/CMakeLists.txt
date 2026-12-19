@@ -85,6 +85,9 @@ add_executable(space-station
         src/files/file_manager_service.cpp
         src/http/http_server.cpp
         src/logging/logger.cpp
+        src/netdebug/http_debug_service.cpp
+        src/netdebug/net_debug_websocket.cpp
+        src/network/network_scan_utils.cpp
         src/network/network_scan_websocket.cpp
         src/plugins/terminal_plugin_service.cpp
         src/serial/serial_baudrate_linux.cpp
@@ -233,6 +236,29 @@ if (BUILD_TESTING)
             unofficial::sqlite3::sqlite3
             Threads::Threads)
     add_test(NAME ssh-monitor-service-test COMMAND ssh-monitor-service-test)
+
+    add_executable(http-debug-service-test
+            tests/http_debug_service_test.cpp
+            src/netdebug/http_debug_service.cpp
+            src/logging/logger.cpp)
+    target_include_directories(http-debug-service-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(http-debug-service-test
+            PRIVATE
+            CURL::libcurl
+            nlohmann_json::nlohmann_json
+            unofficial::sqlite3::sqlite3
+            OpenSSL::Crypto
+            Threads::Threads)
+    add_test(NAME http-debug-service-test COMMAND http-debug-service-test)
+
+    add_executable(network-scan-utils-test
+            tests/network_scan_utils_test.cpp
+            src/network/network_scan_utils.cpp)
+    target_include_directories(network-scan-utils-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    if (WIN32)
+        target_link_libraries(network-scan-utils-test PRIVATE ws2_32)
+    endif ()
+    add_test(NAME network-scan-utils-test COMMAND network-scan-utils-test)
 endif ()
 
 if (WIN32)

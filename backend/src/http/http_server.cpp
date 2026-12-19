@@ -826,7 +826,8 @@ HttpServer::HttpServer(ConfigStore& config_store, AppConfig config)
               return sftp_service_.ExecCommand(host_id, command, timeout_seconds);
           },
           std::filesystem::path(data_path_) / "ssh-monitor.db",
-          true)
+          true),
+      http_debug_service_(std::filesystem::path(data_path_) / "net-debug.db")
 {
     try
     {
@@ -1005,6 +1006,7 @@ void HttpServer::Stop()
     ssh_websocket_controller_->StopAll();
     if (telnet_websocket_controller_) telnet_websocket_controller_->StopAll();
     if (network_scan_websocket_controller_) network_scan_websocket_controller_->StopAll();
+    if (net_debug_websocket_controller_) net_debug_websocket_controller_->StopAll();
     serial_service_.StopAll();
     browser_serial_share_service_.StopAll();
     terminal_plugin_service_.Stop();
@@ -1029,6 +1031,8 @@ void HttpServer::RegisterRoutes()
     drogon::app().registerController(telnet_websocket_controller_);
     network_scan_websocket_controller_ = std::make_shared<network::NetworkScanWebSocketController>();
     drogon::app().registerController(network_scan_websocket_controller_);
+    net_debug_websocket_controller_ = std::make_shared<netdebug::NetDebugWebSocketController>(http_debug_service_);
+    drogon::app().registerController(net_debug_websocket_controller_);
     drogon::app().registerHandler(
         "/api/tools/ssh/session/terminate",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
@@ -3148,6 +3152,258 @@ void HttpServer::RegisterRoutes()
             callback(response);
         },
         {drogon::Get, drogon::Put});
+
+    // --- Network Debug (Postman-like HTTP Client) ---
+    drogon::app().registerHandler(
+        "/api/tools/net-debug/send",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+
+            nlohmann::json payload;
+            std::vector<netdebug::UploadedFilePart> uploaded_files;
+
+            auto ct = req->getHeader("content-type");
+            std::transform(ct.begin(), ct.end(), ct.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (ct.find("multipart/form-data") != std::string::npos)
+            {
+                drogon::MultiPartParser parser;
+                if (parser.parse(req) != 0)
+                {
+                    callback(JsonResponse({{"ok", false}, {"error", "无效的 multipart 请求数据。"}},
+                                          drogon::k400BadRequest));
+                    return;
+                }
+                const auto payload_text = parser.getParameter<std::string>("payload");
+                payload = nlohmann::json::parse(payload_text, nullptr, false);
+                if (payload.is_discarded() || !payload.is_object())
+                {
+                    callback(JsonResponse({{"ok", false}, {"error", "payload 必须是合法的 JSON 对象。"}},
+                                          drogon::k400BadRequest));
+                    return;
+                }
+                for (const auto& file : parser.getFiles())
+                {
+                    netdebug::UploadedFilePart part;
+                    part.field_name = file.getItemName();
+                    part.filename = file.getFileName();
+                    part.data.assign(file.fileData(), file.fileLength());
+                    uploaded_files.push_back(std::move(part));
+                }
+            }
+            else
+            {
+                if (!ParseJsonBody(req, payload, callback)) return;
+            }
+
+            auto cb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+            auto payload_ptr = std::make_shared<nlohmann::json>(std::move(payload));
+            auto files_ptr = std::make_shared<std::vector<netdebug::UploadedFilePart>>(std::move(uploaded_files));
+
+            const bool launched = http_debug_service_.RunAsync([this, payload_ptr, files_ptr, cb]() {
+                try
+                {
+                    const auto result = http_debug_service_.ExecuteRequest(*payload_ptr, *files_ptr);
+                    (*cb)(JsonResponse(result));
+                }
+                catch (const std::exception& error)
+                {
+                    (*cb)(JsonResponse({{"ok", false}, {"error", error.what()}}));
+                }
+            });
+            if (!launched)
+            {
+                (*cb)(JsonResponse({{"ok", false}, {"error", "当前并发调试请求过多，请稍后再试。"}},
+                                   drogon::k503ServiceUnavailable));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/net-debug/cancel",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            const auto request_id = body.value("requestId", std::string{});
+            const bool cancelled = http_debug_service_.CancelRequest(request_id);
+            callback(JsonResponse({{"ok", true}, {"cancelled", cancelled}}));
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/net-debug/workspace",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse(http_debug_service_.GetWorkspace()));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/net-debug/collections",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            if (req->method() == drogon::Delete)
+            {
+                try
+                {
+                    const auto id = req->getParameter("id");
+                    const bool deleted = http_debug_service_.DeleteCollection(id);
+                    callback(JsonResponse({{"ok", true}, {"deleted", deleted}}));
+                }
+                catch (const std::exception& error)
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+                return;
+            }
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"collection", http_debug_service_.SaveCollection(body)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Post, drogon::Put, drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/net-debug/requests",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            if (req->method() == drogon::Delete)
+            {
+                try
+                {
+                    const auto id = req->getParameter("id");
+                    const bool deleted = http_debug_service_.DeleteRequest(id);
+                    callback(JsonResponse({{"ok", true}, {"deleted", deleted}}));
+                }
+                catch (const std::exception& error)
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+                return;
+            }
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"request", http_debug_service_.SaveRequest(body)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Post, drogon::Put, drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/net-debug/environments",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            if (req->method() == drogon::Delete)
+            {
+                try
+                {
+                    const auto id = req->getParameter("id");
+                    const bool deleted = http_debug_service_.DeleteEnvironment(id);
+                    callback(JsonResponse({{"ok", true}, {"deleted", deleted}}));
+                }
+                catch (const std::exception& error)
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+                }
+                return;
+            }
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"environment", http_debug_service_.SaveEnvironment(body)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Post, drogon::Put, drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/net-debug/import",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse(http_debug_service_.ImportWorkspace(body)));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/net-debug/history",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            if (req->method() == drogon::Delete)
+            {
+                try
+                {
+                    const auto id = req->getParameter("id");
+                    if (!id.empty())
+                    {
+                        const bool deleted = http_debug_service_.DeleteHistoryItem(id);
+                        callback(JsonResponse({{"ok", true}, {"deleted", deleted}}));
+                    }
+                    else
+                    {
+                        http_debug_service_.ClearHistory();
+                        callback(JsonResponse({{"ok", true}, {"cleared", true}}));
+                    }
+                }
+                catch (const std::exception& error)
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+                }
+                return;
+            }
+            try
+            {
+                int limit = 100;
+                const auto limit_str = req->getParameter("limit");
+                if (!limit_str.empty())
+                {
+                    try
+                    {
+                        limit = std::stoi(limit_str);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                callback(JsonResponse(http_debug_service_.ListHistory(limit)));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get, drogon::Delete});
 
     drogon::app().registerHandlerViaRegex(
         "^/web(?:/.*)?$",

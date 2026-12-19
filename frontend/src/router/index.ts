@@ -36,6 +36,7 @@ const TimeManagerTool = lazyTool(() => import("@/components/tools/TimeManagerToo
 const HabitTool = lazyTool(() => import("@/components/tools/HabitTool.vue"));
 const TransferTool = lazyTool(() => import("@/components/tools/TransferTool.vue"));
 const NetworkScanTool = lazyTool(() => import("@/components/tools/NetworkScanTool.vue"));
+const NetDebugTool = lazyTool(() => import("@/components/tools/NetDebugTool.vue"));
 const SshTool = lazyTool(() => import("@/components/tools/SshTool.vue"));
 const SerialTool = lazyTool(() => import("@/components/tools/SerialTool.vue"));
 const AuthenticatorTool = lazyTool(() => import("@/components/tools/AuthenticatorTool.vue"));
@@ -171,9 +172,22 @@ const router = createRouter({
       path: "/tools/network-scan",
       name: "network-scan",
       component: ToolView,
+      meta: { hideChrome: true },
       props: {
         tool: findTool("networkScan"),
         component: NetworkScanTool,
+        hideHeader: true,
+      },
+    },
+    {
+      path: "/tools/net-debug",
+      name: "net-debug",
+      component: ToolView,
+      meta: { hideChrome: true },
+      props: {
+        tool: findTool("netDebug"),
+        component: NetDebugTool,
+        hideHeader: true,
       },
     },
     {
