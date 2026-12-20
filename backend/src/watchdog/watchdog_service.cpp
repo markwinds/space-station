@@ -454,8 +454,10 @@ WatchdogService::WatchdogService(std::filesystem::path db_path, bool start_worke
         {
             if (m.enabled)
             {
-                const auto due = m.last_check_ms > 0 ? (m.last_check_ms + static_cast<std::int64_t>(m.interval_seconds) * 1000LL) : (now + 1500);
-                next_due_ms_[m.id] = std::max(now + 1000, due);
+                const std::int64_t due = m.last_check_ms > 0
+                                             ? (m.last_check_ms + static_cast<std::int64_t>(m.interval_seconds) * std::int64_t{1000})
+                                             : (now + 1500);
+                next_due_ms_[m.id] = std::max<std::int64_t>(now + 1000, due);
             }
         }
     }
