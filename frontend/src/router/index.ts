@@ -1,7 +1,5 @@
 import { defineAsyncComponent } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
-import CertificateTool from "@/components/tools/CertificateTool.vue";
-import RuntimeSettings from "@/components/settings/RuntimeSettings.vue";
 import HomeView from "@/views/HomeView.vue";
 import ToolView from "@/views/ToolView.vue";
 import { findTool, isLocalAccess, tools } from "@/tools";
@@ -50,6 +48,8 @@ const FileManagerTool = lazyTool(() => import("@/components/tools/FileManagerToo
 const DocsTool = lazyTool(() => import("@/components/tools/DocsTool.vue"));
 const ClipboardTool = lazyTool(() => import("@/components/tools/ClipboardTool.vue"));
 const VehicleLabTool = lazyTool(() => import("@/components/tools/VehicleLabTool.vue"));
+const CertificateTool = lazyTool(() => import("@/components/tools/CertificateTool.vue"));
+const RuntimeSettings = lazyTool(() => import("@/components/settings/RuntimeSettings.vue"));
 
 const router = createRouter({
   history: createWebHistory("/web/"),

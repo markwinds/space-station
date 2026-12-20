@@ -18,12 +18,61 @@ function inlineAppleTouchIcon(): Plugin {
   };
 }
 
+function resolveManualChunk(id: string): string | undefined {
+  const normalized = id.replace(/\\/g, "/");
+  if (!normalized.includes("/node_modules/")) {
+    return undefined;
+  }
+  if (
+    normalized.includes("/node_modules/vue/") ||
+    normalized.includes("/node_modules/@vue/") ||
+    normalized.includes("/node_modules/vue-router/")
+  ) {
+    return "vendor-vue";
+  }
+  if (normalized.includes("/node_modules/axios/")) {
+    return "vendor-axios";
+  }
+  if (
+    normalized.includes("/node_modules/vueuc/") ||
+    normalized.includes("/node_modules/vooks/") ||
+    normalized.includes("/node_modules/seemly/") ||
+    normalized.includes("/node_modules/css-render/") ||
+    normalized.includes("/node_modules/@css-render/") ||
+    normalized.includes("/node_modules/evtd/") ||
+    normalized.includes("/node_modules/treemate/")
+  ) {
+    return "vendor-naive-runtime";
+  }
+  if (normalized.includes("/node_modules/@xterm/")) {
+    return "vendor-xterm";
+  }
+  if (
+    normalized.includes("/node_modules/@tiptap/") ||
+    normalized.includes("/node_modules/prosemirror-") ||
+    normalized.includes("/node_modules/lowlight/") ||
+    normalized.includes("/node_modules/highlight.js/") ||
+    normalized.includes("/node_modules/marked/")
+  ) {
+    return "vendor-tiptap";
+  }
+  if (normalized.includes("/node_modules/mind-elixir/")) {
+    return "vendor-mind-elixir";
+  }
+  return undefined;
+}
+
 export default defineConfig(({ mode }) => ({
   build: {
     // esbuild 0.25 can drop xterm 6's local DECRQM enum declaration when
     // minifying the combined chunk, causing Vim's mode query to crash the
     // terminal parser with `ReferenceError: i is not defined`.
     minify: "terser",
+    rollupOptions: {
+      output: {
+        manualChunks: resolveManualChunk,
+      },
+    },
   },
   plugins: [
     vue(),

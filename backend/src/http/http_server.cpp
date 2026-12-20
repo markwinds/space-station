@@ -2,12 +2,14 @@
 
 #include "cert/certificate_service.hpp"
 #include "embedded_assets.hpp"
+#include "http/static_asset_utils.hpp"
 #include "logging/logger.hpp"
 #include "serial/serial_websocket.hpp"
 #include "serial/browser_serial_share_websocket.hpp"
 #include "ssh/ssh_websocket.hpp"
 #include "version/build_info.hpp"
 
+#include <drogon/utils/Utilities.h>
 #include <nlohmann/json.hpp>
 #include <openssl/bio.h>
 #include <openssl/bn.h>
@@ -28,7 +30,9 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <shared_mutex>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 #ifndef _WIN32
 #include <fcntl.h>
@@ -63,22 +67,6 @@ bool IsStaticAssetRequest(const std::string& path)
     return path.starts_with("/assets/") || path.starts_with("/drawio/");
 }
 
-bool ShouldRevalidateStaticAsset(const std::string& path)
-{
-    return path == "/index.html" || path == "/sw.js" || path == "/manifest.webmanifest" ||
-           path == "/drawio/index.html" || path == "/drawio/js/PreConfig.js";
-}
-
-bool ClientAcceptsGzip(const drogon::HttpRequestPtr& req)
-{
-    if (!req) return false;
-    auto header = req->getHeader("accept-encoding");
-    std::transform(header.begin(), header.end(), header.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return header.find("gzip") != std::string::npos;
-}
-
 std::string GunzipBuffer(const unsigned char* data, std::size_t size)
 {
     z_stream stream{};
@@ -103,6 +91,37 @@ std::string GunzipBuffer(const unsigned char* data, std::size_t size)
     return ret == Z_STREAM_END ? output : std::string{};
 }
 
+std::string GetOrCreateGzipFromBrotli(const std::string& cache_key, const EmbeddedAsset& asset)
+{
+    static std::shared_mutex cache_mutex;
+    static std::unordered_map<std::string, std::string> gzip_cache;
+
+    {
+        std::shared_lock lock(cache_mutex);
+        if (const auto it = gzip_cache.find(cache_key); it != gzip_cache.end())
+        {
+            return it->second;
+        }
+    }
+
+    const auto plain = drogon::utils::brotliDecompress(reinterpret_cast<const char*>(asset.data), asset.size);
+    if (plain.empty() && asset.size > 0)
+    {
+        return {};
+    }
+    auto gzipped = drogon::utils::gzipCompress(plain.data(), plain.size());
+    if (gzipped.empty() && !plain.empty())
+    {
+        return {};
+    }
+
+    {
+        std::unique_lock lock(cache_mutex);
+        auto [it, inserted] = gzip_cache.emplace(cache_key, std::move(gzipped));
+        return it->second;
+    }
+}
+
 drogon::ContentType StaticAssetContentType(const std::string& path)
 {
     const auto extension = std::filesystem::path(path).extension().string();
@@ -110,7 +129,7 @@ drogon::ContentType StaticAssetContentType(const std::string& path)
     {
         return drogon::CT_TEXT_HTML;
     }
-    if (extension == ".js")
+    if (extension == ".js" || extension == ".mjs")
     {
         return drogon::CT_TEXT_JAVASCRIPT;
     }
@@ -138,83 +157,118 @@ drogon::ContentType StaticAssetContentType(const std::string& path)
 }
 
 drogon::HttpResponsePtr BuildEmbeddedAssetResponse(const EmbeddedAsset& asset,
-                                                   const std::string& path,
-                                                   bool accepts_gzip,
+                                                   const std::string& canonical_path,
+                                                   const drogon::HttpRequestPtr& req,
                                                    bool force_no_cache)
 {
-    auto response = drogon::HttpResponse::newHttpResponse();
-    if (asset.gzipped && accepts_gzip)
+    const auto accepted = http::ParseAcceptEncoding(req ? req->getHeader("accept-encoding") : std::string{});
+
+    std::string_view chosen_encoding;
+    const bool has_compressed_source = asset.encoding != EmbeddedAssetEncoding::Identity;
+    if (asset.encoding == EmbeddedAssetEncoding::Brotli)
     {
-        response->setBody(std::string(reinterpret_cast<const char*>(asset.data), asset.size));
-        response->addHeader("Content-Encoding", "gzip");
+        if (accepted.brotli)
+        {
+            chosen_encoding = "br";
+        }
+        else if (accepted.gzip)
+        {
+            chosen_encoding = "gzip";
+        }
+    }
+    else if (asset.encoding == EmbeddedAssetEncoding::Gzip)
+    {
+        if (accepted.gzip)
+        {
+            chosen_encoding = "gzip";
+        }
+    }
+
+    const auto etag = http::BuildAssetEtag(asset.etag, chosen_encoding);
+    const auto cache_control = http::BuildStaticCacheControl(canonical_path, force_no_cache);
+
+    if (!etag.empty() && req && http::MatchesIfNoneMatch(req->getHeader("if-none-match"), etag))
+    {
+        auto not_modified = drogon::HttpResponse::newHttpResponse();
+        not_modified->setStatusCode(drogon::k304NotModified);
+        not_modified->addHeader("ETag", etag);
+        if (!cache_control.empty())
+        {
+            not_modified->addHeader("Cache-Control", cache_control);
+        }
+        if (has_compressed_source)
+        {
+            not_modified->addHeader("Vary", "Accept-Encoding");
+        }
+        return not_modified;
+    }
+
+    auto response = drogon::HttpResponse::newHttpResponse();
+    if (asset.encoding == EmbeddedAssetEncoding::Brotli)
+    {
+        if (chosen_encoding == "br")
+        {
+            response->setBody(std::string(reinterpret_cast<const char*>(asset.data), asset.size));
+            response->addHeader("Content-Encoding", "br");
+        }
+        else if (chosen_encoding == "gzip")
+        {
+            auto gzipped = GetOrCreateGzipFromBrotli(canonical_path, asset);
+            if (!gzipped.empty())
+            {
+                response->setBody(std::move(gzipped));
+                response->addHeader("Content-Encoding", "gzip");
+            }
+            else
+            {
+                chosen_encoding = {};
+                response->setBody(
+                    drogon::utils::brotliDecompress(reinterpret_cast<const char*>(asset.data), asset.size));
+            }
+        }
+        else
+        {
+            response->setBody(drogon::utils::brotliDecompress(reinterpret_cast<const char*>(asset.data), asset.size));
+        }
         response->addHeader("Vary", "Accept-Encoding");
     }
-    else if (asset.gzipped)
+    else if (asset.encoding == EmbeddedAssetEncoding::Gzip)
     {
-        response->setBody(GunzipBuffer(asset.data, asset.size));
+        if (chosen_encoding == "gzip")
+        {
+            response->setBody(std::string(reinterpret_cast<const char*>(asset.data), asset.size));
+            response->addHeader("Content-Encoding", "gzip");
+        }
+        else
+        {
+            response->setBody(GunzipBuffer(asset.data, asset.size));
+        }
         response->addHeader("Vary", "Accept-Encoding");
     }
     else
     {
         response->setBody(std::string(reinterpret_cast<const char*>(asset.data), asset.size));
     }
+
     if (!asset.content_type.empty())
     {
         response->setContentTypeString(std::string(asset.content_type));
     }
     else
     {
-        response->setContentTypeCode(StaticAssetContentType(path));
+        response->setContentTypeCode(StaticAssetContentType(canonical_path));
     }
-    if (force_no_cache || ShouldRevalidateStaticAsset(path))
+
+    const auto final_etag = http::BuildAssetEtag(asset.etag, chosen_encoding);
+    if (!final_etag.empty())
     {
-        response->addHeader("Cache-Control", "no-cache");
+        response->addHeader("ETag", final_etag);
     }
-    else if (path.starts_with("/assets/") || path.starts_with("/drawio/"))
+    if (!cache_control.empty())
     {
-        response->addHeader("Cache-Control", "public, max-age=604800");
+        response->addHeader("Cache-Control", cache_control);
     }
     return response;
-}
-
-const EmbeddedAsset* FindCurrentHashedAsset(const std::string& path)
-{
-    const std::array<std::string_view, 17> hashed_asset_prefixes{
-        "/assets/index-",
-        "/assets/TimeManagerTool-",
-        "/assets/FileManagerTool-",
-        "/assets/HabitTool-",
-        "/assets/DatePicker-",
-        "/assets/TransferTool-",
-        "/assets/TextCompareTool-",
-        "/assets/SshTool-",
-        "/assets/SerialTool-",
-        "/assets/TerminalPluginTool-",
-        "/assets/AuthenticatorTool-",
-        "/assets/WebTerminal-",
-        "/assets/editor.worker-",
-        "/assets/binaryCompare.worker-",
-        "/assets/folderCompare.worker-",
-        "/assets/codicon-",
-        "/assets/_plugin-vue_export-helper-",
-    };
-
-    for (const auto prefix : hashed_asset_prefixes)
-    {
-        if (!path.starts_with(prefix))
-        {
-            continue;
-        }
-        const auto extension = std::filesystem::path(path).extension().string();
-        for (const auto& [asset_path, asset] : kEmbeddedAssets)
-        {
-            if (asset_path.starts_with(prefix) && std::filesystem::path(asset_path).extension() == extension)
-            {
-                return &asset;
-            }
-        }
-    }
-    return nullptr;
 }
 
 drogon::HttpResponsePtr JsonResponse(const nlohmann::json& payload,
@@ -3937,7 +3991,7 @@ void HttpServer::RegisterRoutes()
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             HandleStaticAsset(req, StripPrefix(req->path(), "/web"), std::move(callback));
         },
-        {drogon::Get});
+        {drogon::Get, drogon::Head});
 
     webhook_websocket_controller_ = std::make_shared<webhook::WebhookWebSocketController>();
     drogon::app().registerController(webhook_websocket_controller_);
@@ -4392,18 +4446,17 @@ void HttpServer::HandleStaticAsset(const drogon::HttpRequestPtr& req,
         path = "/drawio/index.html";
     }
 
-    const bool accepts_gzip = ClientAcceptsGzip(req);
     if (const auto it = kEmbeddedAssets.find(path); it != kEmbeddedAssets.end())
     {
-        callback(BuildEmbeddedAssetResponse(it->second, path, accepts_gzip, false));
+        callback(BuildEmbeddedAssetResponse(it->second, path, req, false));
         return;
     }
 
     if (IsStaticAssetRequest(path))
     {
-        if (const auto* asset = FindCurrentHashedAsset(path))
+        if (const auto match = http::FindCurrentHashedAsset(kEmbeddedAssets, path))
         {
-            callback(BuildEmbeddedAssetResponse(*asset, path, accepts_gzip, true));
+            callback(BuildEmbeddedAssetResponse(*match->asset, match->path, req, true));
             return;
         }
         callback(drogon::HttpResponse::newNotFoundResponse());
@@ -4412,7 +4465,7 @@ void HttpServer::HandleStaticAsset(const drogon::HttpRequestPtr& req,
 
     if (const auto index_it = kEmbeddedAssets.find("/index.html"); index_it != kEmbeddedAssets.end())
     {
-        callback(BuildEmbeddedAssetResponse(index_it->second, "/index.html", accepts_gzip, true));
+        callback(BuildEmbeddedAssetResponse(index_it->second, "/index.html", req, true));
         return;
     }
 

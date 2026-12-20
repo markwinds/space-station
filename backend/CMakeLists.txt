@@ -87,6 +87,7 @@ add_executable(space-station
         src/docs/docs_service.cpp
         src/files/file_manager_service.cpp
         src/http/http_server.cpp
+        src/http/static_asset_utils.cpp
         src/logging/logger.cpp
         src/netdebug/http_debug_service.cpp
         src/netdebug/net_debug_websocket.cpp
@@ -324,6 +325,12 @@ if (BUILD_TESTING)
         target_link_libraries(watchdog-service-test PRIVATE ws2_32)
     endif ()
     add_test(NAME watchdog-service-test COMMAND watchdog-service-test)
+
+    add_executable(static-asset-utils-test
+            tests/static_asset_utils_test.cpp
+            src/http/static_asset_utils.cpp)
+    target_include_directories(static-asset-utils-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_test(NAME static-asset-utils-test COMMAND static-asset-utils-test)
 endif ()
 
 if (WIN32)
