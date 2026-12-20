@@ -5,7 +5,7 @@
         <span class="folder-side-badge">左</span>
         <div class="folder-picker-copy">
           <strong>{{ leftRoot.name || "选择左侧文件夹" }}</strong>
-          <small v-if="leftRoot.files">{{ leftRoot.files.toLocaleString("zh-CN") }} 个文件 · {{ formatBytes(leftRoot.bytes) }}</small>
+          <small v-if="leftRoot.files">{{ leftRoot.files.toLocaleString(appLocale) }} 个文件 · {{ formatBytes(leftRoot.bytes) }}</small>
           <small v-else>文件只在当前浏览器中读取</small>
         </div>
         <n-button size="small" secondary @click="leftDirectoryInput?.click()">选择文件夹</n-button>
@@ -16,7 +16,7 @@
         <span class="folder-side-badge">右</span>
         <div class="folder-picker-copy">
           <strong>{{ rightRoot.name || "选择右侧文件夹" }}</strong>
-          <small v-if="rightRoot.files">{{ rightRoot.files.toLocaleString("zh-CN") }} 个文件 · {{ formatBytes(rightRoot.bytes) }}</small>
+          <small v-if="rightRoot.files">{{ rightRoot.files.toLocaleString(appLocale) }} 个文件 · {{ formatBytes(rightRoot.bytes) }}</small>
           <small v-else>文件只在当前浏览器中读取</small>
         </div>
         <n-button size="small" secondary @click="rightDirectoryInput?.click()">选择文件夹</n-button>
@@ -37,6 +37,9 @@
       </div>
     </section>
 
+    <div v-if="!directoryPickerSupported" class="folder-message folder-message--warn">
+      当前浏览器（如 iOS Safari）不支持直接选择整个文件夹，建议在桌面端浏览器中使用文件夹对比，或切回「单文件」模式。
+    </div>
     <div v-if="comparison.scanning" class="folder-progress">
       <n-progress type="line" :percentage="comparisonPercentage" :show-indicator="false" processing />
       <span>
@@ -45,7 +48,6 @@
       </span>
     </div>
     <div v-else-if="selectionMessage" class="folder-message">{{ selectionMessage }}</div>
-    <div v-else class="folder-message folder-message--empty" aria-hidden="true" />
 
     <section class="folder-results">
       <div v-if="filteredEntries.length" ref="resultViewport" class="folder-result-viewport" @scroll="handleResultScroll">
@@ -70,7 +72,8 @@
               <strong>{{ row.entry.name }}</strong>
               <small>{{ row.entry.directory || "根目录" }}</small>
             </div>
-            <div class="folder-file-cell">
+            <div class="folder-file-cell folder-file-cell--left">
+              <span class="folder-cell-label">左</span>
               <template v-if="row.entry.left">
                 <span>{{ formatBytes(row.entry.left.size) }}</span>
                 <small>{{ formatModifiedTime(row.entry.left.lastModified) }}</small>
@@ -84,7 +87,8 @@
               <small v-if="row.entry.firstDifference !== null">首差 0x{{ row.entry.firstDifference.toString(16).toUpperCase() }}</small>
               <small v-if="row.entry.error" :title="row.entry.error">{{ row.entry.error }}</small>
             </div>
-            <div class="folder-file-cell">
+            <div class="folder-file-cell folder-file-cell--right">
+              <span class="folder-cell-label">右</span>
               <template v-if="row.entry.right">
                 <span>{{ formatBytes(row.entry.right.size) }}</span>
                 <small>{{ formatModifiedTime(row.entry.right.lastModified) }}</small>
@@ -109,7 +113,7 @@
 
     <footer class="folder-footer">
       <span>严格模式：同名同大小文件会逐字节比较</span>
-      <span>{{ entries.length.toLocaleString("zh-CN") }} 个文件 · 空文件夹不会由浏览器目录选择器返回</span>
+      <span>{{ entries.length.toLocaleString(appLocale) }} 个文件 · 空文件夹不会由浏览器目录选择器返回</span>
     </footer>
   </div>
 </template>
@@ -118,6 +122,7 @@
 import FolderCompareWorker from "./folderCompare.worker?worker";
 import { NButton, NEmpty, NInput, NProgress, NSelect, NTag } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { appLocale } from "@/i18n";
 
 type CompareSide = "left" | "right";
 type EntryStatus = "pending" | "same" | "different" | "leftOnly" | "rightOnly" | "error";
@@ -175,9 +180,20 @@ const emit = defineEmits<{
   openFile: [payload: { left?: File; right?: File }];
 }>();
 
-const rowHeight = 52;
+const isMobileLayout = ref(typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches);
+const rowHeight = computed(() => (isMobileLayout.value ? 86 : 52));
 const overscanRows = 6;
 const maximumSpacerHeight = 8_000_000;
+const directoryPickerSupported = computed(() => {
+  if (typeof document === "undefined" || typeof navigator === "undefined") return true;
+  const input = document.createElement("input");
+  const isIOS = /iP(ad|hone|od)/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return "webkitdirectory" in input && !isIOS;
+});
+let mobileMql: MediaQueryList | null = null;
+const onMobileMediaChange = (event: MediaQueryListEvent) => {
+  isMobileLayout.value = event.matches;
+};
 const leftDirectoryInput = ref<HTMLInputElement | null>(null);
 const rightDirectoryInput = ref<HTMLInputElement | null>(null);
 const resultViewport = ref<HTMLElement | null>(null);
@@ -228,13 +244,14 @@ const filteredEntries = computed(() => {
     return entry.status === statusFilter.value;
   });
 });
-const resultNaturalHeight = computed(() => filteredEntries.value.length * rowHeight);
+const resultNaturalHeight = computed(() => filteredEntries.value.length * rowHeight.value);
 const resultSpacerHeight = computed(() => Math.max(1, Math.min(resultNaturalHeight.value, maximumSpacerHeight)));
 const visibleEntries = computed(() => {
-  const visibleRowCount = Math.max(1, Math.floor(resultViewportHeight.value / rowHeight));
+  const rh = rowHeight.value;
+  const visibleRowCount = Math.max(1, Math.floor(resultViewportHeight.value / rh));
   const anchor = firstVisibleResultIndex(visibleRowCount);
   const start = Math.max(0, anchor - overscanRows);
-  const end = Math.min(filteredEntries.value.length, anchor + Math.ceil(resultViewportHeight.value / rowHeight) + overscanRows);
+  const end = Math.min(filteredEntries.value.length, anchor + Math.ceil(resultViewportHeight.value / rh) + overscanRows);
   return filteredEntries.value.slice(start, end).map((entry, index) => ({
     entry,
     top: resultRowTop(start + index, anchor),
@@ -251,6 +268,9 @@ watch(resultViewport, () => {
 });
 
 onMounted(() => {
+  mobileMql = window.matchMedia("(max-width: 760px)");
+  isMobileLayout.value = mobileMql.matches;
+  mobileMql.addEventListener("change", onMobileMediaChange);
   worker = new FolderCompareWorker();
   worker.addEventListener("message", handleWorkerMessage);
   worker.addEventListener("error", (event) => {
@@ -264,6 +284,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  mobileMql?.removeEventListener("change", onMobileMediaChange);
   if (comparisonId) worker?.postMessage({ type: "cancel", id: comparisonId });
   worker?.terminate();
   resizeObserver?.disconnect();
@@ -342,7 +363,7 @@ function buildComparison() {
     });
   }
 
-  nextEntries.sort((left, right) => left.path.localeCompare(right.path, "zh-CN", { numeric: true, sensitivity: "base" }));
+  nextEntries.sort((left, right) => left.path.localeCompare(right.path, appLocale.value, { numeric: true, sensitivity: "base" }));
   entries.value = nextEntries;
   entryIndexes = new Map(nextEntries.map((entry, index) => [entry.path, index]));
   Object.assign(comparison, {
@@ -411,8 +432,9 @@ function observeResultViewport() {
 }
 
 function firstVisibleResultIndex(visibleRowCount: number) {
+  const rh = rowHeight.value;
   if (resultNaturalHeight.value <= maximumSpacerHeight) {
-    return Math.max(0, Math.floor(resultScrollTop.value / rowHeight));
+    return Math.max(0, Math.floor(resultScrollTop.value / rh));
   }
   const maximumStart = Math.max(0, filteredEntries.value.length - visibleRowCount);
   const scrollableHeight = Math.max(1, resultSpacerHeight.value - resultViewportHeight.value);
@@ -420,8 +442,9 @@ function firstVisibleResultIndex(visibleRowCount: number) {
 }
 
 function resultRowTop(rowIndex: number, anchorIndex: number) {
-  if (resultNaturalHeight.value <= maximumSpacerHeight) return rowIndex * rowHeight;
-  return resultScrollTop.value + (rowIndex - anchorIndex) * rowHeight;
+  const rh = rowHeight.value;
+  if (resultNaturalHeight.value <= maximumSpacerHeight) return rowIndex * rh;
+  return resultScrollTop.value + (rowIndex - anchorIndex) * rh;
 }
 
 function statusText(status: EntryStatus) {
@@ -443,7 +466,7 @@ function statusTagType(status: EntryStatus): "default" | "success" | "warning" |
 }
 
 function formatModifiedTime(timestamp: number) {
-  return new Intl.DateTimeFormat("zh-CN", {
+  return new Intl.DateTimeFormat(appLocale.value, {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -465,8 +488,8 @@ function formatBytes(bytes: number) {
   grid-row: 2 / -1;
   min-width: 0;
   min-height: 0;
-  display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   background: #f3f6f8;
 }
@@ -598,17 +621,26 @@ function formatBytes(bytes: number) {
   white-space: nowrap;
 }
 
-.folder-message--empty {
-  visibility: hidden;
+.folder-message--warn {
+  background: #fffbeb;
+  color: #92400e;
+  border-bottom-color: #fde68a;
+  font-size: 12px;
+  padding: 6px 12px;
 }
 
 .folder-results {
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   background: #fff;
+}
+
+.folder-cell-label {
+  display: none;
 }
 
 .folder-result-header,
@@ -753,6 +785,82 @@ function formatBytes(bytes: number) {
     width: 100%;
     margin-left: 0;
     overflow-x: auto;
+  }
+
+  .folder-result-header {
+    display: none;
+  }
+
+  .folder-result-spacer {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .folder-result-row {
+    min-width: 0;
+    width: 100%;
+    height: 86px;
+    padding: 8px 10px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 4px 8px;
+  }
+
+  .folder-result-row > div {
+    padding: 0;
+    border-right: 0;
+  }
+
+  .folder-path-cell {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .folder-status-cell {
+    grid-column: 2;
+    grid-row: 1;
+    justify-items: end;
+  }
+
+  .folder-file-cell {
+    display: none;
+  }
+
+  .folder-file-cell--left {
+    display: flex;
+    grid-column: 1;
+    grid-row: 2;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: #586975;
+  }
+
+  .folder-file-cell--left small {
+    display: none;
+  }
+
+  .folder-cell-label {
+    display: inline-block;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: #edf1f4;
+    color: #53636e;
+    font-size: 10px;
+    font-weight: 700;
+  }
+
+  .folder-action-cell {
+    grid-column: 2;
+    grid-row: 2;
+    justify-content: flex-end;
+  }
+
+  .folder-action-cell :deep(.n-button) {
+    min-height: 32px;
+    padding: 0 10px;
   }
 
   .folder-footer {

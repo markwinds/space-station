@@ -4,11 +4,11 @@
     class="doc-image-node"
     :class="[
       `is-align-${alignMode}`,
-      { 'is-selected': selected, 'is-drawio': isDrawio, 'is-resizing': resizing },
+      { 'is-selected': selected, 'is-revealed': touchRevealed, 'is-drawio': isDrawio, 'is-resizing': resizing },
     ]"
     contenteditable="false"
   >
-    <div ref="frameRef" class="doc-image-frame" :style="frameStyle" @dblclick.prevent="handleEdit">
+    <div ref="frameRef" class="doc-image-frame" :style="frameStyle" @click="handleFrameClick" @dblclick.prevent="handleEdit">
       <img
         :src="node.attrs.src"
         :alt="node.attrs.alt || ''"
@@ -61,7 +61,7 @@
 
 <script setup lang="ts">
 import { NodeViewWrapper, nodeViewProps } from "@tiptap/vue-3";
-import { computed, inject, onBeforeUnmount, ref } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { docImageActionsKey, isDrawioUrl } from "./docEditorTypes";
 
 type ImageAlign = "left" | "center" | "right";
@@ -73,6 +73,7 @@ const actions = inject(docImageActionsKey, null);
 const wrapperRef = ref<InstanceType<typeof NodeViewWrapper> | null>(null);
 const frameRef = ref<HTMLElement | null>(null);
 const resizing = ref(false);
+const touchRevealed = ref(false);
 const dragWidthPx = ref<number | null>(null);
 const dragPercent = ref<number | null>(null);
 
@@ -171,7 +172,36 @@ function cleanupResizeListeners() {
   window.removeEventListener("pointercancel", finishResize);
 }
 
+function handleFrameClick() {
+  if (typeof props.getPos === "function") {
+    const pos = props.getPos();
+    if (typeof pos === "number") {
+      props.editor?.commands.setNodeSelection(pos);
+    }
+  }
+  touchRevealed.value = true;
+}
+
+function handleDocumentPointerDown(event: PointerEvent) {
+  if (!touchRevealed.value) return;
+  const target = event.target as Node | null;
+  if (target && frameRef.value?.contains(target)) return;
+  touchRevealed.value = false;
+}
+
+watch(
+  () => props.selected,
+  (sel) => {
+    if (!sel) touchRevealed.value = false;
+  },
+);
+
+onMounted(() => {
+  document.addEventListener("pointerdown", handleDocumentPointerDown, true);
+});
+
 onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", handleDocumentPointerDown, true);
   cleanupResizeListeners();
 });
 </script>
@@ -211,9 +241,10 @@ onBeforeUnmount(() => {
 
 .doc-image-frame:hover,
 .doc-image-node.is-selected .doc-image-frame,
+.doc-image-node.is-revealed .doc-image-frame,
 .doc-image-node.is-resizing .doc-image-frame {
-  border-color: #2c7a7b;
-  box-shadow: 0 0 0 3px rgba(44, 122, 123, 0.14);
+  border-color: var(--ss-primary, #2563eb);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
 }
 
 .doc-image-frame img {
@@ -243,7 +274,8 @@ onBeforeUnmount(() => {
 }
 
 .doc-image-frame:hover .doc-image-toolbar,
-.doc-image-node.is-selected .doc-image-toolbar {
+.doc-image-node.is-selected .doc-image-toolbar,
+.doc-image-node.is-revealed .doc-image-toolbar {
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
@@ -280,17 +312,17 @@ onBeforeUnmount(() => {
 }
 
 .doc-image-toolbar button.active {
-  background: rgba(121, 168, 165, 0.3);
-  color: #b7eae7;
+  background: rgba(59, 130, 246, 0.28);
+  color: #bfdbfe;
 }
 
 .doc-image-toolbar button.primary {
-  background: #2c7a7b;
+  background: var(--ss-primary, #2563eb);
   color: #ffffff;
 }
 
 .doc-image-toolbar button.primary:hover {
-  background: #246768;
+  background: #1d4ed8;
 }
 
 .doc-image-toolbar button.danger {
@@ -311,7 +343,7 @@ onBeforeUnmount(() => {
   padding: 0;
   border: 1.5px solid #ffffff;
   border-radius: 999px;
-  background: #2c7a7b;
+  background: var(--ss-primary, #2563eb);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.28);
   transform: translateY(-50%);
   cursor: ew-resize;
@@ -338,7 +370,7 @@ onBeforeUnmount(() => {
   padding: 0;
   border: 2px solid #ffffff;
   border-radius: 4px;
-  background: #2c7a7b;
+  background: var(--ss-primary, #2563eb);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.28);
   cursor: nwse-resize;
   opacity: 0;
@@ -356,6 +388,8 @@ onBeforeUnmount(() => {
 .doc-image-frame:hover .doc-image-resize-corner,
 .doc-image-node.is-selected .doc-image-resize-bar,
 .doc-image-node.is-selected .doc-image-resize-corner,
+.doc-image-node.is-revealed .doc-image-resize-bar,
+.doc-image-node.is-revealed .doc-image-resize-corner,
 .doc-image-node.is-resizing .doc-image-resize-bar,
 .doc-image-node.is-resizing .doc-image-resize-corner {
   opacity: 1;
@@ -363,7 +397,7 @@ onBeforeUnmount(() => {
 
 .doc-image-resize-bar:hover,
 .doc-image-resize-corner:hover {
-  background: #1f5e5f;
+  background: #1d4ed8;
 }
 
 .doc-image-resize-badge {
@@ -381,12 +415,14 @@ onBeforeUnmount(() => {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (hover: none) {
   .doc-image-toolbar {
     left: 6px;
     right: 6px;
     top: 6px;
     max-width: calc(100vw - 44px);
+    padding: 4px;
+    gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -396,20 +432,25 @@ onBeforeUnmount(() => {
   }
 
   .doc-image-toolbar button {
-    height: 28px;
-    padding: 0 8px;
+    height: 34px;
+    padding: 0 10px;
+    font-size: 12.5px;
     flex: 0 0 auto;
   }
 
+  .doc-image-resize-bar {
+    width: 10px;
+  }
+
   .doc-image-resize-corner {
-    width: 18px;
-    height: 18px;
-    right: -8px;
-    bottom: -8px;
+    width: 24px;
+    height: 24px;
+    right: -10px;
+    bottom: -10px;
   }
 
   .doc-image-node.is-align-right .doc-image-resize-corner {
-    left: -8px;
+    left: -10px;
   }
 }
 </style>

@@ -308,4 +308,10 @@ const actionOptions = computed(() => [
     flex-basis: 100%;
   }
 }
+
+@media (max-width: 520px) {
+  .terminal-snippet-editor {
+    grid-template-columns: 1fr;
+  }
+}
 </style>

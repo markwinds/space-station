@@ -129,6 +129,16 @@ export const curatedZhTWMessages: Record<string, string> = {
   "应用裁剪": "套用裁切",
   "拖放到此分屏": "拖放到此分割畫面",
   "松开即可上传并插入图片": "放開即可上傳並插入圖片",
+  "快捷搜索": "快速搜尋",
+  "全局命令面板": "全域命令面板",
+  "跨设备剪切板": "跨裝置剪貼簿",
+  "代码格式化": "程式碼格式化",
+  "编解码与换算": "編解碼與換算",
+  "网络调试": "網路除錯",
+  "Webhook 与 Mock": "Webhook 與 Mock",
+  "服务监控哨兵": "服務監控哨兵",
+  "加密备份与迁移": "加密備份與遷移",
+  "阅后即焚": "閱後即焚",
 };
 
 export const curatedSpanishMessages: Record<string, string> = {
@@ -258,6 +268,16 @@ export const curatedSpanishMessages: Record<string, string> = {
   "应用裁剪": "Aplicar",
   "拖放到此分屏": "Soltar en este panel",
   "松开即可上传并插入图片": "Suelta imágenes para subir e insertar",
+  "快捷搜索": "Búsqueda rápida",
+  "全局命令面板": "Paleta de comandos",
+  "跨设备剪切板": "Portapapeles sincronizado",
+  "代码格式化": "Formateador de código",
+  "编解码与换算": "Códec y conversor",
+  "网络调试": "Depurador de red",
+  "Webhook 与 Mock": "Webhook y Mock",
+  "服务监控哨兵": "Monitor de servicios",
+  "加密备份与迁移": "Copia cifrada",
+  "阅后即焚": "Autodestruir al leer",
 };
 
 export const curatedItalianMessages: Record<string, string> = {
@@ -387,6 +407,16 @@ export const curatedItalianMessages: Record<string, string> = {
   "应用裁剪": "Applica",
   "拖放到此分屏": "Rilascia in questo pannello",
   "松开即可上传并插入图片": "Rilascia immagini per caricare e inserire",
+  "快捷搜索": "Ricerca rapida",
+  "全局命令面板": "Palette comandi",
+  "跨设备剪切板": "Appunti condivisi",
+  "代码格式化": "Formattatore codice",
+  "编解码与换算": "Codec e convertitore",
+  "网络调试": "Debugger di rete",
+  "Webhook 与 Mock": "Webhook e Mock",
+  "服务监控哨兵": "Monitor servizi",
+  "加密备份与迁移": "Backup crittografato",
+  "阅后即焚": "Distruggi dopo la lettura",
 };
 
 export const curatedPortugueseMessages: Record<string, string> = {
@@ -516,6 +546,16 @@ export const curatedPortugueseMessages: Record<string, string> = {
   "应用裁剪": "Aplicar",
   "拖放到此分屏": "Soltar neste painel",
   "松开即可上传并插入图片": "Solte imagens para enviar e inserir",
+  "快捷搜索": "Busca rápida",
+  "全局命令面板": "Paleta de comandos",
+  "跨设备剪切板": "Área de transferência",
+  "代码格式化": "Formatador de código",
+  "编解码与换算": "Codec e conversor",
+  "网络调试": "Depurador de rede",
+  "Webhook 与 Mock": "Webhook e Mock",
+  "服务监控哨兵": "Monitor de serviços",
+  "加密备份与迁移": "Backup criptografado",
+  "阅后即焚": "Autodestruir ao ler",
 };
 
 export const curatedRussianMessages: Record<string, string> = {
@@ -645,6 +685,16 @@ export const curatedRussianMessages: Record<string, string> = {
   "应用裁剪": "Применить",
   "拖放到此分屏": "Перетащите в эту панель",
   "松开即可上传并插入图片": "Отпустите, чтобы загрузить и вставить",
+  "快捷搜索": "Быстрый поиск",
+  "全局命令面板": "Палитра команд",
+  "跨设备剪切板": "Общий буфер обмена",
+  "代码格式化": "Форматирование кода",
+  "编解码与换算": "Кодеки и конвертер",
+  "网络调试": "Сетевая отладка",
+  "Webhook 与 Mock": "Webhook и Mock",
+  "服务监控哨兵": "Мониторинг сервисов",
+  "加密备份与迁移": "Зашифрованный бэкап",
+  "阅后即焚": "Удалить после чтения",
 };
 
 export const curatedGermanMessages: Record<string, string> = {
@@ -774,6 +824,16 @@ export const curatedGermanMessages: Record<string, string> = {
   "应用裁剪": "Zuschneiden",
   "拖放到此分屏": "In diesen Bereich ziehen",
   "松开即可上传并插入图片": "Bilder ablegen zum Hochladen & Einfügen",
+  "快捷搜索": "Schnellsuche",
+  "全局命令面板": "Befehlspalette",
+  "跨设备剪切板": "Geräteübergreifende Zwischenablage",
+  "代码格式化": "Code-Formatierer",
+  "编解码与换算": "Codec & Konverter",
+  "网络调试": "Netzwerk-Debugger",
+  "Webhook 与 Mock": "Webhook & Mock",
+  "服务监控哨兵": "Service-Monitor",
+  "加密备份与迁移": "Verschlüsseltes Backup",
+  "阅后即焚": "Nach dem Lesen löschen",
 };
 
 export const curatedFrenchMessages: Record<string, string> = {
@@ -903,6 +963,16 @@ export const curatedFrenchMessages: Record<string, string> = {
   "应用裁剪": "Appliquer",
   "拖放到此分屏": "Déposer dans ce volet",
   "松开即可上传并插入图片": "Déposez les images pour les insérer",
+  "快捷搜索": "Recherche rapide",
+  "全局命令面板": "Palette de commandes",
+  "跨设备剪切板": "Presse-papiers partagé",
+  "代码格式化": "Formateur de code",
+  "编解码与换算": "Codec & Convertisseur",
+  "网络调试": "Débogueur réseau",
+  "Webhook 与 Mock": "Webhook & Mock",
+  "服务监控哨兵": "Moniteur de services",
+  "加密备份与迁移": "Sauvegarde chiffrée",
+  "阅后即焚": "Éphémère",
 };
 
 export const curatedJapaneseMessages: Record<string, string> = {
@@ -1032,6 +1102,16 @@ export const curatedJapaneseMessages: Record<string, string> = {
   "应用裁剪": "切り抜きを適用",
   "拖放到此分屏": "このペインにドロップ",
   "松开即可上传并插入图片": "ドロップして画像を挿入",
+  "快捷搜索": "クイック検索",
+  "全局命令面板": "コマンドパレット",
+  "跨设备剪切板": "共有クリップボード",
+  "代码格式化": "コード整形",
+  "编解码与换算": "エンコード・変換",
+  "网络调试": "ネットワークデバッグ",
+  "Webhook 与 Mock": "Webhook & Mock",
+  "服务监控哨兵": "サービス監視",
+  "加密备份与迁移": "暗号化バックアップ",
+  "阅后即焚": "閲覧後削除",
 };
 
 export const curatedKoreanMessages: Record<string, string> = {
@@ -1161,4 +1241,14 @@ export const curatedKoreanMessages: Record<string, string> = {
   "应用裁剪": "자르기 적용",
   "拖放到此分屏": "이 창으로 드롭",
   "松开即可上传并插入图片": "이미지를 놓아 업로드 및 삽입",
+  "快捷搜索": "빠른 검색",
+  "全局命令面板": "명령 팔레트",
+  "跨设备剪切板": "공유 클립보드",
+  "代码格式化": "코드 포맷터",
+  "编解码与换算": "인코딩 및 변환",
+  "网络调试": "네트워크 디버거",
+  "Webhook 与 Mock": "Webhook & Mock",
+  "服务监控哨兵": "서비스 모니터링",
+  "加密备份与迁移": "암호화 백업",
+  "阅后即焚": "읽은 후 삭제",
 };

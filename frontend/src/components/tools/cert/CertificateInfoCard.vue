@@ -304,11 +304,12 @@ function downloadPem() {
   color: #354b5c;
   font-family: "SFMono-Regular", Consolas, Menlo, monospace;
   font-size: 11.5px;
+  word-break: break-all;
 }
 
 .san-chip.dns {
-  background: #e8f3fc;
-  color: #18517d;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .san-chip.ip {
@@ -328,6 +329,13 @@ function downloadPem() {
 
   .cert-kv-grid > span:first-child {
     margin-top: 0;
+  }
+
+  .cert-mini-btn,
+  .fp-copy {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
   }
 }
 </style>

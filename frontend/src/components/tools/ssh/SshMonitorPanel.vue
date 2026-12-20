@@ -393,10 +393,9 @@
     <!-- Persistence & Background Collector Modal -->
     <n-modal
       v-model:show="showPersistModal"
-      class="terminal-dialog"
+      class="terminal-dialog ssh-monitor-dialog--persist"
       preset="card"
       title="后台持续采集与数据持久化"
-      style="width: min(500px, calc(100vw - 24px))"
     >
       <div class="ssh-monitor-persist">
         <div class="ssh-monitor-persist__row">
@@ -493,10 +492,9 @@
     <!-- Process Picker Modal -->
     <n-modal
       v-model:show="showProcessPicker"
-      class="terminal-dialog"
+      class="terminal-dialog ssh-monitor-dialog--picker"
       preset="card"
       title="选择要监测的进程"
-      style="width: min(680px, calc(100vw - 24px))"
     >
       <div class="ssh-monitor-modal">
         <div class="ssh-monitor-modal__bar">
@@ -542,10 +540,9 @@
     <!-- FD Detail Modal -->
     <n-modal
       v-model:show="showFdDetail"
-      class="terminal-dialog"
+      class="terminal-dialog ssh-monitor-dialog--fd"
       preset="card"
       :title="`进程 FD 分布 · PID ${fdDetailPid}`"
-      style="width: min(620px, calc(100vw - 24px))"
     >
       <div class="ssh-monitor-modal">
         <div v-if="loadingFdDetail" class="ssh-monitor-modal__state">
@@ -2002,6 +1999,13 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   font-size: 12.5px;
 }
+.mon-chart__dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
 .ssh-monitor__proc-id code {
   padding: 1px 5px;
   border-radius: 4px;
@@ -2136,8 +2140,17 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   opacity: 0.78;
 }
+:global(.ssh-monitor-dialog--persist) {
+  width: min(500px, calc(100vw - 24px));
+}
+:global(.ssh-monitor-dialog--picker) {
+  width: min(680px, calc(100vw - 24px));
+}
+:global(.ssh-monitor-dialog--fd) {
+  width: min(620px, calc(100vw - 24px));
+}
 .ssh-monitor-modal__list {
-  max-height: 55vh;
+  max-height: 55dvh;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -2194,7 +2207,7 @@ onBeforeUnmount(() => {
 }
 .ssh-monitor-fd__cat.is-warn strong { color: #f08a95; }
 .ssh-monitor-fd__targets {
-  max-height: 40vh;
+  max-height: 40dvh;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -2226,6 +2239,32 @@ onBeforeUnmount(() => {
   }
   .ssh-monitor__proc-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .ssh-monitor__custom-range {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ssh-monitor__date-picker {
+    width: 100%;
+  }
+  .ssh-monitor-persist__grid {
+    grid-template-columns: 1fr;
+  }
+  .ssh-monitor-persist__stats {
+    grid-template-columns: 1fr;
+  }
+  .ssh-monitor-fd__cats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ssh-monitor-persist__footer {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 420px) {
+  .ssh-monitor-fd__cats {
+    grid-template-columns: 1fr;
   }
 }
 </style>

@@ -75,6 +75,7 @@ async function handleDelete(item: SshProxyProfile) {
       onNegativeClick: () => resolve(false),
       onClose: () => resolve(false),
       onMaskClick: () => resolve(false),
+      onEsc: () => resolve(false),
     });
   });
   if (!confirmed) return;

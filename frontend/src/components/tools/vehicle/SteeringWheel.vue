@@ -80,7 +80,9 @@ function onMove(event: PointerEvent) {
 
 function onUp(event: PointerEvent) {
   if (!dragging.value) return;
-  svgRef.value?.releasePointerCapture(event.pointerId);
+  if (svgRef.value?.hasPointerCapture?.(event.pointerId)) {
+    svgRef.value.releasePointerCapture(event.pointerId);
+  }
   dragging.value = false;
   emit("dragging", false);
 }

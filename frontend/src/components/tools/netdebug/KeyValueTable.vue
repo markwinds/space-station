@@ -123,6 +123,7 @@
 </template>
 
 <script setup lang="ts">
+import { useDialog } from "naive-ui";
 import { computed, ref } from "vue";
 import { createEmptyKeyValue, nextRowId, type NetDebugKeyValue } from "./types";
 
@@ -156,6 +157,7 @@ const emit = defineEmits<{
   (e: "update:modelValue", value: NetDebugKeyValue[]): void;
 }>();
 
+const dialog = useDialog();
 const datalistId = `nd-dl-${Math.random().toString(36).slice(2, 9)}`;
 const bulkMode = ref(false);
 const bulkText = ref("");
@@ -205,7 +207,22 @@ function toggleAll(event: Event) {
 }
 
 function clearAll() {
-  emit("update:modelValue", []);
+  const hasContent = props.modelValue.some(
+    (r) => r.key.trim() || r.value.trim() || (r.description || "").trim(),
+  );
+  if (!hasContent) {
+    emit("update:modelValue", []);
+    return;
+  }
+  dialog.warning({
+    title: "清空参数表",
+    content: `确定要清空当前 ${props.modelValue.length} 行内容吗？`,
+    positiveText: "确认清空",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      emit("update:modelValue", []);
+    },
+  });
 }
 
 function toggleBulkMode() {
@@ -470,5 +487,46 @@ function applyBulkText() {
 
 .nd-mini-primary:hover {
   background: #1d4ed8;
+}
+
+@media (max-width: 640px) {
+  .nd-kv-toolbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .nd-kv-table-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .nd-kv-table {
+    table-layout: auto;
+    min-width: 440px;
+  }
+
+  .col-key {
+    min-width: 130px;
+  }
+
+  .col-val {
+    min-width: 160px;
+  }
+
+  .col-desc {
+    min-width: 110px;
+  }
+
+  .col-act {
+    width: 38px;
+  }
+
+  .nd-row-del-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .nd-kv-bulk-footer {
+    flex-wrap: wrap;
+  }
 }
 </style>

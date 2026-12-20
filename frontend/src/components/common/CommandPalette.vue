@@ -7,9 +7,14 @@
         role="dialog"
         aria-modal="true"
         aria-label="全局命令面板"
-        @mousedown.self="close"
+        @mousedown.self="close()"
       >
-        <div class="cmdp-dialog" @keydown="handleDialogKeydown">
+        <div
+          ref="dialogRef"
+          class="cmdp-dialog"
+          :class="{ 'cmdp-dialog--dark': isDarkContext }"
+          @keydown="handleDialogKeydown"
+        >
           <div class="cmdp-input-row">
             <n-icon size="18" class="cmdp-search-icon"><SearchOutline /></n-icon>
             <input
@@ -17,6 +22,11 @@
               v-model="query"
               type="text"
               class="cmdp-input"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls="cmdp-listbox"
+              :aria-activedescendant="activeDescendantId"
+              aria-autocomplete="list"
               placeholder="搜索工具、SSH 主机、文档笔记、2FA 验证码或快捷操作…"
               autocomplete="off"
               spellcheck="false"
@@ -25,7 +35,9 @@
             <button v-if="query" type="button" class="cmdp-clear-btn" aria-label="清空" @click="query = ''">
               <n-icon size="15"><CloseCircleOutline /></n-icon>
             </button>
-            <kbd class="cmdp-kbd">ESC</kbd>
+            <button type="button" class="cmdp-esc-btn" aria-label="关闭命令面板" @click="close()">
+              <kbd class="cmdp-kbd">ESC</kbd>
+            </button>
           </div>
 
           <div class="cmdp-scope-bar" role="tablist" aria-label="结果分类">
@@ -44,7 +56,7 @@
             </button>
           </div>
 
-          <div ref="listRef" class="cmdp-list">
+          <div id="cmdp-listbox" ref="listRef" class="cmdp-list" role="listbox" aria-label="搜索结果">
             <div v-if="groupedSections.length === 0" class="cmdp-empty">
               未找到匹配「{{ query }}」的内容
             </div>
@@ -53,9 +65,12 @@
               <div class="cmdp-section-label">{{ section.label }}</div>
               <button
                 v-for="item in section.items"
+                :id="`cmdp-opt-${item.flatIndex}`"
                 :key="item.uid"
                 :data-cmdp-index="item.flatIndex"
                 type="button"
+                role="option"
+                :aria-selected="selectedIndex === item.flatIndex"
                 class="cmdp-item"
                 :class="{ 'is-selected': selectedIndex === item.flatIndex }"
                 @mouseenter="selectedIndex = item.flatIndex"
@@ -66,7 +81,7 @@
                 </span>
                 <span class="cmdp-item-main">
                   <span class="cmdp-item-title">
-                    {{ item.title }}
+                    <span class="cmdp-item-title-text">{{ item.title }}</span>
                     <span v-if="item.badge" class="cmdp-item-badge">{{ item.badge }}</span>
                   </span>
                   <small v-if="item.subtitle" class="cmdp-item-sub">{{ item.subtitle }}</small>
@@ -106,7 +121,7 @@ import {
 } from "@vicons/ionicons5";
 import { NIcon, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {
   fetchAuthenticatorEntries,
   fetchDocsTree,
@@ -118,6 +133,7 @@ import {
   type SshHost,
 } from "@/api";
 import { isToolAvailable, tools } from "@/tools";
+import { writeClipboard } from "@/utils/clipboard";
 
 type ScopeId = "all" | "tools" | "ssh" | "docs" | "totp" | "actions";
 
@@ -139,8 +155,11 @@ interface IndexedPaletteItem extends PaletteItem {
   flatIndex: number;
 }
 
+const route = useRoute();
 const router = useRouter();
 const message = useMessage();
+
+const isDarkContext = computed(() => route.name === "ssh" || route.name === "serial");
 
 const visible = ref(false);
 const query = ref("");
@@ -148,8 +167,11 @@ const activeScope = ref<ScopeId>("all");
 const selectedIndex = ref(0);
 const loadingData = ref(false);
 
+const dialogRef = ref<HTMLElement | null>(null);
 const inputRef = ref<HTMLInputElement | null>(null);
 const listRef = ref<HTMLElement | null>(null);
+let previousFocusedEl: HTMLElement | null = null;
+let totpRefreshing = false;
 
 const sshHosts = ref<SshHost[]>([]);
 const docsList = ref<DocMeta[]>([]);
@@ -181,27 +203,7 @@ function formatTotpCode(code: string): string {
 }
 
 async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // fallback below
-  }
-  try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand("copy");
-    textarea.remove();
-    return ok;
-  } catch {
-    return false;
-  }
+  return writeClipboard(text);
 }
 
 const toolItems = computed<PaletteItem[]>(() =>
@@ -407,6 +409,10 @@ const flatItems = computed<IndexedPaletteItem[]>(() =>
   groupedSections.value.flatMap((section) => section.items),
 );
 
+const activeDescendantId = computed(() =>
+  flatItems.value[selectedIndex.value] ? `cmdp-opt-${selectedIndex.value}` : undefined,
+);
+
 watch([query, activeScope], () => {
   selectedIndex.value = 0;
 });
@@ -463,12 +469,16 @@ function startTotpTicker() {
       }
       return { ...entry, remaining: nextRemaining };
     });
-    if (needsRefresh) {
+    if (needsRefresh && !totpRefreshing) {
+      totpRefreshing = true;
       void fetchAuthenticatorEntries()
         .then((res) => {
           totpEntries.value = res.entries || [];
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          totpRefreshing = false;
+        });
     }
   }, 1000);
 }
@@ -481,6 +491,7 @@ function stopTotpTicker() {
 }
 
 function open() {
+  previousFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   visible.value = true;
   query.value = "";
   activeScope.value = "all";
@@ -494,12 +505,21 @@ function open() {
   });
 }
 
-function close() {
+function close(restoreFocus = true) {
   visible.value = false;
   stopTotpTicker();
   if (docSearchTimer !== undefined) {
     window.clearTimeout(docSearchTimer);
     docSearchTimer = undefined;
+  }
+  if (restoreFocus && previousFocusedEl?.isConnected) {
+    const el = previousFocusedEl;
+    previousFocusedEl = null;
+    void nextTick(() => {
+      el.focus({ preventScroll: true });
+    });
+  } else {
+    previousFocusedEl = null;
   }
 }
 
@@ -514,6 +534,25 @@ function handleDialogKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
     event.preventDefault();
     close();
+    return;
+  }
+  if (event.key === "Tab" && dialogRef.value) {
+    const focusables = Array.from(
+      dialogRef.value.querySelectorAll<HTMLElement>(
+        'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null);
+    if (focusables.length > 0) {
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
     return;
   }
   const total = flatItems.value.length;
@@ -535,21 +574,32 @@ function handleDialogKeydown(event: KeyboardEvent) {
 }
 
 function executeItem(item: PaletteItem) {
-  close();
+  close(false);
   void item.run();
 }
 
 function handleGlobalKeydown(event: KeyboardEvent) {
+  if (visible.value && event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+    return;
+  }
+
   const key = event.key.toLowerCase();
   if (key !== "k") return;
 
-  const insideTerminal =
-    event.target instanceof Element && Boolean(event.target.closest(".xterm"));
+  const targetEl = event.target instanceof Element ? event.target : null;
+  const insideTerminal = Boolean(
+    targetEl?.closest(".xterm, .web-terminal, .terminal-command-panel, .serial-composer") ||
+      isDarkContext.value,
+  );
 
-  // macOS: Cmd+K everywhere; non-macOS: Ctrl+K outside terminal, or Ctrl+Shift+K everywhere
+  // Inside SSH / Serial terminal workspaces, Cmd+K / Ctrl+Shift+K prioritizes Terminal AI Inline Bar
+  if (insideTerminal && !visible.value) return;
+
   const triggerMac = event.metaKey && !event.ctrlKey && !event.altKey;
-  const triggerCtrl =
-    event.ctrlKey && !event.metaKey && !event.altKey && (!insideTerminal || event.shiftKey);
+  const triggerCtrl = event.ctrlKey && !event.metaKey && !event.altKey;
 
   if (triggerMac || triggerCtrl) {
     event.preventDefault();
@@ -586,14 +636,14 @@ defineExpose({ open, close });
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: min(12vh, 96px) 16px 24px;
-  background: rgba(15, 23, 35, 0.45);
+  padding: calc(min(12dvh, 96px) + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  background: rgba(15, 23, 35, 0.48);
   backdrop-filter: blur(4px);
 }
 
 .cmdp-dialog {
   width: min(640px, 100%);
-  max-height: min(74vh, 580px);
+  max-height: min(74dvh, 580px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -602,6 +652,88 @@ defineExpose({ open, close });
   background: rgba(255, 255, 255, 0.98);
   color: #182734;
   box-shadow: 0 24px 64px rgba(10, 20, 34, 0.28);
+}
+
+.cmdp-dialog--dark {
+  border-color: #2f3f4a;
+  background: #161e24;
+  color: #e4eef3;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
+}
+
+.cmdp-dialog--dark .cmdp-input-row {
+  border-bottom-color: #26343e;
+}
+
+.cmdp-dialog--dark .cmdp-search-icon,
+.cmdp-dialog--dark .cmdp-clear-btn,
+.cmdp-dialog--dark .cmdp-section-label,
+.cmdp-dialog--dark .cmdp-item-sub,
+.cmdp-dialog--dark .cmdp-item-hint {
+  color: #8aa0ad;
+}
+
+.cmdp-dialog--dark .cmdp-input::placeholder {
+  color: #6b808e;
+}
+
+.cmdp-dialog--dark .cmdp-kbd {
+  border-color: #344754;
+  background: #1e2a33;
+  color: #a9becb;
+}
+
+.cmdp-dialog--dark .cmdp-scope-bar,
+.cmdp-dialog--dark .cmdp-footer {
+  border-color: #26343e;
+  background: #12191e;
+  color: #8aa0ad;
+}
+
+.cmdp-dialog--dark .cmdp-scope-chip {
+  color: #9cb2be;
+}
+
+.cmdp-dialog--dark .cmdp-scope-chip:hover {
+  background: rgba(121, 168, 165, 0.14);
+  color: #e8f2f6;
+}
+
+.cmdp-dialog--dark .cmdp-scope-chip.is-active {
+  background: #79a8a5;
+  color: #0e161b;
+}
+
+.cmdp-dialog--dark .cmdp-item.is-selected {
+  background: rgba(121, 168, 165, 0.16);
+}
+
+.cmdp-dialog--dark .cmdp-item-icon {
+  background: #1f2c35;
+  color: #9ec5c2;
+}
+
+.cmdp-dialog--dark .cmdp-item.is-selected .cmdp-item-icon {
+  background: #79a8a5;
+  color: #0e161b;
+}
+
+.cmdp-dialog--dark .cmdp-item-badge {
+  background: rgba(121, 168, 165, 0.18);
+  color: #a6d6d2;
+}
+
+.cmdp-dialog--dark .cmdp-footer-keys kbd {
+  border-color: #344754;
+  background: #1c2730;
+  color: #bfd1db;
+}
+
+.cmdp-esc-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
 .cmdp-input-row {
@@ -679,8 +811,13 @@ defineExpose({ open, close });
   gap: 6px;
   padding: 8px 14px;
   overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid rgba(48, 67, 86, 0.08);
   background: rgba(248, 250, 252, 0.85);
+}
+
+.cmdp-scope-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .cmdp-scope-chip {
@@ -784,8 +921,13 @@ defineExpose({ open, close });
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 13.5px;
   font-weight: 600;
+}
+
+.cmdp-item-title-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -875,5 +1017,34 @@ defineExpose({ open, close });
 .cmdp-fade-enter-from,
 .cmdp-fade-leave-to {
   opacity: 0;
+}
+
+@media (max-width: 640px) {
+  .cmdp-backdrop {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 10px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .cmdp-dialog {
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    border-radius: 12px;
+  }
+
+  .cmdp-input {
+    font-size: 16px;
+  }
+
+  .cmdp-scope-chip {
+    min-height: 32px;
+    padding: 5px 11px;
+  }
+
+  .cmdp-item {
+    min-height: 46px;
+    padding: 10px;
+  }
+
+  .cmdp-footer {
+    display: none;
+  }
 }
 </style>

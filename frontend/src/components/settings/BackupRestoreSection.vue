@@ -26,17 +26,23 @@
           </div>
 
           <div class="backup-mod-grid">
-            <label
+            <div
               v-for="mod in MODULE_META"
               :key="mod.id"
+              role="checkbox"
+              tabindex="0"
+              :aria-checked="selectedExportModules.includes(mod.id)"
               class="backup-mod-item"
               :class="{ 'is-selected': selectedExportModules.includes(mod.id) }"
+              @click="toggleExportModule(mod.id)"
+              @keydown.enter.prevent="toggleExportModule(mod.id)"
+              @keydown.space.prevent="toggleExportModule(mod.id)"
             >
-              <input
-                v-model="selectedExportModules"
-                type="checkbox"
-                :value="mod.id"
+              <n-checkbox
+                :checked="selectedExportModules.includes(mod.id)"
                 class="backup-checkbox"
+                @click.stop
+                @update:checked="setExportModule(mod.id, $event)"
               />
               <div class="backup-mod-body">
                 <div class="backup-mod-title">
@@ -45,7 +51,7 @@
                 </div>
                 <small>{{ formatModuleStat(mod.id, summary?.modules) }}</small>
               </div>
-            </label>
+            </div>
           </div>
 
           <div class="backup-pass-grid">
@@ -124,11 +130,16 @@
           <div class="backup-source-row">
             <div
               class="backup-dropzone"
+              role="button"
+              tabindex="0"
+              aria-label="选择或拖拽 .ssbak 加密备份文件"
               :class="{ 'is-dragging': draggingFile, 'has-file': Boolean(restoreFile) }"
               @dragover.prevent="draggingFile = true"
               @dragleave.prevent="draggingFile = false"
               @drop.prevent="handleFileDrop"
               @click="triggerFilePicker"
+              @keydown.enter.prevent="triggerFilePicker"
+              @keydown.space.prevent="triggerFilePicker"
             >
               <input
                 ref="fileInputRef"
@@ -206,17 +217,23 @@
             </div>
 
             <div class="backup-mod-grid">
-              <label
+              <div
                 v-for="mod in inspectedModulesMeta"
                 :key="mod.id"
+                role="checkbox"
+                tabindex="0"
+                :aria-checked="selectedRestoreModules.includes(mod.id)"
                 class="backup-mod-item"
                 :class="{ 'is-selected': selectedRestoreModules.includes(mod.id) }"
+                @click="toggleRestoreModule(mod.id)"
+                @keydown.enter.prevent="toggleRestoreModule(mod.id)"
+                @keydown.space.prevent="toggleRestoreModule(mod.id)"
               >
-                <input
-                  v-model="selectedRestoreModules"
-                  type="checkbox"
-                  :value="mod.id"
+                <n-checkbox
+                  :checked="selectedRestoreModules.includes(mod.id)"
                   class="backup-checkbox"
+                  @click.stop
+                  @update:checked="setRestoreModule(mod.id, $event)"
                 />
                 <div class="backup-mod-body">
                   <div class="backup-mod-title">
@@ -224,7 +241,7 @@
                   </div>
                   <small>{{ formatModuleStat(mod.id, inspectedManifest.details) }}</small>
                 </div>
-              </label>
+              </div>
             </div>
 
             <div class="backup-restore-options">
@@ -243,21 +260,15 @@
                 </span>
               </div>
 
-              <n-popconfirm @positive-click="handleRestore">
-                <template #trigger>
-                  <n-button
-                    type="warning"
-                    :loading="restoring"
-                    :disabled="selectedRestoreModules.length === 0"
-                  >
-                    <template #icon><n-icon><RefreshOutline /></n-icon></template>
-                    确认恢复所选模块 ({{ selectedRestoreModules.length }})
-                  </n-button>
-                </template>
-                确认将所选 {{ selectedRestoreModules.length }} 个模块以「{{
-                  restoreMode === "replace" ? "覆盖" : "合并"
-                }}」方式恢复到当前 Space Station 实例？建议先存一份本机快照。
-              </n-popconfirm>
+              <n-button
+                :type="restoreMode === 'replace' ? 'error' : 'warning'"
+                :loading="restoring"
+                :disabled="selectedRestoreModules.length === 0"
+                @click="confirmRestore"
+              >
+                <template #icon><n-icon><RefreshOutline /></n-icon></template>
+                确认恢复所选模块 ({{ selectedRestoreModules.length }})
+              </n-button>
             </div>
           </div>
 
@@ -295,7 +306,7 @@
                 </n-button>
                 <n-popconfirm @positive-click="handleDeleteSnapshot(snap.filename)">
                   <template #trigger>
-                    <n-button size="tiny" quaternary type="error">
+                    <n-button size="tiny" quaternary type="error" aria-label="删除快照" title="删除快照">
                       <template #icon><n-icon><TrashOutline /></n-icon></template>
                     </n-button>
                   </template>
@@ -324,6 +335,7 @@ import {
 import {
   NAlert,
   NButton,
+  NCheckbox,
   NIcon,
   NInput,
   NPopconfirm,
@@ -332,6 +344,7 @@ import {
   NSelect,
   NTabPane,
   NTabs,
+  useDialog,
   useMessage,
 } from "naive-ui";
 import { computed, onMounted, ref } from "vue";
@@ -367,6 +380,7 @@ const MODULE_META: ModuleMeta[] = [
 ];
 
 const message = useMessage();
+const dialog = useDialog();
 const activeTab = ref<"export" | "restore" | "snapshots">("export");
 const loadingSummary = ref(false);
 const summary = ref<BackupSummaryResponse | null>(null);
@@ -416,6 +430,54 @@ const inspectedModulesMeta = computed(() => {
 
 function selectAllExport() {
   selectedExportModules.value = MODULE_META.map((m) => m.id);
+}
+
+function setExportModule(id: BackupModuleId, checked: boolean) {
+  if (checked) {
+    if (!selectedExportModules.value.includes(id)) {
+      selectedExportModules.value = [...selectedExportModules.value, id];
+    }
+  } else {
+    selectedExportModules.value = selectedExportModules.value.filter((item) => item !== id);
+  }
+}
+
+function toggleExportModule(id: BackupModuleId) {
+  setExportModule(id, !selectedExportModules.value.includes(id));
+}
+
+function setRestoreModule(id: BackupModuleId, checked: boolean) {
+  if (checked) {
+    if (!selectedRestoreModules.value.includes(id)) {
+      selectedRestoreModules.value = [...selectedRestoreModules.value, id];
+    }
+  } else {
+    selectedRestoreModules.value = selectedRestoreModules.value.filter((item) => item !== id);
+  }
+}
+
+function toggleRestoreModule(id: BackupModuleId) {
+  setRestoreModule(id, !selectedRestoreModules.value.includes(id));
+}
+
+function confirmRestore() {
+  if (!hasRestoreSource.value || !restorePassphrase.value || selectedRestoreModules.value.length === 0) return;
+  const moduleNames = selectedRestoreModules.value
+    .map((id) => MODULE_META.find((m) => m.id === id)?.label || id)
+    .join("、");
+  const isReplace = restoreMode.value === "replace";
+  dialog.warning({
+    title: isReplace ? "确认完全覆盖恢复？" : "确认合并恢复所选模块？",
+    content: isReplace
+      ? `将使用备份彻底覆盖当前实例中以下 ${selectedRestoreModules.value.length} 个模块的数据：${moduleNames}。当前本机未备份的新增数据将被不可逆地替换，建议先保存一份本机快照。`
+      : `将以合并方式恢复以下 ${selectedRestoreModules.value.length} 个模块：${moduleNames}，并保留本机新增条目。`,
+    positiveText: isReplace ? "确认覆盖恢复" : "确认合并恢复",
+    negativeText: "取消",
+    positiveButtonProps: isReplace ? { type: "error" } : { type: "warning" },
+    onPositiveClick: () => {
+      void handleRestore();
+    },
+  });
 }
 
 function formatBytes(bytes: number): string {
@@ -669,13 +731,13 @@ onMounted(() => {
 <style scoped>
 .rt-card {
   background: rgba(255, 255, 255, 0.96);
-  border: 1px solid #dfe7ee;
+  border: 1px solid rgba(48, 67, 86, 0.14);
   border-radius: 12px;
-  padding: 16px 18px;
+  padding: 18px 20px;
   display: grid;
   gap: 14px;
   min-width: 0;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .rt-card-head {
@@ -695,12 +757,13 @@ onMounted(() => {
 .rt-card-title-group h3 {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
-  color: #1e293b;
+  font-weight: 700;
+  color: #182734;
 }
 
 .rt-card-icon {
-  color: #0f766e;
+  color: #2563eb;
+  flex: 0 0 auto;
 }
 
 .rt-head-actions {
@@ -819,9 +882,8 @@ onMounted(() => {
 }
 
 .backup-checkbox {
-  margin-top: 2px;
-  accent-color: #2563eb;
-  cursor: pointer;
+  margin-top: 1px;
+  flex: 0 0 auto;
 }
 
 .backup-mod-body {
@@ -1070,6 +1132,19 @@ onMounted(() => {
 
   .backup-label-input {
     width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .rt-card {
+    padding: 14px;
+  }
+}
+
+@media (max-width: 560px) {
+  .backup-inspect-row {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 

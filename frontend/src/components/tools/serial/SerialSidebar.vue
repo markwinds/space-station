@@ -154,7 +154,9 @@
             <span class="serial-status-dot" :class="sessionStatusFor(view)" />
             <span>{{ view.title }}</span>
           </button>
-          <button type="button" aria-label="关闭串口" @click="emit('close-view', view.id)">×</button>
+          <button type="button" aria-label="关闭串口" title="关闭串口" @click="emit('close-view', view.id)">
+            <n-icon :size="15"><CloseOutline /></n-icon>
+          </button>
         </div>
       </div>
     </section>
@@ -162,7 +164,7 @@
 </template>
 
 <script setup lang="ts">
-import { AddOutline, CreateOutline, ReloadOutline, TrashOutline } from "@vicons/ionicons5";
+import { AddOutline, CloseOutline, CreateOutline, ReloadOutline, TrashOutline } from "@vicons/ionicons5";
 import { NAlert, NButton, NCheckbox, NIcon, NInput, NInputNumber, NPopconfirm, NSelect, type SelectOption } from "naive-ui";
 import type { TcpSerialTarget } from "@/api";
 import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";

@@ -1,10 +1,10 @@
 <template>
   <n-modal
     :show="show"
+    class="ai-editor-modal"
     :class="{ 'terminal-dialog': dark }"
     preset="card"
     :title="editingProfile ? '编辑 AI 模型配置' : '添加 AI 模型配置'"
-    style="width: min(560px, calc(100vw - 24px))"
     :mask-closable="!saving"
     @update:show="emit('update:show', $event)"
   >
@@ -344,6 +344,22 @@ async function handleSave() {
 </script>
 
 <style scoped>
+:global(.ai-editor-modal) {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(92dvh, 840px);
+  display: flex;
+  flex-direction: column;
+}
+:global(.ai-editor-modal > .n-card-header),
+:global(.ai-editor-modal > .n-card__footer) {
+  flex: 0 0 auto;
+}
+:global(.ai-editor-modal > .n-card__content) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .ai-editor {
   display: flex;
   flex-direction: column;
@@ -424,12 +440,22 @@ async function handleSave() {
 .ai-editor__test-result.is-ok {
   background: rgba(24, 160, 88, 0.14);
   border: 1px solid rgba(24, 160, 88, 0.35);
-  color: #18a058;
+  color: #16794b;
 }
 .ai-editor__test-result.is-err {
   background: rgba(208, 48, 80, 0.12);
   border: 1px solid rgba(208, 48, 80, 0.35);
-  color: #e05d6f;
+  color: #c81e3a;
+}
+:global(.terminal-dialog) .ai-editor__test-result.is-ok {
+  background: rgba(45, 180, 120, 0.16);
+  border-color: rgba(82, 211, 152, 0.42);
+  color: #7ee2b8;
+}
+:global(.terminal-dialog) .ai-editor__test-result.is-err {
+  background: rgba(224, 93, 111, 0.16);
+  border-color: rgba(244, 129, 145, 0.44);
+  color: #ffb3be;
 }
 .ai-editor__switches {
   display: flex;
@@ -439,12 +465,16 @@ async function handleSave() {
 }
 .ai-editor__advanced-toggle {
   margin-left: auto;
-  padding: 0;
+  padding: 2px 4px;
   border: 0;
   background: transparent;
-  color: #36938c;
+  color: #2563eb;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+}
+:global(.terminal-dialog) .ai-editor__advanced-toggle {
+  color: #82d4ce;
 }
 .ai-editor__advanced-toggle:hover {
   text-decoration: underline;
@@ -453,6 +483,13 @@ async function handleSave() {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+@media (max-width: 760px) {
+  .ai-editor__model-chip {
+    min-height: 32px;
+    padding: 5px 11px;
+    font-size: 12px;
+  }
 }
 @media (max-width: 560px) {
   .ai-editor__grid,

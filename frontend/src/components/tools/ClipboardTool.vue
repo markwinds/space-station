@@ -242,7 +242,7 @@
               v-if="extractSingleUrl(item.content)"
               class="cb-url-row"
               title="点击复制链接"
-              @click="copyItemText(item)"
+              @click="handleTextBlockClick(item)"
             >
               <n-icon size="15" class="cb-url-icon"><LinkOutline /></n-icon>
               <span class="cb-url-text">{{ item.content.trim() }}</span>
@@ -252,7 +252,7 @@
               v-else-if="isShortSnippet(item.content)"
               class="cb-short-text"
               title="点击复制"
-              @click="copyItemText(item)"
+              @click="handleTextBlockClick(item)"
             >
               {{ item.content.trim() }}
             </div>
@@ -262,7 +262,7 @@
                 class="cb-text-block"
                 :class="{ 'is-collapsed': !expandedIds.has(item.id) && isLongText(item.content) }"
                 title="点击复制全文"
-                @click="copyItemText(item)"
+                @click="handleTextBlockClick(item)"
               >{{ item.content }}</pre>
               <button
                 v-if="isLongText(item.content)"
@@ -387,23 +387,18 @@
                 <n-icon size="15"><component :is="item.pinned ? Star : StarOutline" /></n-icon>
               </button>
 
-              <n-popconfirm v-if="item.pinned" @positive-click="handleDelete(item)">
+              <n-popconfirm @positive-click="handleDelete(item)">
                 <template #trigger>
-                  <button type="button" class="cb-act-icon is-danger" title="删除置顶条目">
+                  <button
+                    type="button"
+                    class="cb-act-icon is-danger"
+                    :title="item.pinned ? '删除置顶条目' : '删除'"
+                  >
                     <n-icon size="15"><TrashOutline /></n-icon>
                   </button>
                 </template>
-                这条内容已置顶，确认删除？
+                {{ item.pinned ? "这条内容已置顶，确认删除？" : "确认删除这条内容？" }}
               </n-popconfirm>
-              <button
-                v-else
-                type="button"
-                class="cb-act-icon is-danger"
-                title="删除"
-                @click="handleDelete(item)"
-              >
-                <n-icon size="15"><TrashOutline /></n-icon>
-              </button>
             </div>
           </footer>
         </div>
@@ -429,6 +424,8 @@
       class="cb-burned-modal"
       title="已提取阅后即焚内容（服务端已销毁）"
       :bordered="false"
+      :mask-closable="false"
+      :close-on-esc="false"
     >
       <div class="cb-burned-content">
         <pre class="cb-text-block">{{ burnedRevealedText }}</pre>
@@ -527,12 +524,14 @@ import {
   uploadClipboardFiles,
   type ClipboardItem,
 } from "@/api";
+import { writeClipboard } from "@/utils/clipboard";
 import { generateQrSvgDataUrl } from "@/utils/qrSvg";
 
 type FilterId = "all" | "text" | "image" | "file" | "pinned";
 
 const DEVICE_STORAGE_KEY = "space-station:clipboard-device-label";
 const TTL_STORAGE_KEY = "space-station:clipboard-ttl";
+const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 
 const TTL_OPTIONS = [
   { label: "10 分钟", value: 600 },
@@ -871,6 +870,14 @@ function handleTextareaKeydown(event: KeyboardEvent) {
 
 async function uploadFiles(files: File[]) {
   if (!files.length || uploading.value) return;
+  const oversized = files.filter((f) => f.size > MAX_UPLOAD_BYTES);
+  if (oversized.length > 0) {
+    const names = oversized.slice(0, 3).map((f) => f.name).join("、");
+    message.warning(`文件超过 64 MB 上限，无法上传：${names}${oversized.length > 3 ? " 等" : ""}`);
+    const validFiles = files.filter((f) => f.size <= MAX_UPLOAD_BYTES);
+    if (validFiles.length === 0) return;
+    files = validFiles;
+  }
   uploading.value = true;
   uploadPercent.value = 0;
   try {
@@ -1015,38 +1022,20 @@ function markCopiedFeedback(itemId: string) {
   }, 1600);
 }
 
-async function writeClipboardText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // fallback below
-  }
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 async function copyRawText(text: string) {
-  const ok = await writeClipboardText(text);
+  const ok = await writeClipboard(text);
   if (ok) message.success("已复制到剪贴板");
   else message.error("复制失败");
 }
 
+function handleTextBlockClick(item: ClipboardItem) {
+  const selected = window.getSelection?.()?.toString().trim();
+  if (selected) return;
+  void copyItemText(item);
+}
+
 async function copyItemText(item: ClipboardItem) {
-  const ok = await writeClipboardText(item.content);
+  const ok = await writeClipboard(item.content);
   if (ok) {
     markCopiedFeedback(item.id);
   } else {
@@ -1066,14 +1055,18 @@ async function copyImageToClipboard(item: ClipboardItem) {
     let pngBlob = blob;
     if (blob.type !== "image/png") {
       const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext("2d");
-      ctx?.drawImage(bitmap, 0, 0);
-      pngBlob = await new Promise<Blob>((resolve, reject) =>
-        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG 转换失败"))), "image/png"),
-      );
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext("2d");
+        ctx?.drawImage(bitmap, 0, 0);
+        pngBlob = await new Promise<Blob>((resolve, reject) =>
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG 转换失败"))), "image/png"),
+        );
+      } finally {
+        bitmap.close();
+      }
     }
     await navigator.clipboard.write([new window.ClipboardItem({ "image/png": pngBlob })]);
     markCopiedFeedback(item.id);
@@ -1104,7 +1097,7 @@ async function handleConsumeText(item: ClipboardItem) {
     const revealed = res.item?.content || "";
     burnedRevealedText.value = revealed;
     burnedModalVisible.value = true;
-    const copied = await writeClipboardText(revealed);
+    const copied = await writeClipboard(revealed);
     if (copied) message.success("已提取并自动复制到剪贴板");
   } catch (error) {
     message.error(error instanceof Error ? error.message : "提取失败");
@@ -1547,11 +1540,11 @@ onBeforeUnmount(() => {
 
 .cb-filter-pill:hover {
   background: #ffffff;
-  color: #17364b;
+  color: #1d4ed8;
 }
 
 .cb-filter-pill.is-active {
-  background: #17364b;
+  background: #2563eb;
   color: #ffffff;
 }
 
@@ -1811,7 +1804,7 @@ onBeforeUnmount(() => {
   place-items: center;
   flex: 0 0 auto;
   border-radius: 8px;
-  background: #17364b;
+  background: #2563eb;
   color: #ffffff;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 10.5px;
@@ -2023,7 +2016,7 @@ onBeforeUnmount(() => {
 
 .cb-preview-img {
   max-width: 100%;
-  max-height: 70vh;
+  max-height: 70dvh;
   margin: 0 auto;
   border-radius: 8px;
   object-fit: contain;
@@ -2048,13 +2041,14 @@ onBeforeUnmount(() => {
   }
 
   .cb-act-primary {
-    height: 30px;
+    min-height: 36px;
+    height: 36px;
     padding: 0 12px;
   }
 
   .cb-act-icon {
-    width: 30px;
-    height: 30px;
+    width: 36px;
+    height: 36px;
   }
 }
 </style>

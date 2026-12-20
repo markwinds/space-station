@@ -577,12 +577,14 @@ import {
   NSlider,
   NSwitch,
   NTag,
+  useDialog,
   useMessage,
 } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import LocalPathPickerModal from "@/components/tools/transfer/LocalPathPickerModal.vue";
 import { appLocale } from "@/i18n";
 import { isLocalAccess } from "@/tools";
+import { createClientId } from "@/utils/id";
 import {
   cancelTransferClientJob,
   clearFinishedTransferJobs,
@@ -629,6 +631,7 @@ const CLIENT_STORAGE_KEY = "space-station:transfer-client-draft";
 const PRESETS_STORAGE_KEY = "space-station:transfer-presets";
 
 const message = useMessage();
+const dialog = useDialog();
 const localAccess = isLocalAccess();
 
 const activeTab = ref<"client" | "server">("client");
@@ -718,13 +721,16 @@ watch(
     () => client.serverName,
     () => client.compressionMode,
     chunkSizeKiB,
-    clientFilesText,
   ],
   () => {
     persistClientDraft();
     testResult.value = null;
   },
 );
+
+watch(clientFilesText, () => {
+  persistClientDraft();
+});
 
 watch(activeJobCount, () => {
   scheduleNextPoll();
@@ -827,7 +833,7 @@ function confirmSavePreset() {
   const name = presetNameDraft.value.trim();
   if (!name) return;
   presets.value.push({
-    id: crypto.randomUUID(),
+    id: createClientId("preset"),
     name,
     host: client.host.trim(),
     port: client.port,
@@ -858,8 +864,17 @@ function applyPreset(preset: TransferPreset) {
 }
 
 function removePreset(id: string) {
-  presets.value = presets.value.filter((item) => item.id !== id);
-  savePresets();
+  const target = presets.value.find((item) => item.id === id);
+  dialog.warning({
+    title: "删除目标预设",
+    content: `确定要删除预设「${target?.name || "该预设"}」吗？`,
+    positiveText: "删除",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      presets.value = presets.value.filter((item) => item.id !== id);
+      savePresets();
+    },
+  });
 }
 
 function isPresetActive(preset: TransferPreset) {
@@ -969,7 +984,16 @@ function removeClientFile(index: number) {
 }
 
 function clearClientFiles() {
-  clientFilesText.value = "";
+  if (!clientFiles.value.length) return;
+  dialog.warning({
+    title: "清空待传输列表",
+    content: `确定要清空当前 ${clientFiles.value.length} 个待传输文件吗？`,
+    positiveText: "确认清空",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      clientFilesText.value = "";
+    },
+  });
 }
 
 function appendBasisRoot() {
@@ -1060,7 +1084,11 @@ async function runTestConnection() {
   }
 }
 
-async function saveServer(silent = false): Promise<boolean> {
+async function saveServer(silent = false, keepBusy = false): Promise<boolean> {
+  if (!server.tlsEnabled && !server.plainEnabled) {
+    message.warning("请至少启用 TLS 端口或普通端口中的一个");
+    return false;
+  }
   serverBusy.value = true;
   errorMessage.value = "";
   try {
@@ -1076,14 +1104,18 @@ async function saveServer(silent = false): Promise<boolean> {
     errorMessage.value = extractError(error, "保存服务端配置失败");
     return false;
   } finally {
-    serverBusy.value = false;
+    if (!keepBusy) serverBusy.value = false;
   }
 }
 
 async function saveAndStartServer() {
+  if (!server.tlsEnabled && !server.plainEnabled) {
+    message.warning("请至少启用 TLS 端口或普通端口中的一个");
+    return;
+  }
+  serverBusy.value = true;
   try {
-    if (!(await saveServer(true))) return;
-    serverBusy.value = true;
+    if (!(await saveServer(true, true))) return;
     await startTransferServer();
     message.success("差分传输服务端已启动");
     await refresh();
@@ -1141,23 +1173,39 @@ async function cancelJob(id: string) {
   }
 }
 
-async function deleteJob(id: string) {
-  try {
-    await deleteTransferClientJob(id);
-    await refresh();
-  } catch (error) {
-    message.error(extractError(error, "删除记录失败"));
-  }
+function deleteJob(id: string) {
+  dialog.warning({
+    title: "删除任务记录",
+    content: "确定要删除这条传输任务记录吗？",
+    positiveText: "删除",
+    negativeText: "取消",
+    onPositiveClick: async () => {
+      try {
+        await deleteTransferClientJob(id);
+        await refresh();
+      } catch (error) {
+        message.error(extractError(error, "删除记录失败"));
+      }
+    },
+  });
 }
 
-async function clearFinishedJobs() {
-  try {
-    const res = await clearFinishedTransferJobs();
-    if (res.removed) message.success(`已清理 ${res.removed} 条历史任务`);
-    await refresh();
-  } catch (error) {
-    message.error(extractError(error, "清理历史记录失败"));
-  }
+function clearFinishedJobs() {
+  dialog.warning({
+    title: "清空已完成任务",
+    content: "确定要清空全部已完成的传输任务记录吗？",
+    positiveText: "确认清空",
+    negativeText: "取消",
+    onPositiveClick: async () => {
+      try {
+        const res = await clearFinishedTransferJobs();
+        if (res.removed) message.success(`已清理 ${res.removed} 条历史任务`);
+        await refresh();
+      } catch (error) {
+        message.error(extractError(error, "清理历史记录失败"));
+      }
+    },
+  });
 }
 
 async function retryJob(job: TransferJob) {
@@ -1454,15 +1502,16 @@ function jobType(status: string): "default" | "info" | "success" | "error" | "wa
   border: 1px solid #d5e1ea;
   border-radius: 6px;
   background: #f7fafc;
-  color: #2c5270;
+  color: #1d4ed8;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .mini-link-btn:hover {
-  background: #e6f0f7;
-  color: #153243;
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #1e40af;
 }
 
 .mini-link-btn.danger {
@@ -1499,27 +1548,29 @@ function jobType(status: string): "default" | "info" | "success" | "error" | "wa
 
 .preset-chip.active,
 .preset-chip:hover {
-  border-color: #2d6ea3;
-  background: #e4f1fa;
-  color: #14496e;
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .preset-chip button {
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
   padding: 0;
+  display: inline-grid;
+  place-items: center;
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #7d8f9c;
-  font-size: 13px;
+  color: #64748b;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
 
 .preset-chip button:hover {
-  background: rgba(21, 50, 67, 0.12);
-  color: #152530;
+  background: rgba(37, 99, 235, 0.14);
+  color: #1e40af;
 }
 
 .field-row {
@@ -1557,6 +1608,7 @@ function jobType(status: string): "default" | "info" | "success" | "error" | "wa
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .field-hint {
@@ -1669,9 +1721,9 @@ function jobType(status: string): "default" | "info" | "success" | "error" | "wa
 }
 
 .quick-pills button.active {
-  border-color: #2d6ea3;
-  background: #e1eff9;
-  color: #14496e;
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .tls-fields {
@@ -1723,7 +1775,7 @@ function jobType(status: string): "default" | "info" | "success" | "error" | "wa
 }
 
 .queued-file-icon {
-  color: #2d6ea3;
+  color: #2563eb;
   flex: 0 0 auto;
 }
 
@@ -2104,7 +2156,7 @@ function jobType(status: string): "default" | "info" | "success" | "error" | "wa
 }
 
 .threshold-val {
-  color: #1c5b85;
+  color: #1d4ed8;
   font-size: 13px;
 }
 
@@ -2138,6 +2190,11 @@ function jobType(status: string): "default" | "info" | "success" | "error" | "wa
 
   .saved-badge {
     margin-left: 0;
+  }
+
+  .preset-chip button {
+    width: 28px;
+    height: 28px;
   }
 }
 </style>

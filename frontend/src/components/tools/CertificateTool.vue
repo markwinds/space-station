@@ -169,8 +169,8 @@
             <div class="pem-viewer-bar">
               <code>{{ activeGenerateOutput.filename }}</code>
               <div class="pem-viewer-actions">
-                <n-button size="tiny" secondary @click="copyPem(activeGenerateOutput.value)">复制</n-button>
-                <n-button size="tiny" secondary @click="downloadPem(activeGenerateOutput)">下载</n-button>
+                <button type="button" class="pem-dark-btn" @click="copyPem(activeGenerateOutput.value)">复制</button>
+                <button type="button" class="pem-dark-btn" @click="downloadPem(activeGenerateOutput)">下载</button>
               </div>
             </div>
             <pre class="pem-code">{{ activeGenerateOutput.value }}</pre>
@@ -273,7 +273,15 @@
         </div>
 
         <div class="action-bar">
-          <n-button type="primary" size="large" :loading="signing" @click="sign">签发证书</n-button>
+          <n-button
+            type="primary"
+            size="large"
+            :loading="signing"
+            :disabled="!signForm.caCertificatePem.trim() || !signForm.caPrivateKeyPem.trim() || !signForm.csrPem.trim()"
+            @click="sign"
+          >
+            签发证书
+          </n-button>
           <n-button quaternary @click="clearSignResult">清空结果</n-button>
         </div>
 
@@ -311,8 +319,8 @@
             <div class="pem-viewer-bar">
               <code>{{ activeSignOutput.filename }}</code>
               <div class="pem-viewer-actions">
-                <n-button size="tiny" secondary @click="copyPem(activeSignOutput.value)">复制</n-button>
-                <n-button size="tiny" secondary @click="downloadPem(activeSignOutput)">下载</n-button>
+                <button type="button" class="pem-dark-btn" @click="copyPem(activeSignOutput.value)">复制</button>
+                <button type="button" class="pem-dark-btn" @click="downloadPem(activeSignOutput)">下载</button>
               </div>
             </div>
             <pre class="pem-code">{{ activeSignOutput.value }}</pre>
@@ -573,19 +581,31 @@
         </div>
 
         <div class="drop-field" :class="{ dragging: dragOverKey === 'verify-cert' }" @dragover.prevent="dragOverKey = 'verify-cert'" @dragleave="dragOverKey = ''" @drop.prevent="handleDropPem($event, (t) => (verifyForm.certificatePem = t))">
-          <div class="field-head"><span>证书 PEM</span></div>
+          <div class="field-head">
+            <span>证书 PEM</span>
+            <button type="button" class="mini-btn" @click="verifyCertFileInput?.click()">导入文件</button>
+          </div>
           <n-input v-model:value="verifyForm.certificatePem" class="pem-input" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" placeholder="粘贴或拖入证书 PEM（支持直接粘 fullchain）" />
+          <input ref="verifyCertFileInput" class="hidden-file-input" type="file" accept=".pem,.crt,.cer,.txt" @change="importVerifyPemFile($event, 'certificatePem')" />
         </div>
 
         <div class="drop-field" :class="{ dragging: dragOverKey === 'verify-key' }" @dragover.prevent="dragOverKey = 'verify-key'" @dragleave="dragOverKey = ''" @drop.prevent="handleDropPem($event, (t) => (verifyForm.privateKeyPem = t))">
-          <div class="field-head"><span>私钥 PEM（可选）</span></div>
+          <div class="field-head">
+            <span>私钥 PEM（可选）</span>
+            <button type="button" class="mini-btn" @click="verifyKeyFileInput?.click()">导入文件</button>
+          </div>
           <n-input v-model:value="verifyForm.privateKeyPem" class="pem-input" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" placeholder="粘贴或拖入待核对私钥 PEM" />
+          <input ref="verifyKeyFileInput" class="hidden-file-input" type="file" accept=".pem,.key,.txt" @change="importVerifyPemFile($event, 'privateKeyPem')" />
           <n-input v-model:value="verifyForm.privateKeyPassword" size="small" type="password" show-password-on="click" placeholder="私钥密码（无加密可留空）" />
         </div>
 
         <div class="drop-field" :class="{ dragging: dragOverKey === 'verify-ca' }" @dragover.prevent="dragOverKey = 'verify-ca'" @dragleave="dragOverKey = ''" @drop.prevent="handleDropPem($event, (t) => (verifyForm.caCertificatePem = t))">
-          <div class="field-head"><span>CA 证书链 PEM（可选）</span></div>
+          <div class="field-head">
+            <span>CA 证书链 PEM（可选）</span>
+            <button type="button" class="mini-btn" @click="verifyCaFileInput?.click()">导入文件</button>
+          </div>
           <n-input v-model:value="verifyForm.caCertificatePem" class="pem-input" type="textarea" :autosize="{ minRows: 3, maxRows: 6 }" placeholder="粘贴或拖入根 CA / 中间 CA 证书 PEM" />
+          <input ref="verifyCaFileInput" class="hidden-file-input" type="file" accept=".pem,.crt,.cer,.txt" @change="importVerifyPemFile($event, 'caCertificatePem')" />
         </div>
 
         <div class="action-bar">
@@ -615,7 +635,7 @@
 <script setup lang="ts">
 import { ChevronDownOutline } from "@vicons/ionicons5";
 import { NAlert, NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useMessage } from "naive-ui";
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import CertificateInfoCard from "@/components/tools/cert/CertificateInfoCard.vue";
 import {
   createP12,
@@ -642,7 +662,11 @@ import {
 import { writeClipboard } from "@/utils/clipboard";
 import { createZipBlob } from "@/utils/zip";
 
-const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches;
+const isMobile = ref(typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches);
+let mobileMql: MediaQueryList | null = null;
+const onMobileChange = (e: MediaQueryListEvent) => {
+  isMobile.value = e.matches;
+};
 const toast = useMessage();
 
 type TabKey = "generate" | "sign" | "p12" | "parse" | "verify";
@@ -711,6 +735,9 @@ const csrFileInput = ref<HTMLInputElement | null>(null);
 const p12CertFileInput = ref<HTMLInputElement | null>(null);
 const p12KeyFileInput = ref<HTMLInputElement | null>(null);
 const p12CaFileInput = ref<HTMLInputElement | null>(null);
+const verifyCertFileInput = ref<HTMLInputElement | null>(null);
+const verifyKeyFileInput = ref<HTMLInputElement | null>(null);
+const verifyCaFileInput = ref<HTMLInputElement | null>(null);
 const smartFileInput = ref<HTMLInputElement | null>(null);
 
 const parseTextInput = ref("");
@@ -721,8 +748,16 @@ const remoteHost = ref("");
 
 let csrParseTimer: ReturnType<typeof setTimeout> | null = null;
 let lastParsedCsr = "";
+let applyingPreset = false;
+
+onMounted(() => {
+  mobileMql = window.matchMedia("(max-width: 760px)");
+  isMobile.value = mobileMql.matches;
+  mobileMql.addEventListener("change", onMobileChange);
+});
 
 onBeforeUnmount(() => {
+  mobileMql?.removeEventListener("change", onMobileChange);
   if (csrParseTimer) clearTimeout(csrParseTimer);
 });
 
@@ -828,60 +863,70 @@ const extendedKeyUsageOptions = [
 
 function applyGeneratePreset(key: (typeof generatePresets)[number]["key"]) {
   activeGeneratePreset.value = key;
-  if (key === "rootCa") {
-    generateForm.subject.commonName = "Space Station Root CA";
-    generateForm.isCa = true;
-    generateForm.validDays = 3650;
-    generateForm.keyAlgorithm = "ec";
-    generateForm.ecCurve = "prime256v1";
-    generateForm.keyUsage = ["critical", "keyCertSign", "cRLSign"];
-    generateForm.extendedKeyUsage = [];
-    generateSan.dns = "";
-    generateSan.ips = "";
-  } else if (key === "client") {
-    generateForm.subject.commonName = "client-identity";
-    generateForm.isCa = false;
-    generateForm.validDays = 365;
-    generateForm.keyAlgorithm = "ec";
-    generateForm.ecCurve = "prime256v1";
-    generateForm.keyUsage = ["critical", "digitalSignature"];
-    generateForm.extendedKeyUsage = ["clientAuth"];
-    generateSan.dns = "";
-    generateSan.ips = "";
-  } else if (key === "localhost") {
-    generateForm.subject.commonName = "localhost";
-    generateForm.isCa = false;
-    generateForm.validDays = 825;
-    generateForm.keyAlgorithm = "ec";
-    generateForm.ecCurve = "prime256v1";
-    generateForm.keyUsage = ["critical", "digitalSignature", "keyEncipherment"];
-    generateForm.extendedKeyUsage = ["serverAuth", "clientAuth"];
-    generateSan.dns = "localhost";
-    generateSan.ips = "127.0.0.1\n::1";
-  } else {
-    generateForm.subject.commonName = "example.com";
-    generateForm.isCa = false;
-    generateForm.validDays = 825;
-    generateForm.keyAlgorithm = "ec";
-    generateForm.ecCurve = "prime256v1";
-    generateForm.keyUsage = ["critical", "digitalSignature", "keyEncipherment"];
-    generateForm.extendedKeyUsage = ["serverAuth"];
-    generateSan.dns = "example.com\n*.example.com";
-    generateSan.ips = "";
+  applyingPreset = true;
+  try {
+    if (key === "rootCa") {
+      generateForm.subject.commonName = "Space Station Root CA";
+      generateForm.isCa = true;
+      generateForm.validDays = 3650;
+      generateForm.keyAlgorithm = "ec";
+      generateForm.ecCurve = "prime256v1";
+      generateForm.keyUsage = ["critical", "keyCertSign", "cRLSign"];
+      generateForm.extendedKeyUsage = [];
+      generateSan.dns = "";
+      generateSan.ips = "";
+    } else if (key === "client") {
+      generateForm.subject.commonName = "client-identity";
+      generateForm.isCa = false;
+      generateForm.validDays = 365;
+      generateForm.keyAlgorithm = "ec";
+      generateForm.ecCurve = "prime256v1";
+      generateForm.keyUsage = ["critical", "digitalSignature"];
+      generateForm.extendedKeyUsage = ["clientAuth"];
+      generateSan.dns = "";
+      generateSan.ips = "";
+    } else if (key === "localhost") {
+      generateForm.subject.commonName = "localhost";
+      generateForm.isCa = false;
+      generateForm.validDays = 825;
+      generateForm.keyAlgorithm = "ec";
+      generateForm.ecCurve = "prime256v1";
+      generateForm.keyUsage = ["critical", "digitalSignature", "keyEncipherment"];
+      generateForm.extendedKeyUsage = ["serverAuth", "clientAuth"];
+      generateSan.dns = "localhost";
+      generateSan.ips = "127.0.0.1\n::1";
+    } else {
+      generateForm.subject.commonName = "example.com";
+      generateForm.isCa = false;
+      generateForm.validDays = 825;
+      generateForm.keyAlgorithm = "ec";
+      generateForm.ecCurve = "prime256v1";
+      generateForm.keyUsage = ["critical", "digitalSignature", "keyEncipherment"];
+      generateForm.extendedKeyUsage = ["serverAuth"];
+      generateSan.dns = "example.com\n*.example.com";
+      generateSan.ips = "";
+    }
+  } finally {
+    applyingPreset = false;
   }
 }
 
 watch(() => signForm.csrPem, (value) => scheduleCsrParse(value));
 
-watch(() => generateForm.isCa, (isCa) => {
-  if (isCa) {
-    if (!generateForm.validDays || generateForm.validDays < 3650) generateForm.validDays = 3650;
-    generateForm.keyUsage = ["critical", "keyCertSign", "cRLSign"];
-  } else {
-    if (!generateForm.validDays || generateForm.validDays > 3650) generateForm.validDays = 825;
-    generateForm.keyUsage = ["critical", "digitalSignature", "keyEncipherment"];
-  }
-});
+watch(
+  () => generateForm.isCa,
+  (isCa) => {
+    if (applyingPreset) return;
+    if (isCa) {
+      if (!generateForm.validDays || generateForm.validDays < 3650) generateForm.validDays = 3650;
+      generateForm.keyUsage = ["critical", "keyCertSign", "cRLSign"];
+    } else {
+      if (!generateForm.validDays || generateForm.validDays > 3650) generateForm.validDays = 825;
+      generateForm.keyUsage = ["critical", "digitalSignature", "keyEncipherment"];
+    }
+  },
+  { flush: "sync" },
+);
 
 watch(() => signForm.isCa, (isCa) => {
   if (isCa) {
@@ -1261,6 +1306,19 @@ async function importP12PemFile(event: Event, field: P12PemInputField) {
   }
 }
 
+async function importVerifyPemFile(event: Event, field: P12PemInputField) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  try {
+    verifyForm[field] = await file.text();
+    toast.success(`已导入 ${file.name}`);
+  } catch {
+    verifyError.value = "文件读取失败。";
+  }
+}
+
 function scheduleCsrParse(value: string) {
   if (csrParseTimer) clearTimeout(csrParseTimer);
   if (!value.includes("-----BEGIN CERTIFICATE REQUEST-----") || !value.includes("-----END CERTIFICATE REQUEST-----") || value === lastParsedCsr) {
@@ -1314,6 +1372,7 @@ function useGeneratedForP12() {
   if (!generateResult.value?.ok) return;
   p12Form.certificatePem = generateResult.value.certificatePem;
   p12Form.privateKeyPem = generateResult.value.privateKeyPem;
+  p12Form.privateKeyPassword = "";
   p12Form.caCertificatePem = "";
   p12Form.friendlyName = generateForm.subject.commonName || "certificate";
   activeTab.value = "p12";
@@ -1323,6 +1382,7 @@ function useSignedForP12() {
   if (!canUseSignedForP12.value || !signResult.value?.ok) return;
   p12Form.certificatePem = signResult.value.certificatePem;
   p12Form.privateKeyPem = signedResultPrivateKeyPem.value;
+  p12Form.privateKeyPassword = "";
   p12Form.caCertificatePem = signedResultCaCertificatePem.value;
   p12Form.friendlyName = signedResultFriendlyName.value || "signed-certificate";
   activeTab.value = "p12";
@@ -1484,7 +1544,7 @@ function joinValues(values?: string[]) {
 }
 
 .cert-tab-btn.active {
-  background: #17364b;
+  background: #2563eb;
   color: #ffffff;
 }
 
@@ -1567,9 +1627,9 @@ function joinValues(values?: string[]) {
 
 .preset-pill:hover,
 .preset-pill.active {
-  border-color: #2d6ea3;
-  background: #e6f2fa;
-  color: #12466b;
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .form-grid {
@@ -1603,28 +1663,30 @@ function joinValues(values?: string[]) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .mini-pills {
   display: inline-flex;
   gap: 3px;
+  flex-wrap: wrap;
 }
 
 .mini-pills button {
-  padding: 1px 6px;
+  padding: 2px 7px;
   border: 1px solid #d5e1ea;
   border-radius: 4px;
   background: #f6f9fb;
   color: #4f6474;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .mini-pills button.active {
-  border-color: #2d6ea3;
-  background: #e1eff9;
-  color: #14496e;
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .static-field {
@@ -1701,23 +1763,24 @@ function joinValues(values?: string[]) {
 }
 
 .drop-field.dragging {
-  border-color: #2d6ea3;
-  background: #e9f3fb;
+  border-color: #2563eb;
+  background: #eff6ff;
 }
 
 .mini-btn {
-  padding: 2px 8px;
+  padding: 3px 9px;
   border: 1px solid #d5e1ea;
   border-radius: 5px;
   background: #ffffff;
-  color: #2c5270;
-  font-size: 11px;
+  color: #1d4ed8;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .mini-btn:hover:not(:disabled) {
-  background: #e6f0f7;
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.35);
 }
 
 .mini-btn:disabled {
@@ -1751,8 +1814,8 @@ function joinValues(values?: string[]) {
 }
 
 .pem-tabs button.active {
-  border-color: #17364b;
-  background: #17364b;
+  border-color: #2563eb;
+  background: #2563eb;
   color: #ffffff;
 }
 
@@ -1768,14 +1831,32 @@ function joinValues(values?: string[]) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   background: #1d2d3b;
-  color: #c5d5e2;
+  color: #e2edf5;
   font-size: 12px;
 }
 
 .pem-viewer-actions {
   display: flex;
   gap: 6px;
+}
+
+.pem-dark-btn {
+  padding: 3px 10px;
+  border: 1px solid rgba(226, 237, 245, 0.28);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 120ms ease;
+}
+
+.pem-dark-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.45);
 }
 
 .pem-code {
@@ -1826,8 +1907,8 @@ function joinValues(values?: string[]) {
 
 .smart-dropzone:hover,
 .smart-dropzone.dragging {
-  border-color: #2d6ea3;
-  background: #e5f2fb;
+  border-color: #2563eb;
+  background: #eff6ff;
 }
 
 .smart-dropzone small {
@@ -2019,6 +2100,18 @@ function joinValues(values?: string[]) {
 
   .cert-panel {
     padding: 14px;
+  }
+
+  .mini-pills button,
+  .mini-btn {
+    min-height: 30px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .pem-dark-btn {
+    min-height: 30px;
+    padding: 4px 10px;
   }
 }
 </style>

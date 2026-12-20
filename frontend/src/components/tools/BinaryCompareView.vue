@@ -4,14 +4,14 @@
       <span>按相同偏移比较</span>
       <label>
         每行
-        <select v-model.number="bytesPerRow">
+        <select :value="bytesPerRow" @change="onSelectBytesPerRow">
           <option :value="8">8 字节</option>
           <option :value="16">16 字节</option>
           <option :value="32">32 字节</option>
         </select>
       </label>
       <form @submit.prevent="jumpToInputOffset">
-        <input v-model="offsetInput" aria-label="跳转偏移量" placeholder="偏移量，如 0x120" />
+        <input v-model="offsetInput" aria-label="跳转偏移量" placeholder="偏移量，如 0x1A0 / 1A0" />
         <button type="submit">跳转</button>
       </form>
       <span v-if="stats.scanning">正在比较 {{ progressText }}</span>
@@ -79,7 +79,8 @@
 
 <script setup lang="ts">
 import BinaryCompareWorker from "./binaryCompare.worker?worker";
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useMessage } from "naive-ui";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 
 interface BinaryCompareStats {
   scanning: boolean;
@@ -137,11 +138,24 @@ const emit = defineEmits<{
   stats: [stats: BinaryCompareStats];
 }>();
 
+const message = useMessage();
 const rowHeight = 24;
 const overscanRows = 8;
 const maximumSpacerHeight = 8_000_000;
 const viewport = ref<HTMLElement | null>(null);
 const bytesPerRow = ref(typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches ? 8 : 16);
+let userSelectedBytesPerRow = false;
+let narrowMql: MediaQueryList | null = null;
+const onNarrowMediaChange = (event: MediaQueryListEvent) => {
+  if (!userSelectedBytesPerRow) {
+    bytesPerRow.value = event.matches ? 8 : 16;
+  }
+};
+
+function onSelectBytesPerRow(event: Event) {
+  userSelectedBytesPerRow = true;
+  bytesPerRow.value = Number((event.target as HTMLSelectElement).value) || 16;
+}
 const offsetInput = ref("");
 const scrollTop = ref(0);
 const viewportHeight = ref(480);
@@ -181,6 +195,11 @@ watch(bytesPerRow, () => {
 });
 
 onMounted(() => {
+  narrowMql = window.matchMedia("(max-width: 760px)");
+  if (!userSelectedBytesPerRow) {
+    bytesPerRow.value = narrowMql.matches ? 8 : 16;
+  }
+  narrowMql.addEventListener("change", onNarrowMediaChange);
   worker = new BinaryCompareWorker();
   worker.addEventListener("message", handleWorkerMessage);
   worker.addEventListener("error", (event) => {
@@ -197,6 +216,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  narrowMql?.removeEventListener("change", onNarrowMediaChange);
   if (comparisonId) worker?.postMessage({ type: "cancel", id: comparisonId });
   worker?.terminate();
   resizeObserver?.disconnect();
@@ -342,9 +362,20 @@ function goToDifference(direction: "previous" | "next") {
 }
 
 function jumpToInputOffset() {
-  const input = offsetInput.value.trim().toLowerCase();
-  const offset = input.startsWith("0x") ? Number.parseInt(input.slice(2), 16) : Number.parseInt(input, 10);
-  if (!Number.isFinite(offset) || offset < 0) return;
+  const raw = offsetInput.value.trim();
+  if (!raw) return;
+  let offset = Number.NaN;
+  if (/^0x[0-9a-f]+$/i.test(raw)) {
+    offset = Number.parseInt(raw.slice(2), 16);
+  } else if (/^[0-9]+$/.test(raw)) {
+    offset = Number.parseInt(raw, 10);
+  } else if (/^[0-9a-f]+$/i.test(raw)) {
+    offset = Number.parseInt(raw, 16);
+  }
+  if (!Number.isFinite(offset) || offset < 0) {
+    message.warning("偏移量格式无效，请输入十进制或十六进制（如 0x1A0、1A0、256）");
+    return;
+  }
   jumpToOffset(Math.min(offset, Math.max(0, stats.totalBytes - 1)));
 }
 
@@ -594,7 +625,8 @@ defineExpose({ goToDifference, jumpToOffset });
   .binary-view-controls select,
   .binary-view-controls input,
   .binary-view-controls button {
-    height: 30px;
+    min-height: 36px;
+    padding: 4px 10px;
   }
 
   .hex-viewport {

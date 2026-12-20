@@ -287,8 +287,8 @@
       class="doc-editor-scroll"
       :class="{ 'is-dragging': draggingImage }"
       @dragenter.prevent="handleDragEnter"
-      @dragover.prevent="draggingImage = true"
-      @dragleave.self="draggingImage = false"
+      @dragover.prevent="handleDragOver"
+      @dragleave="handleDragLeave"
       @drop.prevent="handleContainerDrop"
     >
       <div v-if="sourceMode" class="doc-source-wrap">
@@ -510,6 +510,7 @@ const sourceMode = ref(false);
 const sourceText = ref(props.modelValue);
 const uploadingImage = ref(false);
 const draggingImage = ref(false);
+let dragDepth = 0;
 
 let lastEmittedMarkdown = props.modelValue;
 let suppressUpdate = false;
@@ -652,6 +653,7 @@ const editor = useEditor({
       );
       if (files.length === 0) return false;
       event.preventDefault();
+      dragDepth = 0;
       draggingImage.value = false;
       void uploadAndInsertFiles(files);
       return true;
@@ -778,11 +780,26 @@ function handleFileInputChange(event: Event) {
 
 function handleDragEnter(event: DragEvent) {
   if (event.dataTransfer?.types.includes("Files")) {
+    dragDepth += 1;
     draggingImage.value = true;
   }
 }
 
+function handleDragOver(event: DragEvent) {
+  if (event.dataTransfer?.types.includes("Files")) {
+    draggingImage.value = true;
+  }
+}
+
+function handleDragLeave() {
+  if (dragDepth > 0) dragDepth -= 1;
+  if (dragDepth === 0) {
+    draggingImage.value = false;
+  }
+}
+
 function handleContainerDrop(event: DragEvent) {
+  dragDepth = 0;
   draggingImage.value = false;
   const files = Array.from(event.dataTransfer?.files || []).filter(
     (f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name),

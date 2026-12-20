@@ -561,6 +561,7 @@ import LocalPathPickerModal from "@/components/tools/transfer/LocalPathPickerMod
 import AiProfilesSection from "@/components/settings/AiProfilesSection.vue";
 import BackupRestoreSection from "@/components/settings/BackupRestoreSection.vue";
 import { isLocalAccess } from "@/tools";
+import { writeClipboard } from "@/utils/clipboard";
 
 type ConfigForm = Pick<
   AppConfig,
@@ -772,6 +773,8 @@ onBeforeRouteLeave(() => {
       onPositiveClick: () => resolve(true),
       onNegativeClick: () => resolve(false),
       onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+      onEsc: () => resolve(false),
     });
   });
 });
@@ -957,10 +960,10 @@ function handlePickerSelect(paths: string[]) {
 
 async function copyText(text: string, label: string) {
   if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
+  const ok = await writeClipboard(text);
+  if (ok) {
     toast.success(`已复制${label}`);
-  } catch {
+  } else {
     toast.error("复制失败");
   }
 }
@@ -1069,13 +1072,13 @@ function formatCertStatusLabel(cert: RuntimeCertificateSummary): string {
 
 .rt-card {
   background: rgba(255, 255, 255, 0.96);
-  border: 1px solid #dfe7ee;
+  border: 1px solid rgba(48, 67, 86, 0.14);
   border-radius: 12px;
-  padding: 16px 18px;
+  padding: 18px 20px;
   display: grid;
   gap: 14px;
   min-width: 0;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .rt-card-head {
@@ -1095,13 +1098,13 @@ function formatCertStatusLabel(cert: RuntimeCertificateSummary): string {
 
 .rt-card-title-group h3 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 700;
   color: #182734;
 }
 
 .rt-card-icon {
-  color: #2b6ea6;
+  color: #2563eb;
   flex: 0 0 auto;
 }
 
@@ -1568,6 +1571,21 @@ function formatCertStatusLabel(cert: RuntimeCertificateSummary): string {
 /* Log viewer modal */
 :global(.rt-log-modal) {
   width: min(960px, 94vw) !important;
+  max-height: 92dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+:global(.rt-log-modal > .n-card-header) {
+  flex: 0 0 auto;
+}
+
+:global(.rt-log-modal > .n-card__content) {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .rt-log-toolbar {
@@ -1632,7 +1650,9 @@ function formatCertStatusLabel(cert: RuntimeCertificateSummary): string {
 }
 
 .rt-log-box {
-  height: min(62vh, 520px);
+  flex: 1 1 auto;
+  min-height: 220px;
+  height: min(56dvh, 480px);
   overflow: auto;
   border-radius: 9px;
   background: #141c24;
@@ -1729,6 +1749,23 @@ function formatCertStatusLabel(cert: RuntimeCertificateSummary): string {
 
   .rt-log-search {
     width: 100%;
+  }
+
+  :global(.rt-log-modal) {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100dvh;
+    max-height: 100dvh !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+  }
+
+  :global(.rt-log-modal > .n-card-header) {
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
+  }
+
+  :global(.rt-log-modal > .n-card__content) {
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   }
 }
 </style>

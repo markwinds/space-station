@@ -489,8 +489,10 @@
               :min="1000"
               :max="300000"
               :step="1000"
-              :value="draft.settings.timeoutMs"
-              @input="updateSettings({ timeoutMs: Number(($event.target as HTMLInputElement).value) || 30000 })"
+              :value="timeoutDraft"
+              @input="handleTimeoutInput(($event.target as HTMLInputElement).value)"
+              @blur="commitTimeout"
+              @change="commitTimeout"
             />
           </div>
 
@@ -529,9 +531,11 @@
                 class="nd-num-input nd-num-input--sm"
                 :min="1"
                 :max="50"
-                :value="draft.settings.maxRedirects"
+                :value="maxRedirectsDraft"
                 title="最大重定向次数"
-                @input="updateSettings({ maxRedirects: Number(($event.target as HTMLInputElement).value) || 10 })"
+                @input="handleMaxRedirectsInput(($event.target as HTMLInputElement).value)"
+                @blur="commitMaxRedirects"
+                @change="commitMaxRedirects"
               />
             </div>
           </div>
@@ -557,7 +561,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useMessage } from "naive-ui";
 import KeyValueTable from "./KeyValueTable.vue";
 import MonacoCodeEditor from "./MonacoCodeEditor.vue";
@@ -601,6 +605,64 @@ const message = useMessage();
 const activeTab = ref<"params" | "headers" | "auth" | "body" | "settings">("params");
 const showSecret = ref(false);
 const ghostFormRow = ref<NetDebugFormField>(createEmptyFormField());
+const timeoutDraft = ref(String(props.draft.settings.timeoutMs));
+const maxRedirectsDraft = ref(String(props.draft.settings.maxRedirects));
+
+watch(
+  () => props.draft.settings.timeoutMs,
+  (val) => {
+    if (String(val) !== timeoutDraft.value && timeoutDraft.value.trim() !== "") {
+      timeoutDraft.value = String(val);
+    }
+  },
+);
+
+watch(
+  () => props.draft.settings.maxRedirects,
+  (val) => {
+    if (String(val) !== maxRedirectsDraft.value && maxRedirectsDraft.value.trim() !== "") {
+      maxRedirectsDraft.value = String(val);
+    }
+  },
+);
+
+function handleTimeoutInput(raw: string) {
+  timeoutDraft.value = raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  const n = Number(trimmed);
+  if (Number.isFinite(n) && n >= 1000 && n <= 300000) {
+    updateSettings({ timeoutMs: Math.round(n) });
+  }
+}
+
+function commitTimeout() {
+  const n = Number(timeoutDraft.value.trim());
+  const clamped = Number.isFinite(n) && n > 0 ? Math.min(300000, Math.max(1000, Math.round(n))) : 30000;
+  timeoutDraft.value = String(clamped);
+  if (clamped !== props.draft.settings.timeoutMs) {
+    updateSettings({ timeoutMs: clamped });
+  }
+}
+
+function handleMaxRedirectsInput(raw: string) {
+  maxRedirectsDraft.value = raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  const n = Number(trimmed);
+  if (Number.isFinite(n) && n >= 1 && n <= 50) {
+    updateSettings({ maxRedirects: Math.round(n) });
+  }
+}
+
+function commitMaxRedirects() {
+  const n = Number(maxRedirectsDraft.value.trim());
+  const clamped = Number.isFinite(n) && n > 0 ? Math.min(50, Math.max(1, Math.round(n))) : 10;
+  maxRedirectsDraft.value = String(clamped);
+  if (clamped !== props.draft.settings.maxRedirects) {
+    updateSettings({ maxRedirects: clamped });
+  }
+}
 
 const methodOptions = computed(() => {
   const m = props.draft.method.toUpperCase();
@@ -1539,6 +1601,24 @@ function clearBinaryFile() {
 
   .nd-field-grid {
     grid-template-columns: 1fr;
+  }
+
+  .nd-formdata-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .nd-formdata-scroll .nd-kv-table {
+    min-width: 500px;
+  }
+
+  .nd-file-cell {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .nd-row-del-btn {
+    width: 32px;
+    height: 32px;
   }
 }
 </style>

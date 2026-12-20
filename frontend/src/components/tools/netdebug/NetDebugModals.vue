@@ -336,6 +336,8 @@ const selectedEnvId = ref("global");
 const editingEnv = ref<NetDebugEnvironment | null>(null);
 const savingEnv = ref(false);
 const revealedVarIds = reactive<Record<string, boolean>>({});
+let pendingCreatePrevIds: Set<string> | null = null;
+let pendingCreateName = "";
 
 // Save request modal state
 const saveReqName = ref("");
@@ -375,6 +377,21 @@ watch(
   () => props.environments,
   (list) => {
     if (!props.showEnv) return;
+    if (selectedEnvId.value === "") {
+      if (pendingCreatePrevIds) {
+        const created =
+          list.find((e) => !pendingCreatePrevIds!.has(e.id)) ||
+          list.find((e) => !e.isGlobal && e.name === pendingCreateName);
+        if (created) {
+          pendingCreatePrevIds = null;
+          pendingCreateName = "";
+          selectEnv(created);
+          return;
+        }
+      }
+      // Keep the unsaved new-environment draft open instead of jumping back to list[0]
+      if (editingEnv.value && editingEnv.value.id === "") return;
+    }
     const match = list.find((e) => e.id === selectedEnvId.value);
     if (match) {
       editingEnv.value = JSON.parse(JSON.stringify(match));
@@ -457,8 +474,9 @@ function handleImportJson() {
 }
 
 async function copyCodeSnippet() {
-  await writeClipboard(generatedCode.value);
-  message.success("代码已复制");
+  const ok = await writeClipboard(generatedCode.value);
+  if (ok) message.success("代码已复制");
+  else message.error("复制失败，请手动复制");
 }
 
 function selectEnv(env: NetDebugEnvironment) {
@@ -499,6 +517,13 @@ function saveEditingEnv() {
     name: editingEnv.value.name.trim(),
     variables: editingEnv.value.variables.filter((v) => v.key.trim() || v.value.trim()),
   };
+  if (!cleaned.id) {
+    pendingCreatePrevIds = new Set(props.environments.map((e) => e.id));
+    pendingCreateName = cleaned.name;
+  } else {
+    pendingCreatePrevIds = null;
+    pendingCreateName = "";
+  }
   emit("save-env", cleaned, () => {
     savingEnv.value = false;
   });

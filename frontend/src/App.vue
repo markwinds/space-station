@@ -1,5 +1,5 @@
 <template>
-  <n-config-provider :locale="naiveLocale" :date-locale="naiveDateLocale">
+  <n-config-provider :locale="naiveLocale" :date-locale="naiveDateLocale" :theme-overrides="appLightThemeOverrides">
     <n-dialog-provider>
       <n-message-provider>
       <div class="app-shell">
@@ -74,6 +74,7 @@ import { NConfigProvider, NDialogProvider, NDropdown, NIcon, NMessageProvider } 
 import { computed, h, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 import CommandPalette from "@/components/common/CommandPalette.vue";
+import { appLightThemeOverrides } from "@/theme";
 import {
   appLocale,
   appLocaleOptions,
@@ -102,9 +103,6 @@ function resolveStatusBarBg(routeName: unknown): string {
   if (routeName === "file-manager") return "#fafbfc";
   if (
     routeName === "net-debug" ||
-    routeName === "webhook-mock" ||
-    routeName === "watchdog" ||
-    routeName === "codec-lab" ||
     routeName === "network-scan" ||
     routeName === "json-formatter"
   ) {

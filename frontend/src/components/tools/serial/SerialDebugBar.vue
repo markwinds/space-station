@@ -309,4 +309,38 @@ function handleBaudUpdate(value: string | number) {
 .serial-debug-stats-sep {
   opacity: 0.5;
 }
+
+@media (max-width: 760px) {
+  .serial-debug-bar {
+    min-height: 40px;
+    padding: 5px 18px 5px 10px;
+    gap: 8px;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+  }
+
+  .serial-debug-baud {
+    width: 104px;
+  }
+
+  .serial-debug-baud :deep(.n-base-selection) {
+    min-height: 30px;
+    --n-height: 30px;
+    font-size: 12px;
+  }
+
+  .serial-debug-segmented button {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .serial-debug-chip,
+  .serial-debug-signal,
+  .serial-debug-stats {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+}
 </style>

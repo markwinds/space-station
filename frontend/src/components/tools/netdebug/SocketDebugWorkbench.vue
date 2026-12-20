@@ -39,12 +39,14 @@
           <input
             type="number"
             class="nd-port-input"
-            :value="sockOpts.port"
+            :value="portDraft"
             :min="1"
             :max="65535"
             :disabled="connState !== 'disconnected'"
             placeholder="端口"
-            @input="updateSockOpts({ port: Number(($event.target as HTMLInputElement).value) || 0 })"
+            @input="handlePortInput(($event.target as HTMLInputElement).value)"
+            @blur="commitPort"
+            @change="commitPort"
             @keydown.enter.exact.prevent="connState === 'disconnected' ? connect() : undefined"
           />
         </div>
@@ -126,9 +128,11 @@
                 class="nd-mini-num"
                 :min="200"
                 :step="500"
-                :value="sockOpts.autoSendIntervalMs"
+                :value="autoSendIntervalDraft"
                 title="循环发送间隔 (ms)"
-                @input="updateSockOpts({ autoSendIntervalMs: Number(($event.target as HTMLInputElement).value) || 2000 })"
+                @input="handleAutoSendIntervalInput(($event.target as HTMLInputElement).value)"
+                @blur="commitAutoSendInterval"
+                @change="commitAutoSendInterval"
               />
 
               <button
@@ -167,8 +171,10 @@
               :min="1000"
               :max="120000"
               :step="1000"
-              :value="draft.settings.timeoutMs"
-              @input="updateDraft({ settings: { ...draft.settings, timeoutMs: Number(($event.target as HTMLInputElement).value) || 10000 } })"
+              :value="timeoutDraft"
+              @input="handleTimeoutInput(($event.target as HTMLInputElement).value)"
+              @blur="commitTimeout"
+              @change="commitTimeout"
             />
           </div>
           <div v-if="sockOpts.transport === 'tls'" class="nd-setting-card">
@@ -232,6 +238,10 @@
               Hex Dump
             </button>
           </div>
+          <label class="nd-auto-scroll">
+            <input v-model="autoScroll" type="checkbox" />
+            <span>自动滚动</span>
+          </label>
           <button type="button" class="nd-mini-btn" :disabled="packets.length === 0" @click="exportLogs">导出</button>
           <button type="button" class="nd-mini-btn" :disabled="packets.length === 0" @click="clearPackets">清空</button>
         </div>
@@ -319,6 +329,7 @@ const displayMode = ref<"text" | "hex" | "hexdump">("text");
 const peerInfo = ref("");
 const tlsBadge = ref("");
 const packets = ref<SocketPacket[]>([]);
+const autoScroll = ref(true);
 const logListRef = ref<HTMLElement | null>(null);
 const stats = reactive({ inBytes: 0, outBytes: 0 });
 let seq = 1;
@@ -328,6 +339,104 @@ const sockOpts = computed<NetDebugSocketOptions>(() => ({
   ...createDefaultSocketOptions(),
   ...(props.draft.socketOptions || {}),
 }));
+
+const portDraft = ref(sockOpts.value.port > 0 ? String(sockOpts.value.port) : "");
+const autoSendIntervalDraft = ref(String(sockOpts.value.autoSendIntervalMs));
+const timeoutDraft = ref(String(props.draft.settings.timeoutMs));
+
+watch(
+  () => sockOpts.value.port,
+  (val) => {
+    const next = val > 0 ? String(val) : "";
+    if (next !== portDraft.value && portDraft.value.trim() !== "") {
+      portDraft.value = next;
+    }
+  },
+);
+
+watch(
+  () => sockOpts.value.autoSendIntervalMs,
+  (val) => {
+    if (String(val) !== autoSendIntervalDraft.value && autoSendIntervalDraft.value.trim() !== "") {
+      autoSendIntervalDraft.value = String(val);
+    }
+  },
+);
+
+watch(
+  () => props.draft.settings.timeoutMs,
+  (val) => {
+    if (String(val) !== timeoutDraft.value && timeoutDraft.value.trim() !== "") {
+      timeoutDraft.value = String(val);
+    }
+  },
+);
+
+function handlePortInput(raw: string) {
+  portDraft.value = raw;
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    updateSockOpts({ port: 0 });
+    return;
+  }
+  const n = Number(trimmed);
+  if (Number.isFinite(n) && n >= 1 && n <= 65535) {
+    updateSockOpts({ port: Math.round(n) });
+  }
+}
+
+function commitPort() {
+  const trimmed = portDraft.value.trim();
+  if (!trimmed) {
+    portDraft.value = "";
+    updateSockOpts({ port: 0 });
+    return;
+  }
+  const n = Number(trimmed);
+  const clamped = Number.isFinite(n) && n > 0 ? Math.min(65535, Math.max(1, Math.round(n))) : 0;
+  portDraft.value = clamped > 0 ? String(clamped) : "";
+  if (clamped !== sockOpts.value.port) {
+    updateSockOpts({ port: clamped });
+  }
+}
+
+function handleAutoSendIntervalInput(raw: string) {
+  autoSendIntervalDraft.value = raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  const n = Number(trimmed);
+  if (Number.isFinite(n) && n >= 200) {
+    updateSockOpts({ autoSendIntervalMs: Math.round(n) });
+  }
+}
+
+function commitAutoSendInterval() {
+  const n = Number(autoSendIntervalDraft.value.trim());
+  const clamped = Number.isFinite(n) && n > 0 ? Math.max(200, Math.round(n)) : 2000;
+  autoSendIntervalDraft.value = String(clamped);
+  if (clamped !== sockOpts.value.autoSendIntervalMs) {
+    updateSockOpts({ autoSendIntervalMs: clamped });
+  }
+}
+
+function handleTimeoutInput(raw: string) {
+  timeoutDraft.value = raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  const n = Number(trimmed);
+  if (Number.isFinite(n) && n >= 1000 && n <= 120000) {
+    updateDraft({ settings: { ...props.draft.settings, timeoutMs: Math.round(n) } });
+  }
+}
+
+function commitTimeout() {
+  const n = Number(timeoutDraft.value.trim());
+  const clamped = Number.isFinite(n) && n > 0 ? Math.min(120000, Math.max(1000, Math.round(n))) : 10000;
+  timeoutDraft.value = String(clamped);
+  if (clamped !== props.draft.settings.timeoutMs) {
+    updateDraft({ settings: { ...props.draft.settings, timeoutMs: clamped } });
+  }
+}
 
 const firstPaneStyle = computed(() => (props.isMobile ? undefined : { flexBasis: `${splitRatio.value}%` }));
 const secondPaneStyle = computed(() => (props.isMobile ? undefined : { flexBasis: `${100 - splitRatio.value}%` }));
@@ -354,9 +463,11 @@ function syncAutoSendTimer() {
 function pushPacket(pkt: Omit<SocketPacket, "id">) {
   packets.value.push({ ...pkt, id: seq++ });
   if (packets.value.length > 2000) packets.value.splice(0, packets.value.length - 2000);
-  nextTick(() => {
-    if (logListRef.value) logListRef.value.scrollTop = logListRef.value.scrollHeight;
-  });
+  if (autoScroll.value) {
+    nextTick(() => {
+      if (logListRef.value) logListRef.value.scrollTop = logListRef.value.scrollHeight;
+    });
+  }
 }
 
 const client = new RealtimeDebugClient(
@@ -480,8 +591,9 @@ function renderPacketBody(pkt: SocketPacket): string {
 }
 
 async function copyPacket(pkt: SocketPacket) {
-  await writeClipboard(renderPacketBody(pkt));
-  message.success("已复制");
+  const ok = await writeClipboard(renderPacketBody(pkt));
+  if (ok) message.success("已复制");
+  else message.error("复制失败，请手动复制");
 }
 
 function clearPackets() {
@@ -1074,5 +1186,50 @@ defineExpose({ triggerPrimaryAction: () => (connState.value === "connected" ? se
   color: #94a3b8;
   font-size: 13px;
   text-align: center;
+}
+
+.nd-auto-scroll {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #64748b;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .nd-sock-top {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+
+  .nd-url-composite {
+    flex: 1 1 100%;
+  }
+
+  .nd-port-input {
+    width: 72px;
+    padding: 0 6px;
+  }
+
+  .nd-conn-btn,
+  .nd-save-btn {
+    flex: 1;
+  }
+
+  .nd-stream-header {
+    padding: 8px 10px;
+  }
+
+  .nd-stream-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .nd-pkt-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
 }
 </style>

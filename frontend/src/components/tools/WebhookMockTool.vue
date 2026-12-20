@@ -65,22 +65,53 @@
     <!-- Main Area -->
     <main class="wh-main">
       <!-- Empty welcome state -->
-      <div v-if="!activeEndpoint" class="wh-welcome">
-        <div class="wh-welcome-card">
-          <n-icon size="40" class="wh-welcome-icon"><RadioOutline /></n-icon>
-          <h2>Webhook 抓包盒 & 本地 Mock Server</h2>
-          <p>
-            生成专属接收地址 <code>/hook/&lt;slug&gt;</code>，毫秒级实时查看回调请求头、Query、JSON/二进制 Body，并可按路径与方法自定义 Mock 响应、状态码、延迟与动态模板变量。
-          </p>
-          <div class="wh-welcome-actions">
-            <n-button type="primary" @click="quickCreateEndpoint">
-              <template #icon><n-icon><AddOutline /></n-icon></template>
-              一键生成新端点
-            </n-button>
-            <n-button secondary @click="openCreateModal">自定义名称与路径</n-button>
+      <template v-if="!activeEndpoint">
+        <header class="wh-topbar wh-topbar--empty">
+          <div class="wh-topbar-left">
+            <button
+              v-if="isMobile"
+              type="button"
+              class="wh-icon-btn"
+              aria-label="打开端点列表"
+              @click="showSidebar = !showSidebar"
+            >
+              <n-icon size="18"><MenuOutline /></n-icon>
+            </button>
+            <router-link v-if="isMobile" class="wh-icon-btn" to="/" title="返回工作台" aria-label="返回工作台">
+              <n-icon size="17"><HomeOutline /></n-icon>
+            </router-link>
+            <strong class="wh-empty-bar-title">Webhook & Mock</strong>
+          </div>
+          <div class="wh-topbar-right">
+            <button
+              type="button"
+              class="ss-cmdp-trigger"
+              title="快速搜索与切换工具 (⌘K)"
+              aria-label="打开命令面板"
+              @click="openCommandPalette"
+            >
+              <n-icon size="14"><SearchOutline /></n-icon>
+              <kbd>⌘K</kbd>
+            </button>
+          </div>
+        </header>
+        <div class="wh-welcome">
+          <div class="wh-welcome-card">
+            <n-icon size="40" class="wh-welcome-icon"><RadioOutline /></n-icon>
+            <h2>Webhook 抓包盒 & 本地 Mock Server</h2>
+            <p>
+              生成专属接收地址 <code>/hook/&lt;slug&gt;</code>，毫秒级实时查看回调请求头、Query、JSON/二进制 Body，并可按路径与方法自定义 Mock 响应、状态码、延迟与动态模板变量。
+            </p>
+            <div class="wh-welcome-actions">
+              <n-button type="primary" @click="quickCreateEndpoint">
+                <template #icon><n-icon><AddOutline /></n-icon></template>
+                一键生成新端点
+              </n-button>
+              <n-button secondary @click="openCreateModal">自定义名称与路径</n-button>
+            </div>
           </div>
         </div>
-      </div>
+      </template>
 
       <template v-else>
         <!-- Top Endpoint Bar -->
@@ -95,6 +126,9 @@
             >
               <n-icon size="18"><MenuOutline /></n-icon>
             </button>
+            <router-link v-if="isMobile" class="wh-icon-btn" to="/" title="返回工作台" aria-label="返回工作台">
+              <n-icon size="17"><HomeOutline /></n-icon>
+            </router-link>
 
             <div class="wh-url-box">
               <span class="wh-url-badge" :class="activeEndpoint.enabled ? 'is-on' : 'is-off'">
@@ -130,6 +164,16 @@
               <template #checked>开启</template>
               <template #unchecked>暂停</template>
             </n-switch>
+            <button
+              type="button"
+              class="ss-cmdp-trigger"
+              title="快速搜索与切换工具 (⌘K)"
+              aria-label="打开命令面板"
+              @click="openCommandPalette"
+            >
+              <n-icon size="14"><SearchOutline /></n-icon>
+              <kbd>⌘K</kbd>
+            </button>
           </div>
         </header>
 
@@ -263,9 +307,14 @@
                     <template #icon><n-icon><TerminalOutline /></n-icon></template>
                     复制为 cURL
                   </n-button>
-                  <n-button size="tiny" quaternary type="error" title="删除此条记录" @click="handleDeleteRequest(selectedRequest.id)">
-                    <template #icon><n-icon><TrashOutline /></n-icon></template>
-                  </n-button>
+                  <n-popconfirm @positive-click="handleDeleteRequest(selectedRequest.id)">
+                    <template #trigger>
+                      <n-button size="tiny" quaternary type="error" title="删除此条记录">
+                        <template #icon><n-icon><TrashOutline /></n-icon></template>
+                      </n-button>
+                    </template>
+                    确认删除这条抓包记录？
+                  </n-popconfirm>
                 </div>
               </header>
 
@@ -614,6 +663,7 @@ import {
   ChevronBackOutline,
   CopyOutline,
   FlashOutline,
+  HomeOutline,
   MenuOutline,
   OptionsOutline,
   PulseOutline,
@@ -633,10 +683,12 @@ import {
   NSelect,
   NSpin,
   NSwitch,
+  useDialog,
   useMessage,
 } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
+import { writeClipboard } from "@/utils/clipboard";
 import {
   clearWebhookRequests,
   createWebhookEndpoint,
@@ -684,6 +736,11 @@ const TEMPLATE_VARS = [
 ];
 
 const message = useMessage();
+const dialog = useDialog();
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
+}
 
 const isMobile = ref(false);
 const showSidebar = ref(false);
@@ -833,11 +890,30 @@ async function loadEndpoints(preserveSelection = true) {
   }
 }
 
-async function selectEndpoint(id: string) {
-  activeEndpointId.value = id;
-  if (isMobile.value) showSidebar.value = false;
-  syncDraftFromEndpoint(activeEndpoint.value);
-  await loadRequests(id);
+async function selectEndpoint(id: string, force = false) {
+  if (id === activeEndpointId.value && !force) {
+    if (isMobile.value) showSidebar.value = false;
+    return;
+  }
+  const proceed = async () => {
+    activeEndpointId.value = id;
+    if (isMobile.value) showSidebar.value = false;
+    syncDraftFromEndpoint(activeEndpoint.value);
+    await loadRequests(id);
+  };
+  if (!force && mockDirty.value) {
+    dialog.warning({
+      title: "未保存的 Mock 配置",
+      content: "当前端点的 Mock 规则有未保存修改，切换端点将丢弃这些修改，确定继续吗？",
+      positiveText: "放弃修改并切换",
+      negativeText: "取消",
+      onPositiveClick: () => {
+        void proceed();
+      },
+    });
+    return;
+  }
+  await proceed();
 }
 
 async function loadRequests(endpointId: string) {
@@ -866,7 +942,7 @@ async function quickCreateEndpoint() {
     const res = await createWebhookEndpoint({});
     if (res.endpoint) {
       upsertEndpoint(res.endpoint);
-      await selectEndpoint(res.endpoint.id);
+      await selectEndpoint(res.endpoint.id, true);
       message.success(`已创建端点 /hook/${res.endpoint.slug}`);
     }
   } catch (error) {
@@ -886,7 +962,7 @@ async function submitCreateEndpoint() {
     createModalVisible.value = false;
     if (res.endpoint) {
       upsertEndpoint(res.endpoint);
-      await selectEndpoint(res.endpoint.id);
+      await selectEndpoint(res.endpoint.id, true);
       message.success(`已创建端点 /hook/${res.endpoint.slug}`);
     }
   } catch (error) {
@@ -911,7 +987,7 @@ async function handleDeleteEndpoint(id: string) {
     endpoints.value = endpoints.value.filter((e) => e.id !== id);
     if (activeEndpointId.value === id) {
       if (endpoints.value.length > 0) {
-        await selectEndpoint(endpoints.value[0].id);
+        await selectEndpoint(endpoints.value[0].id, true);
       } else {
         activeEndpointId.value = "";
         requests.value = [];
@@ -1047,29 +1123,19 @@ async function sendTestRequest() {
   }
 }
 
-async function copyText(text: string) {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      message.success("已复制到剪贴板");
-      return;
-    }
-  } catch {
-    // fallback
+async function copyText(text: string): Promise<boolean> {
+  const ok = await writeClipboard(text);
+  if (ok) {
+    message.success("已复制到剪贴板");
+  } else {
+    message.error("复制失败，请手动复制");
   }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  document.execCommand("copy");
-  ta.remove();
-  message.success("已复制到剪贴板");
+  return ok;
 }
 
 async function copyWithFeedback(text: string, key: string) {
-  await copyText(text);
+  const ok = await copyText(text);
+  if (!ok) return;
   copiedKey.value = key;
   if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
   copiedTimer = window.setTimeout(() => {
@@ -1144,6 +1210,15 @@ function connectWebSocket() {
         }
       } else if (msg.type === "endpoint_deleted" && msg.id) {
         endpoints.value = endpoints.value.filter((e) => e.id !== msg.id);
+        if (activeEndpointId.value === msg.id) {
+          if (endpoints.value.length > 0) {
+            void selectEndpoint(endpoints.value[0].id, true);
+          } else {
+            activeEndpointId.value = "";
+            requests.value = [];
+            selectedRequestId.value = "";
+          }
+        }
       } else if (msg.type === "requests_cleared" && msg.endpointId) {
         const ep = endpoints.value.find((e) => e.id === msg.endpointId);
         if (ep) ep.requestCount = 0;
@@ -1152,8 +1227,16 @@ function connectWebSocket() {
           selectedRequestId.value = "";
         }
       } else if (msg.type === "request_deleted" && msg.id) {
+        const wasPresentLocally = msg.endpointId === activeEndpointId.value && requests.value.some((r) => r.id === msg.id);
+        const ep = endpoints.value.find((e) => e.id === msg.endpointId);
+        if (ep && ep.requestCount > 0 && (msg.endpointId !== activeEndpointId.value || wasPresentLocally)) {
+          ep.requestCount -= 1;
+        }
         if (msg.endpointId === activeEndpointId.value) {
           requests.value = requests.value.filter((r) => r.id !== msg.id);
+          if (selectedRequestId.value === msg.id) {
+            selectedRequestId.value = filteredRequests.value[0]?.id || "";
+          }
         }
       }
     } catch {
@@ -1281,7 +1364,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
-  background: #f1f5f9;
+  background: #ffffff;
   color: #172632;
   overflow: hidden;
 }
@@ -1509,6 +1592,12 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: #f1f5f9;
+}
+
+.wh-empty-bar-title {
+  font-size: 14.5px;
+  color: #0f172a;
 }
 
 .wh-welcome {
@@ -1930,6 +2019,12 @@ onBeforeUnmount(() => {
   gap: 6px;
   border-bottom: 1px solid #e2e8f0;
   padding-bottom: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wh-detail-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .wh-subtab {
@@ -1941,10 +2036,12 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .wh-subtab.is-active {
-  background: #17364b;
+  background: #2563eb;
   color: #ffffff;
 }
 
@@ -2015,7 +2112,7 @@ onBeforeUnmount(() => {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 55vh;
+  max-height: 55dvh;
   overflow: auto;
 }
 
@@ -2192,6 +2289,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .wh-rule-head-left,
@@ -2201,8 +2299,14 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
+.wh-rule-head-left {
+  flex: 1;
+  min-width: 0;
+}
+
 .wh-rule-name-input {
   width: 200px;
+  max-width: 100%;
 }
 
 .wh-rule-match-row {
@@ -2314,10 +2418,29 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
+@media (hover: none) {
+  .wh-ep-del {
+    opacity: 1;
+    width: 34px;
+    height: 34px;
+  }
+
+  .wh-inline-copy {
+    opacity: 1;
+    min-width: 30px;
+    min-height: 30px;
+  }
+}
+
 @media (max-width: 900px) {
   .wh-inspector-split {
     grid-template-columns: 1fr;
-    grid-template-rows: 42% 58%;
+    grid-template-rows: minmax(170px, 38%) minmax(0, 1fr);
+  }
+
+  .wh-stream-col,
+  .wh-detail-col {
+    -webkit-overflow-scrolling: touch;
   }
 
   .wh-stream-col {
@@ -2331,6 +2454,17 @@ onBeforeUnmount(() => {
 
   .wh-kv-table th {
     width: 120px;
+  }
+
+  .wh-rule-name-input {
+    min-width: 140px;
+    flex: 1;
+    width: auto;
+  }
+
+  .wh-icon-btn {
+    width: 34px;
+    height: 34px;
   }
 }
 </style>

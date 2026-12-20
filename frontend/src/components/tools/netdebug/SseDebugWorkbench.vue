@@ -151,6 +151,15 @@
               :value="draft.auth.apiKeyValue || ''"
               @input="updateDraft({ auth: { ...draft.auth, apiKeyValue: ($event.target as HTMLInputElement).value } })"
             />
+            <label>位置</label>
+            <select
+              class="nd-finput"
+              :value="draft.auth.apiKeyIn || 'header'"
+              @change="updateDraft({ auth: { ...draft.auth, apiKeyIn: ($event.target as HTMLSelectElement).value as 'header' | 'query' } })"
+            >
+              <option value="header">Header</option>
+              <option value="query">Query</option>
+            </select>
           </div>
         </div>
 
@@ -584,13 +593,15 @@ function clearEvents() {
 }
 
 async function copyEvent(ev: SseRow) {
-  await writeClipboard(tryFormatJson(ev.data).formatted);
-  message.success("已复制");
+  const ok = await writeClipboard(tryFormatJson(ev.data).formatted);
+  if (ok) message.success("已复制");
+  else message.error("复制失败，请手动复制");
 }
 
 async function copyMerged() {
-  await writeClipboard(mergedText.value);
-  message.success("已复制聚合文本");
+  const ok = await writeClipboard(mergedText.value);
+  if (ok) message.success("已复制聚合文本");
+  else message.error("复制失败，请手动复制");
 }
 
 function startResize(event: PointerEvent) {
@@ -1257,5 +1268,49 @@ defineExpose({ triggerPrimaryAction: () => (connState.value === "disconnected" ?
   font-size: 13px;
   padding: 20px;
   text-align: center;
+}
+
+@media (max-width: 760px) {
+  .nd-sse-top {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+
+  .nd-url-composite {
+    flex: 1 1 100%;
+  }
+
+  .nd-conn-btn,
+  .nd-save-btn {
+    flex: 1;
+  }
+
+  .nd-stream-header {
+    padding: 8px 10px;
+  }
+
+  .nd-stream-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .nd-filter-bar {
+    flex-wrap: wrap;
+    padding: 7px 10px;
+  }
+
+  .nd-search-sm {
+    flex: 1 1 160px;
+    width: auto;
+  }
+
+  .nd-auto-scroll {
+    margin-left: 0;
+  }
+
+  .nd-merged-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
 }
 </style>

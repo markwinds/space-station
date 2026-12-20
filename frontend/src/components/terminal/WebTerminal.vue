@@ -769,13 +769,15 @@ defineExpose(terminalHandle);
 .web-terminal__selection-ai-pill {
   position: absolute;
   z-index: 9;
-  top: 8px;
-  right: 14px;
+  right: 12px;
+  bottom: 10px;
+  max-width: calc(100% - 24px);
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 3px 4px 3px 8px;
-  border-radius: 999px;
+  border-radius: 12px;
   border: 1px solid rgba(143, 191, 188, 0.45);
   background: rgba(20, 31, 38, 0.94);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
@@ -812,12 +814,16 @@ defineExpose(terminalHandle);
   color: #ffffff;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) {
   .web-terminal__mount :deep(.xterm),
   .web-terminal__mount :deep(.xterm-viewport),
   .web-terminal__mount :deep(.xterm-screen) {
     touch-action: none;
     -webkit-touch-callout: none;
+  }
+
+  .web-terminal__goto-line input {
+    font-size: 16px;
   }
 }
 </style>

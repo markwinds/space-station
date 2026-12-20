@@ -94,7 +94,8 @@
         <img
           :src="previewUrl"
           :alt="item.name"
-          :style="zoom === 100 ? undefined : { width: `${zoom}%`, maxWidth: 'none', maxHeight: 'none' }"
+          :style="imageZoomStyle"
+          @load="onImageLoad"
         />
       </div>
 
@@ -155,6 +156,7 @@ import { NButton, NIcon, NModal, NSpin, useDialog, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { localFilePreviewUrl, readLocalFileContent, writeLocalFileContent, type LocalFileItem } from "@/api";
 import { appLocale } from "@/i18n";
+import { writeClipboard } from "@/utils/clipboard";
 
 const props = defineProps<{
   show: boolean;
@@ -177,6 +179,7 @@ const dialog = useDialog();
 const loading = ref(false);
 const error = ref("");
 const zoom = ref(100);
+const imageNaturalWidth = ref(0);
 const wordWrap = ref(true);
 const originalContent = ref("");
 const draftContent = ref("");
@@ -208,10 +211,32 @@ const previewKind = computed<"image" | "video" | "audio" | "pdf" | "text">(() =>
 
 const previewUrl = computed(() => (props.item ? localFilePreviewUrl(props.item.path) : ""));
 const isDirty = computed(() => editing.value && draftContent.value !== originalContent.value);
+const imageZoomStyle = computed(() => {
+  if (zoom.value === 100) return undefined;
+  if (imageNaturalWidth.value > 0) {
+    return {
+      width: `${Math.max(40, Math.round((imageNaturalWidth.value * zoom.value) / 100))}px`,
+      maxWidth: "none",
+      maxHeight: "none",
+    };
+  }
+  return {
+    transform: `scale(${zoom.value / 100})`,
+    transformOrigin: "center center",
+    maxWidth: "none",
+    maxHeight: "none",
+  };
+});
+
+function onImageLoad(event: Event) {
+  const img = event.target as HTMLImageElement | null;
+  imageNaturalWidth.value = img?.naturalWidth ?? 0;
+}
 
 async function loadPreview() {
   const item = props.item;
   zoom.value = 100;
+  imageNaturalWidth.value = 0;
   editing.value = false;
   error.value = "";
   textBinary.value = false;
@@ -287,10 +312,9 @@ async function saveText() {
 }
 
 async function copyText() {
-  try {
-    await navigator.clipboard.writeText(originalContent.value);
+  if (await writeClipboard(originalContent.value)) {
     message.success("已复制文件内容");
-  } catch {
+  } else {
     message.error("无法写入剪贴板");
   }
 }
@@ -324,6 +348,7 @@ function emitNavigate(offset: -1 | 1) {
 
 function handleKeydown(event: KeyboardEvent) {
   if (!props.show) return;
+  if (document.querySelector(".n-dialog")) return;
   if (editing.value) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
       event.preventDefault();
@@ -336,7 +361,19 @@ function handleKeydown(event: KeyboardEvent) {
     }
     return;
   }
-  if (event.key === "Escape" || event.key === " ") {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    requestClose();
+  } else if (event.key === " ") {
+    const target = event.target as HTMLElement | null;
+    const isInteractive = Boolean(
+      target &&
+      (["VIDEO", "AUDIO", "BUTTON", "INPUT", "TEXTAREA", "SELECT", "A"].includes(target.tagName) ||
+        target.isContentEditable ||
+        target.closest("video, audio, button, input, textarea, select, a")),
+    );
+    if (isInteractive || previewKind.value === "video" || previewKind.value === "audio") return;
     event.preventDefault();
     event.stopPropagation();
     requestClose();
@@ -371,7 +408,7 @@ function formatTime(timestamp: number) {
 <style scoped>
 :global(.file-preview-modal) {
   width: min(980px, 94vw) !important;
-  height: min(84vh, 760px);
+  height: min(84dvh, 760px);
   display: flex;
   flex-direction: column;
 }

@@ -153,13 +153,19 @@ defineExpose({ focus: () => input.value?.focus() });
 .terminal-search-toggle:not(.active):focus-visible { box-shadow: inset 0 0 0 1px #6f818d; }
 .terminal-search-toggle.active,
 .terminal-search-toggle.active:hover,
-.terminal-search-toggle.active:focus { color: #ffffff !important; background: #2563eb !important; }
-.terminal-search-toggle.active:active { background: #1d4ed8 !important; }
+.terminal-search-toggle.active:focus { color: #9cd2ce !important; background: #2b5553 !important; box-shadow: inset 0 0 0 1px #9cd2ce; }
+.terminal-search-toggle.active:active { background: #356865 !important; color: #e8fffe !important; }
 .terminal-search-toggle.active::after { content: ""; position: absolute; right: 5px; bottom: 3px; left: 5px; height: 1px; background: currentColor; }
 @media (max-width: 760px) {
-  .terminal-search-bar { top: 6px; right: 6px; width: calc(100% - 12px); }
+  .terminal-search-bar { right: 6px; width: calc(100% - 12px); }
   .terminal-search-query { min-width: 88px; }
   .terminal-search-position { width: 82px; }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .terminal-search-query :deep(input),
+  .terminal-search-position :deep(input) {
+    font-size: 16px;
+  }
 }
 @media (max-width: 520px) {
   .terminal-search-bar { flex-wrap: wrap; }

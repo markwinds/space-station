@@ -12,7 +12,7 @@
         </option>
       </select>
       <button type="button" class="doc-code-copy" @click="copyCode">
-        {{ copied ? "已复制 ✓" : "复制" }}
+        {{ copyState === "copied" ? "已复制 ✓" : copyState === "failed" ? "复制失败" : "复制" }}
       </button>
     </div>
     <pre><code :class="selectedLanguage ? `language-${selectedLanguage}` : ''"><node-view-content /></code></pre>
@@ -21,10 +21,11 @@
 
 <script setup lang="ts">
 import { NodeViewContent, NodeViewWrapper, nodeViewProps } from "@tiptap/vue-3";
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
+import { writeClipboard } from "@/utils/clipboard";
 
 const props = defineProps(nodeViewProps);
-const copied = ref(false);
+const copyState = ref<"idle" | "copied" | "failed">("idle");
 let copyTimer: number | undefined;
 
 const languages = [
@@ -71,17 +72,21 @@ function handleLanguageChange(event: Event) {
 
 async function copyCode() {
   const text = props.node.textContent || "";
-  try {
-    await navigator.clipboard.writeText(text);
-    copied.value = true;
-    if (copyTimer !== undefined) window.clearTimeout(copyTimer);
-    copyTimer = window.setTimeout(() => {
-      copied.value = false;
-    }, 1600);
-  } catch {
-    // Fallback ignored if clipboard unavailable
-  }
+  const ok = await writeClipboard(text);
+  copyState.value = ok ? "copied" : "failed";
+  if (copyTimer !== undefined) window.clearTimeout(copyTimer);
+  copyTimer = window.setTimeout(() => {
+    copyState.value = "idle";
+    copyTimer = undefined;
+  }, 1600);
 }
+
+onBeforeUnmount(() => {
+  if (copyTimer !== undefined) {
+    window.clearTimeout(copyTimer);
+    copyTimer = undefined;
+  }
+});
 </script>
 
 <style scoped>
@@ -137,8 +142,8 @@ async function copyCode() {
 }
 
 .doc-code-copy:hover {
-  border-color: #2c7a7b;
-  color: #1c5b5c;
+  border-color: var(--ss-primary, #2563eb);
+  color: #1d4ed8;
 }
 
 .doc-code-block pre {

@@ -75,6 +75,7 @@ async function handleDelete(item: SshCredentialProfile) {
       onNegativeClick: () => resolve(false),
       onClose: () => resolve(false),
       onMaskClick: () => resolve(false),
+      onEsc: () => resolve(false),
     });
   });
   if (!confirmed) return;

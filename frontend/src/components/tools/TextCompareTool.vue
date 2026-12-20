@@ -1,5 +1,5 @@
 <template>
-  <div class="text-compare-app" :style="compareAppStyle">
+  <div class="text-compare-app" :class="{ 'mode-folder': compareMode === 'folder' }" :style="compareAppStyle">
     <header ref="toolbarRef" class="compare-toolbar">
       <div class="compare-brand">
         <router-link class="compare-home" to="/" aria-label="返回首页">
@@ -29,27 +29,33 @@
             <template #icon><n-icon><SwapHorizontalOutline /></n-icon></template>
             交换
           </n-button>
-          <n-button size="small" secondary @click="loadExample">载入示例</n-button>
+          <n-button size="small" secondary @click="confirmLoadExample">载入示例</n-button>
         </template>
       </div>
 
-      <div v-if="compareMode === 'file' && !binaryMode" class="compare-options">
-        <label>
-          <span>忽略首尾空白</span>
-          <n-switch v-model:value="ignoreTrimWhitespace" size="small" />
-        </label>
-        <label>
-          <span>折叠相同内容</span>
-          <n-switch v-model:value="hideUnchangedRegions" size="small" />
-        </label>
-      </div>
-      <div v-else-if="compareMode === 'file'" class="compare-options compare-mode-indicator">
-        <span>HEX</span>
-        <small>二进制只读模式</small>
-      </div>
-      <div v-else class="compare-options compare-mode-indicator">
-        <span>DIR</span>
-        <small>浏览器本地严格比较</small>
+      <div class="compare-right-group">
+        <div v-if="compareMode === 'file' && !binaryMode" class="compare-options">
+          <label>
+            <span>忽略首尾空白</span>
+            <n-switch v-model:value="ignoreTrimWhitespace" size="small" />
+          </label>
+          <label>
+            <span>折叠相同内容</span>
+            <n-switch v-model:value="hideUnchangedRegions" size="small" />
+          </label>
+        </div>
+        <div v-else-if="compareMode === 'file'" class="compare-options compare-mode-indicator">
+          <span>HEX</span>
+          <small>二进制只读模式</small>
+        </div>
+        <div v-else class="compare-options compare-mode-indicator">
+          <span>DIR</span>
+          <small>浏览器本地严格比较</small>
+        </div>
+        <button type="button" class="ss-cmdp-trigger" title="快速搜索工具 (⌘K)" aria-label="快速搜索工具" @click="openCommandPalette">
+          <n-icon size="14"><SearchOutline /></n-icon>
+          <kbd>⌘K</kbd>
+        </button>
       </div>
     </header>
 
@@ -69,7 +75,7 @@
             <template #icon><n-icon><DownloadOutline /></n-icon></template>
             下载
           </n-button>
-          <n-button size="tiny" quaternary :disabled="!leftSource.size" title="清空左侧" @click="clearSide('left')">
+          <n-button size="tiny" quaternary :disabled="!leftSource.size" title="清空左侧" @click="confirmClearSide('left')">
             <template #icon><n-icon><TrashOutline /></n-icon></template>
             清空
           </n-button>
@@ -92,7 +98,7 @@
             <template #icon><n-icon><DownloadOutline /></n-icon></template>
             下载
           </n-button>
-          <n-button size="tiny" quaternary :disabled="!rightSource.size" title="清空右侧" @click="clearSide('right')">
+          <n-button size="tiny" quaternary :disabled="!rightSource.size" title="清空右侧" @click="confirmClearSide('right')">
             <template #icon><n-icon><TrashOutline /></n-icon></template>
             清空
           </n-button>
@@ -120,8 +126,8 @@
       </span>
       <span v-else-if="binaryMode && binaryStats.error">比较失败：{{ binaryStats.error }}</span>
       <span v-else-if="binaryMode && binaryStats.differenceBytes">
-        {{ binaryStats.blocks.toLocaleString("zh-CN") }} 个差异区段 ·
-        {{ binaryStats.differenceBytes.toLocaleString("zh-CN") }} 个差异字节 · 首个差异
+        {{ binaryStats.blocks.toLocaleString(appLocale) }} 个差异区段 ·
+        {{ binaryStats.differenceBytes.toLocaleString(appLocale) }} 个差异字节 · 首个差异
         {{ formatBinaryOffset(binaryStats.firstDifference) }}
       </span>
       <span v-else-if="binaryMode">{{ binaryStats.totalBytes ? "二进制内容相同" : "打开文件开始对比" }}</span>
@@ -142,23 +148,37 @@ import {
   ChevronUpOutline,
   DownloadOutline,
   FolderOpenOutline,
+  SearchOutline,
   SwapHorizontalOutline,
   TrashOutline,
 } from "@vicons/ionicons5";
 import EditorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
+import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api";
-import { NButton, NIcon, NSwitch, useMessage } from "naive-ui";
+import { NButton, NIcon, NSwitch, useDialog, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute } from "vue-router";
 import { localFileDownloadUrl } from "@/api";
+import { appLocale } from "@/i18n";
 import BinaryCompareView from "./BinaryCompareView.vue";
 import FolderCompareView from "./FolderCompareView.vue";
 
-window.MonacoEnvironment = {
-  getWorker() {
-    return new EditorWorker();
-  },
-};
+if (typeof window !== "undefined") {
+  const prev = window.MonacoEnvironment;
+  const prevGetWorker = prev?.getWorker;
+  window.MonacoEnvironment = {
+    ...prev,
+    getWorker(moduleId: string, label: string) {
+      if (label === "json") {
+        return new JsonWorker();
+      }
+      if (prevGetWorker) {
+        return prevGetWorker(moduleId, label);
+      }
+      return new EditorWorker();
+    },
+  };
+}
 
 type CompareSide = "left" | "right";
 type DifferenceDirection = "previous" | "next";
@@ -188,7 +208,12 @@ interface BinaryCompareViewApi {
 
 const maximumFileSize = 10 * 1024 * 1024;
 const message = useMessage();
+const dialog = useDialog();
 const route = useRoute();
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
+}
 const editorContainer = ref<HTMLElement | null>(null);
 const toolbarRef = ref<HTMLElement | null>(null);
 const toolbarHeight = ref(0);
@@ -227,7 +252,7 @@ const summaryText = computed(() => {
   if (binaryMode.value && binaryStats.value.scanning) return "正在比较二进制文件";
   if (binaryMode.value && binaryStats.value.error) return "二进制比较失败";
   if (binaryMode.value && binaryStats.value.differenceBytes) {
-    return `${binaryStats.value.differenceBytes.toLocaleString("zh-CN")} 个差异字节`;
+    return `${binaryStats.value.differenceBytes.toLocaleString(appLocale.value)} 个差异字节`;
   }
   if (binaryMode.value) return binaryStats.value.totalBytes ? "二进制内容相同" : "打开文件开始对比";
   if (!leftSource.value.size && !rightSource.value.size) return "打开文件或直接输入文本";
@@ -456,7 +481,9 @@ async function loadSelectedFile(file: File, side: CompareSide, announceBinary: b
     if (token !== loadTokens[side] || !prepared) return;
     if (prepared.kind === "binary") {
       setBinarySide(side, prepared.file);
-      void announceBinary;
+      if (announceBinary) {
+        message.info(`检测到二进制文件「${prepared.file.name}」，已切换为十六进制对比模式`);
+      }
       return;
     }
     setSideContent(side, prepared.content, file.name, file);
@@ -531,9 +558,43 @@ function setBinarySide(side: CompareSide, file: File) {
   }
 }
 
+function confirmClearSide(side: CompareSide) {
+  const source = side === "left" ? leftSource.value : rightSource.value;
+  if (!source.size) return;
+  const label = side === "left" ? "左侧" : "右侧";
+  dialog.warning({
+    title: `清空${label}内容`,
+    content: `确定要清空${label}当前内容吗？`,
+    positiveText: "清空",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      clearSide(side);
+    },
+  });
+}
+
 function clearSide(side: CompareSide) {
   loadTokens[side] += 1;
   setSideContent(side, "", side === "left" ? "左侧内容.txt" : "右侧内容.txt");
+  if (!leftIsBinary.value && !rightIsBinary.value) {
+    binaryStats.value = emptyBinaryStats();
+  }
+}
+
+function confirmLoadExample() {
+  if (leftSource.value.size > 0 || rightSource.value.size > 0) {
+    dialog.warning({
+      title: "载入示例内容",
+      content: "载入示例将覆盖当前左右两侧的内容，是否继续？",
+      positiveText: "覆盖载入",
+      negativeText: "取消",
+      onPositiveClick: () => {
+        loadExample();
+      },
+    });
+    return;
+  }
+  loadExample();
 }
 
 function loadExample() {
@@ -644,7 +705,7 @@ function formatBinaryOffset(offset: number | null) {
 }
 
 function formatCharacters(count: number) {
-  return `${count.toLocaleString("zh-CN")} 字符`;
+  return `${count.toLocaleString(appLocale.value)} 字符`;
 }
 
 function formatBytes(bytes: number) {
@@ -756,6 +817,18 @@ function formatBytes(bytes: number) {
 .compare-kind-switch button.active {
   background: #153243;
   color: #f7fbff;
+}
+
+.text-compare-app.mode-folder {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.compare-right-group {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
 }
 
 .compare-options {
@@ -886,17 +959,39 @@ function formatBytes(bytes: number) {
     overflow-x: auto;
   }
 
+  .compare-right-group {
+    justify-content: flex-end;
+  }
+
   .compare-options {
     justify-content: flex-end;
   }
 
+  .compare-file-bars {
+    grid-template-columns: 1fr;
+  }
+
   .compare-file-bar {
-    align-items: flex-start;
-    flex-direction: column;
+    flex-direction: row;
+    align-items: center;
+    min-height: 44px;
+    padding: 6px 10px;
+    gap: 8px;
+  }
+
+  .compare-file-bar + .compare-file-bar {
+    border-left: 0;
+    border-top: 1px solid #ced7de;
   }
 
   .compare-file-actions {
-    width: 100%;
+    width: auto;
+    gap: 6px;
+  }
+
+  .compare-file-actions :deep(.n-button) {
+    min-height: 34px;
+    padding: 0 10px;
   }
 }
 
@@ -906,22 +1001,19 @@ function formatBytes(bytes: number) {
   }
 
   .compare-actions,
-  .compare-options {
+  .compare-right-group {
     grid-column: 1;
     grid-row: auto;
-    justify-content: flex-start;
+    justify-content: space-between;
   }
 
   .compare-options {
+    justify-content: flex-start;
     overflow-x: auto;
   }
 
-  .compare-file-bars {
-    grid-template-columns: 1fr 1fr;
-  }
-
   .compare-file-name {
-    max-width: 100px;
+    max-width: 140px;
   }
 
   .compare-file-actions :deep(.n-button__content) {
@@ -930,6 +1022,12 @@ function formatBytes(bytes: number) {
 
   .compare-file-actions :deep(.n-button__icon) {
     margin: 0;
+  }
+
+  .compare-file-actions :deep(.n-button) {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0 8px;
   }
 
   .compare-status-bar {
@@ -948,6 +1046,14 @@ function formatBytes(bytes: number) {
     grid-template-rows: auto minmax(0, 1fr) auto;
   }
 
+  .text-compare-app.mode-folder {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .text-compare-app.mode-folder :deep(.folder-compare-view) {
+    grid-row: 1 / -1;
+  }
+
   .compare-toolbar {
     position: fixed;
     top: 0;
@@ -963,6 +1069,14 @@ function formatBytes(bytes: number) {
   padding-top: var(--compare-toolbar-height, calc(58px + env(safe-area-inset-top, 0px)));
   box-sizing: border-box;
   grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+:global(html.is-pwa-standalone) .text-compare-app.mode-folder {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+:global(html.is-pwa-standalone) .text-compare-app.mode-folder :deep(.folder-compare-view) {
+  grid-row: 1 / -1;
 }
 
 :global(html.is-pwa-standalone) .compare-toolbar {

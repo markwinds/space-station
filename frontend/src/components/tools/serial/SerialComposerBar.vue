@@ -14,6 +14,7 @@
       size="small"
       type="textarea"
       :autosize="{ minRows: 1, maxRows: 3 }"
+      :input-props="{ enterkeyhint: 'send' }"
       :placeholder="sendMode === 'hex' ? 'HEX 如 48 65 6C 6C 6F（Enter 发送）' : '输入发送内容（Enter 发送，Shift+Enter 换行）'"
       @update:value="emit('update:command', $event)"
       @keydown="handleKeydown"
@@ -38,7 +39,7 @@
       <n-checkbox
         class="serial-repeat-checkbox"
         :checked="repeatEnabled"
-        :disabled="!canWrite || !command.trim()"
+        :disabled="!canWrite || (!repeatEnabled && !command.trim())"
         @update:checked="emit('update:repeatEnabled', $event)"
       >定时</n-checkbox>
       <n-input-number
@@ -214,6 +215,10 @@ function handleKeydown(event: KeyboardEvent) {
     flex-basis: 100%;
   }
 
+  .serial-command :deep(textarea) {
+    font-size: 16px;
+  }
+
   .serial-send-mode,
   .serial-line-ending {
     flex: 1;
@@ -221,7 +226,24 @@ function handleKeydown(event: KeyboardEvent) {
 
   .serial-repeat-box {
     flex: 1;
+    height: 36px;
     justify-content: space-between;
+  }
+
+  .serial-repeat-ms {
+    width: 100px;
+  }
+
+  .serial-repeat-ms :deep(.n-input) {
+    min-height: 32px !important;
+    height: 32px;
+    --n-height: 32px;
+  }
+
+  .serial-repeat-ms :deep(.n-input__input-el) {
+    height: 32px;
+    line-height: 32px;
+    font-size: 16px;
   }
 }
 </style>

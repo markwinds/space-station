@@ -107,14 +107,26 @@
           </div>
         </div>
 
-        <aside class="shot-inspector">
+        <aside class="shot-inspector" :class="{ 'is-collapsed': mobileInspectorCollapsed }">
           <div class="inspector-heading">
             <div>
               <small>PROPERTIES</small>
               <strong>{{ inspectorTitle }}</strong>
             </div>
-            <span v-if="selectedAnnotation" class="type-chip">{{ annotationTypeLabel(selectedAnnotation.type) }}</span>
+            <div class="inspector-heading-actions">
+              <span v-if="selectedAnnotation" class="type-chip">{{ annotationTypeLabel(selectedAnnotation.type) }}</span>
+              <button
+                type="button"
+                class="inspector-mobile-toggle"
+                :aria-label="mobileInspectorCollapsed ? '展开属性面板' : '收起属性面板'"
+                @click="mobileInspectorCollapsed = !mobileInspectorCollapsed"
+              >
+                {{ mobileInspectorCollapsed ? "展开" : "收起" }}
+              </button>
+            </div>
           </div>
+
+          <div class="inspector-content">
 
           <template v-if="selectedAnnotation?.type === 'text'">
             <label class="field-label" for="shot-text-editor">文字内容</label>
@@ -222,12 +234,53 @@
           </template>
 
           <template v-else>
+            <div v-if="activeTool === 'rect' || activeTool === 'arrow' || activeTool === 'brush' || activeTool === 'text'" class="field-grid">
+              <label v-if="activeTool !== 'text'">
+                <span>默认线宽</span>
+                <input
+                  :value="defaultLineWidth ?? autoStrokeWidth(activeTool)"
+                  type="number"
+                  min="1"
+                  max="40"
+                  @change="updateDefaultLineWidth"
+                />
+              </label>
+              <label v-else>
+                <span>默认字号</span>
+                <input
+                  :value="defaultFontSize ?? autoFontSize()"
+                  type="number"
+                  min="12"
+                  max="160"
+                  @change="updateDefaultFontSize"
+                />
+              </label>
+              <label>
+                <span>默认颜色</span>
+                <input
+                  :value="defaultColor"
+                  type="color"
+                  @input="updateDefaultColor"
+                />
+              </label>
+            </div>
+            <label v-else-if="activeTool === 'mosaic'" class="field-label">
+              默认马赛克颗粒
+              <input
+                :value="defaultMosaicBlockSize ?? autoMosaicBlockSize()"
+                type="number"
+                min="4"
+                max="80"
+                @change="updateDefaultMosaicBlockSize"
+              />
+            </label>
             <div class="tool-tip-card">
               <n-icon size="24"><component :is="activeToolIcon" /></n-icon>
               <strong>{{ activeToolLabel }}</strong>
               <p>{{ activeToolHelp }}</p>
             </div>
           </template>
+          </div>
 
           <div class="inspector-footer">
             <div><span>画布</span><strong>{{ imageWidth }} × {{ imageHeight }}</strong></div>
@@ -377,6 +430,75 @@ const viewport = ref<HTMLElement | null>(null);
 const textEditor = ref<HTMLTextAreaElement | null>(null);
 const colorMagnifier = ref<HTMLCanvasElement | null>(null);
 
+const ANNOTATOR_DEFAULTS_KEY = "space-station:image-annotator-defaults:v1";
+
+function loadAnnotatorDefaults(): { color?: string; lineWidth?: number | null; fontSize?: number | null; mosaicBlockSize?: number | null } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ANNOTATOR_DEFAULTS_KEY) || "null");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+const savedDefaults = loadAnnotatorDefaults();
+const defaultColor = ref(typeof savedDefaults.color === "string" && /^#[0-9a-f]{6}$/i.test(savedDefaults.color) ? savedDefaults.color : "#ff3b30");
+const defaultLineWidth = ref<number | null>(typeof savedDefaults.lineWidth === "number" && Number.isFinite(savedDefaults.lineWidth) ? savedDefaults.lineWidth : null);
+const defaultFontSize = ref<number | null>(typeof savedDefaults.fontSize === "number" && Number.isFinite(savedDefaults.fontSize) ? savedDefaults.fontSize : null);
+const defaultMosaicBlockSize = ref<number | null>(typeof savedDefaults.mosaicBlockSize === "number" && Number.isFinite(savedDefaults.mosaicBlockSize) ? savedDefaults.mosaicBlockSize : null);
+const mobileInspectorCollapsed = ref(false);
+const isAutoFit = ref(true);
+
+function saveAnnotatorDefaults() {
+  try {
+    localStorage.setItem(
+      ANNOTATOR_DEFAULTS_KEY,
+      JSON.stringify({
+        color: defaultColor.value,
+        lineWidth: defaultLineWidth.value,
+        fontSize: defaultFontSize.value,
+        mosaicBlockSize: defaultMosaicBlockSize.value,
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function autoStrokeWidth(tool: "rect" | "arrow" | "brush") {
+  if (tool === "rect") return Math.max(3, Math.round(imageWidth.value / 640));
+  if (tool === "arrow") return Math.max(4, Math.round(imageWidth.value / 520));
+  return Math.max(4, Math.round(imageWidth.value / 480));
+}
+
+function autoFontSize() {
+  return Math.max(24, Math.min(54, Math.round(imageWidth.value / 28)));
+}
+
+function autoMosaicBlockSize() {
+  return Math.max(8, Math.round(imageWidth.value / 80));
+}
+
+function updateDefaultColor(event: Event) {
+  defaultColor.value = (event.target as HTMLInputElement).value;
+  saveAnnotatorDefaults();
+}
+
+function updateDefaultLineWidth(event: Event) {
+  defaultLineWidth.value = clamp(Number((event.target as HTMLInputElement).value) || 3, 1, 40);
+  saveAnnotatorDefaults();
+}
+
+function updateDefaultFontSize(event: Event) {
+  defaultFontSize.value = clamp(Number((event.target as HTMLInputElement).value) || 24, 12, 160);
+  saveAnnotatorDefaults();
+}
+
+function updateDefaultMosaicBlockSize(event: Event) {
+  defaultMosaicBlockSize.value = clamp(Number((event.target as HTMLInputElement).value) || 12, 4, 80);
+  saveAnnotatorDefaults();
+}
+
 const activeTool = ref<EditorTool>(props.defaultTool);
 const imageUrl = ref("");
 const initialImageUrl = ref("");
@@ -461,7 +583,7 @@ watch(viewport, (element) => {
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
   resizeObserver = new ResizeObserver(() => {
-    if (hasImage.value && zoom.value === 1) fitToViewport();
+    if (hasImage.value && isAutoFit.value) fitToViewport();
   });
   if (viewport.value) resizeObserver.observe(viewport.value);
   if (toolbarRef.value && typeof ResizeObserver !== "undefined") {
@@ -579,8 +701,8 @@ function onPointerDown(event: PointerEvent) {
           y: point.y,
           width: 0,
           height: 0,
-          color: "#ff3b30",
-          lineWidth: Math.max(3, Math.round(imageWidth.value / 640)),
+          color: defaultColor.value,
+          lineWidth: defaultLineWidth.value ?? autoStrokeWidth("rect"),
         }
       : {
           id: createId(),
@@ -589,7 +711,7 @@ function onPointerDown(event: PointerEvent) {
           y: point.y,
           width: 0,
           height: 0,
-          blockSize: Math.max(8, Math.round(imageWidth.value / 80)),
+          blockSize: defaultMosaicBlockSize.value ?? autoMosaicBlockSize(),
         };
     annotations.value.push(annotation);
     selectedId.value = annotation.id;
@@ -612,8 +734,8 @@ function onPointerDown(event: PointerEvent) {
       y: point.y,
       width: 0,
       height: 0,
-      color: "#ff3b30",
-      lineWidth: Math.max(4, Math.round(imageWidth.value / 520)),
+      color: defaultColor.value,
+      lineWidth: defaultLineWidth.value ?? autoStrokeWidth("arrow"),
       start: { ...point },
       end: { ...point },
     };
@@ -638,8 +760,8 @@ function onPointerDown(event: PointerEvent) {
       y: point.y,
       width: 1,
       height: 1,
-      color: "#ff3b30",
-      lineWidth: Math.max(4, Math.round(imageWidth.value / 480)),
+      color: defaultColor.value,
+      lineWidth: defaultLineWidth.value ?? autoStrokeWidth("brush"),
       points: [{ ...point }],
     };
     annotations.value.push(annotation);
@@ -656,7 +778,7 @@ function onPointerDown(event: PointerEvent) {
   }
 
   if (activeTool.value === "text") {
-    const fontSize = Math.max(24, Math.min(54, Math.round(imageWidth.value / 28)));
+    const fontSize = defaultFontSize.value ?? autoFontSize();
     const annotation: TextAnnotation = {
       id: createId(),
       type: "text",
@@ -664,7 +786,7 @@ function onPointerDown(event: PointerEvent) {
       y: point.y,
       width: fontSize * 6,
       height: fontSize * 1.35,
-      color: "#ff3b30",
+      color: defaultColor.value,
       fontSize,
       text: "输入文字",
     };
@@ -1173,6 +1295,8 @@ function updateTextFontSize(event: Event) {
   const annotation = selectedAnnotation.value;
   if (annotation?.type !== "text") return;
   annotation.fontSize = clamp(Number((event.target as HTMLInputElement).value) || 24, 12, 160);
+  defaultFontSize.value = annotation.fontSize;
+  saveAnnotatorDefaults();
   updateTextBounds(annotation);
   commitHistory();
   renderEditor();
@@ -1182,6 +1306,8 @@ function updateStrokeLineWidth(event: Event) {
   const annotation = selectedAnnotation.value;
   if (!annotation || !("lineWidth" in annotation)) return;
   annotation.lineWidth = clamp(Number((event.target as HTMLInputElement).value) || 3, 1, 40);
+  defaultLineWidth.value = annotation.lineWidth;
+  saveAnnotatorDefaults();
   commitHistory();
   renderEditor();
 }
@@ -1190,6 +1316,8 @@ function updateMosaicBlockSize(event: Event) {
   const annotation = selectedAnnotation.value;
   if (annotation?.type !== "mosaic") return;
   annotation.blockSize = clamp(Number((event.target as HTMLInputElement).value) || 12, 4, 80);
+  defaultMosaicBlockSize.value = annotation.blockSize;
+  saveAnnotatorDefaults();
   commitHistory();
   renderEditor();
 }
@@ -1198,6 +1326,9 @@ function updateSelectedColor(event: Event) {
   const annotation = selectedAnnotation.value;
   if (!annotation || !("color" in annotation)) return;
   annotation.color = (event.target as HTMLInputElement).value;
+  defaultColor.value = annotation.color;
+  saveAnnotatorDefaults();
+  textEditDirty.value = true;
   renderEditor();
 }
 
@@ -1323,19 +1454,25 @@ async function redo() {
 
 async function restoreSnapshot(snapshot: EditorSnapshot) {
   const seq = ++restoreSequence;
-  const loaded = await loadImage(snapshot.imageUrl);
-  if (seq !== restoreSequence || unmounted) return;
-  sourceImage = loaded;
+  const imageChanged = !sourceImage || imageUrl.value !== snapshot.imageUrl;
+  if (imageChanged) {
+    const loaded = await loadImage(snapshot.imageUrl);
+    if (seq !== restoreSequence || unmounted) return;
+    sourceImage = loaded;
+  }
   imageUrl.value = snapshot.imageUrl;
   imageWidth.value = snapshot.imageWidth;
   imageHeight.value = snapshot.imageHeight;
   annotations.value = snapshot.annotations.map((item) => cloneAnnotation(item));
   selectedId.value = null;
   cropDraft.value = null;
-  activeTool.value = "select";
   await nextTick();
   if (seq !== restoreSequence || unmounted) return;
-  renderEditor();
+  if (imageChanged && isAutoFit.value) {
+    fitToViewport();
+  } else {
+    renderEditor();
+  }
 }
 
 function exportBlob() {
@@ -1359,6 +1496,7 @@ async function copyImage() {
       throw new Error("当前浏览器不支持复制图片，请使用下载。");
     }
     await navigator.clipboard.write([new ClipboardItem({ "image/png": await exportBlob() })]);
+    markSaved();
     message.success("图片已复制到剪贴板。");
   } catch (error) {
     message.error(error instanceof Error ? error.message : "复制图片失败。");
@@ -1393,6 +1531,7 @@ function formatTimestamp(date: Date) {
 
 function fitToViewport() {
   if (!viewport.value || !imageWidth.value || !imageHeight.value) return;
+  isAutoFit.value = true;
   const availableWidth = Math.max(240, viewport.value.clientWidth - 72);
   const availableHeight = Math.max(180, viewport.value.clientHeight - 72);
   zoom.value = clamp(Math.min(availableWidth / imageWidth.value, availableHeight / imageHeight.value, 1), 0.08, 1);
@@ -1400,6 +1539,7 @@ function fitToViewport() {
 }
 
 function changeZoom(delta: number) {
+  isAutoFit.value = false;
   zoom.value = clamp(Math.round((zoom.value + delta) * 10) / 10, 0.1, 2);
   renderEditor();
 }
@@ -1493,7 +1633,7 @@ defineExpose({
   color: #172632;
 }
 
-.img-annotator-app :deep(button) {
+.img-annotator-app :deep(button:not(.ss-cmdp-trigger)) {
   min-height: 34px;
   padding: 0 11px;
   display: inline-flex;
@@ -1510,13 +1650,13 @@ defineExpose({
   transition: 140ms ease;
 }
 
-.img-annotator-app :deep(button:hover:not(:disabled)) {
-  border-color: rgba(25, 64, 86, 0.36);
+.img-annotator-app :deep(button:not(.ss-cmdp-trigger):hover:not(:disabled)) {
+  border-color: rgba(37, 99, 235, 0.36);
   background: #f5f9fb;
 }
 
 .img-annotator-app :deep(button:focus-visible) {
-  outline: 2px solid #1884b5;
+  outline: 2px solid #2563eb;
   outline-offset: 2px;
 }
 
@@ -1526,14 +1666,14 @@ defineExpose({
 }
 
 .img-annotator-app :deep(button.primary-action) {
-  border-color: #163a4e;
-  background: #163a4e;
+  border-color: #2563eb;
+  background: #2563eb;
   color: #fff;
 }
 
 .img-annotator-app :deep(button.primary-action:hover:not(:disabled)) {
-  border-color: #235c78;
-  background: #235c78;
+  border-color: #1d4ed8;
+  background: #1d4ed8;
 }
 
 .shot-toolbar {
@@ -1618,10 +1758,10 @@ defineExpose({
 }
 
 .shot-toolset button.active {
-  border-color: rgba(25, 70, 94, 0.2);
+  border-color: rgba(37, 99, 235, 0.28);
   background: #fff;
-  color: #0b668f;
-  box-shadow: 0 2px 7px rgba(40, 61, 74, 0.1);
+  color: #2563eb;
+  box-shadow: 0 2px 7px rgba(37, 99, 235, 0.12);
 }
 
 .shot-toolset kbd {
@@ -1769,9 +1909,12 @@ defineExpose({
 
 .inspector-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 7px; }
 .inspector-heading > div { display: grid; gap: 2px; }
+.inspector-heading-actions { display: flex; align-items: center; gap: 6px; }
+.inspector-mobile-toggle { display: none; min-height: 28px !important; padding: 0 8px !important; font-size: 11px !important; }
+.inspector-content { display: flex; flex-direction: column; gap: 12px; }
 .inspector-heading small { color: #8b969e; font-size: 9px; font-weight: 800; letter-spacing: 0.08em; }
 .inspector-heading strong { font-size: 15px; }
-.type-chip { padding: 3px 7px; border-radius: 999px; background: #e2edf2; color: #27617c; font-size: 10px; font-weight: 800; }
+.type-chip { padding: 3px 7px; border-radius: 999px; background: #eff6ff; color: #1d4ed8; font-size: 10px; font-weight: 800; }
 .field-label,
 .field-grid label { display: grid; gap: 6px; color: #687781; font-size: 11px; font-weight: 700; }
 
@@ -1789,7 +1932,7 @@ defineExpose({
 .shot-inspector textarea { min-height: 106px; padding: 10px; resize: vertical; line-height: 1.55; }
 .shot-inspector input[type="number"] { height: 36px; padding: 0 8px; }
 .shot-inspector textarea:focus,
-.shot-inspector input:focus { border-color: #287b9f; box-shadow: 0 0 0 2px rgba(40, 123, 159, 0.12); }
+.shot-inspector input:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14); }
 .field-grid { display: grid; grid-template-columns: 1fr 82px; gap: 10px; }
 .field-grid input[type="color"] { width: 100%; height: 36px; padding: 3px; border: 1px solid rgba(32, 52, 66, 0.18); border-radius: 7px; background: #fff; cursor: pointer; }
 .inspector-help { margin: 0; color: #7b8992; font-size: 11px; line-height: 1.6; }
@@ -1845,6 +1988,25 @@ defineExpose({
   .shot-toolset button { width: 34px; padding: 0; }
 }
 
+@media (max-width: 1300px) {
+  .shot-toolbar {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .shot-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .shot-brand,
+  .shot-source-actions,
+  .shot-toolset,
+  .shot-history,
+  .shot-export-actions {
+    flex-shrink: 0;
+  }
+}
+
 @media (max-width: 1050px) {
   .shot-brand { min-width: auto; }
   .shot-toolset button span,
@@ -1873,19 +2035,39 @@ defineExpose({
   .shot-body {
     position: relative;
   }
+  .zoom-control,
+  .crop-actions {
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
   .shot-inspector {
-    width: 220px;
-    max-height: 48dvh;
+    width: min(240px, calc(100vw - 20px));
+    max-height: 44dvh;
+    padding: 12px;
     position: absolute;
+    top: 10px;
     right: 10px;
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    z-index: 5;
+    bottom: auto;
+    z-index: 6;
     overflow: auto;
     border: 1px solid rgba(34, 53, 67, 0.14);
     border-radius: 10px;
     box-shadow: 0 12px 34px rgba(35, 52, 64, 0.2);
   }
-  .shot-inspector:has(.tool-tip-card) {
+  .shot-inspector.is-collapsed {
+    width: auto;
+    padding: 8px 10px;
+  }
+  .shot-inspector.is-collapsed .inspector-heading {
+    padding-bottom: 0;
+  }
+  .shot-inspector.is-collapsed .inspector-content,
+  .shot-inspector.is-collapsed .inspector-footer {
+    display: none;
+  }
+  .inspector-mobile-toggle {
+    display: inline-flex;
+  }
+  .shot-inspector:has(.tool-tip-card):not(:has(.field-grid)):not(:has(.field-label)) {
     display: none;
   }
 }

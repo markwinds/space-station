@@ -460,6 +460,22 @@ onBeforeUnmount(() => {
   line-height: 1.45;
   padding: 0 2px;
 }
+@media (max-width: 760px), (pointer: coarse) {
+  .terminal-ai-inline__input {
+    height: 36px;
+    font-size: 16px;
+  }
+  .terminal-ai-inline__close {
+    width: 34px;
+    height: 34px;
+  }
+  .terminal-ai-inline__btn {
+    min-height: 32px;
+    height: auto;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+}
 @media (max-width: 640px) {
   .terminal-ai-inline__model {
     display: none;

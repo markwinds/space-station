@@ -80,7 +80,7 @@
         <div v-else-if="visibleTreeRows.length === 0" class="nd-empty-hint">
           <template v-if="searchQuery.trim()">没有找到匹配的接口</template>
           <template v-else>
-            暂无保存的接口。<br />点击上方「+ 新建请求」或「导入」开始。
+            暂无保存的接口。<br />点击上方「+ 新建」或「导入」开始。
           </template>
         </div>
         <div v-else class="nd-tree-list">
@@ -422,7 +422,7 @@ function formatRelativeTime(iso: string): string {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
   border-bottom: 1px solid rgba(48, 67, 86, 0.1);
 }
 
@@ -819,5 +819,41 @@ function formatRelativeTime(iso: string): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (hover: none) {
+  .nd-tree-row {
+    min-height: 36px;
+    height: auto;
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+
+  .nd-row-menu {
+    opacity: 1;
+  }
+
+  .nd-more-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 14px;
+  }
+
+  .nd-history-row:hover .nd-hist-time {
+    display: inline;
+  }
+
+  .nd-hist-actions {
+    display: inline-flex;
+    margin-left: 4px;
+    gap: 4px;
+  }
+
+  .nd-hist-btn {
+    min-height: 32px;
+    min-width: 32px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
 }
 </style>

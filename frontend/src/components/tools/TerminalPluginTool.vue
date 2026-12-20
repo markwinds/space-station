@@ -6,6 +6,13 @@
         <span>{{ directory || "正在读取插件目录…" }}</span>
       </div>
       <div class="terminal-plugin-actions">
+        <n-input
+          v-model:value="searchQuery"
+          clearable
+          size="small"
+          class="terminal-plugin-search"
+          placeholder="搜索插件名称、ID 或主机…"
+        />
         <n-button :loading="loading" @click="refresh">刷新</n-button>
         <n-button :loading="reloading" @click="reload">重新加载</n-button>
         <n-button secondary type="primary" @click="openCreateWithAi">
@@ -17,11 +24,15 @@
     </header>
 
     <div v-if="loading && plugins.length === 0" class="terminal-plugin-state"><n-spin size="large" /></div>
-    <n-empty v-else-if="plugins.length === 0" class="terminal-plugin-state" description="还没有终端插件">
-      <template #extra><n-button type="primary" @click="openCreate">创建第一个插件</n-button></template>
+    <n-empty
+      v-else-if="filteredPlugins.length === 0"
+      class="terminal-plugin-state"
+      :description="plugins.length ? '没有匹配的终端插件' : '还没有终端插件'"
+    >
+      <template #extra><n-button v-if="plugins.length === 0" type="primary" @click="openCreate">创建第一个插件</n-button></template>
     </n-empty>
     <div v-else class="terminal-plugin-grid">
-      <article v-for="plugin in plugins" :key="plugin.directory" class="terminal-plugin-card">
+      <article v-for="plugin in filteredPlugins" :key="plugin.directory" class="terminal-plugin-card">
         <div class="terminal-plugin-card-heading">
           <div>
             <strong>{{ plugin.name || plugin.id || plugin.directory }}</strong>
@@ -52,7 +63,14 @@
       </article>
     </div>
 
-    <n-modal v-model:show="showEditor" preset="card" :title="editingId ? `编辑插件 · ${editingId}` : '新建终端插件'" :style="dialogStyle">
+    <n-modal
+      v-model:show="showEditor"
+      preset="card"
+      class="terminal-plugin-modal"
+      :mask-closable="false"
+      :title="editingId ? `编辑插件 · ${editingId}` : '新建终端插件'"
+      :style="dialogStyle"
+    >
       <template #header-extra>
         <n-button size="small" :type="showPluginAi ? 'primary' : 'default'" secondary @click="showPluginAi = !showPluginAi">
           <template #icon><n-icon><SparklesOutline /></n-icon></template>
@@ -130,7 +148,7 @@ import {
   NTag,
   useMessage,
 } from "naive-ui";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import TerminalPluginAiPanel, { type PluginAiManifestPatch } from "./TerminalPluginAiPanel.vue";
 import {
   deleteTerminalPlugin,
@@ -196,8 +214,13 @@ const dialogStyle = {
   flexDirection: "column",
 };
 const isMobile = ref(typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches);
+let mobileMql: MediaQueryList | null = null;
+const onMobileChange = (e: MediaQueryListEvent) => {
+  isMobile.value = e.matches;
+};
 const message = useMessage();
 const plugins = ref<TerminalPluginStatus[]>([]);
+const searchQuery = ref("");
 const directory = ref("");
 const loading = ref(false);
 const reloading = ref(false);
@@ -268,7 +291,16 @@ function applyDetail(detail: TerminalPluginDetail) {
   });
 }
 
+function safeNumber(value: number | null | undefined, fallback: number, min: number, max: number) {
+  const n = typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
 function detailFromDraft(enabled = draft.enabled): TerminalPluginDetail {
+  const memoryLimitMiB = safeNumber(draft.memoryLimitMiB, 8, 1, 64);
+  const executionTimeoutMs = safeNumber(draft.executionTimeoutMs, 50, 5, 1000);
+  const maxConcurrentRequests = safeNumber(draft.maxConcurrentRequests, 4, 1, 16);
+  const maxResponseKiB = safeNumber(draft.maxResponseKiB, 1024, 1, 4096);
   const manifest: TerminalPluginManifest = {
     id: draft.id.trim(),
     name: draft.name.trim() || draft.id.trim(),
@@ -277,15 +309,34 @@ function detailFromDraft(enabled = draft.enabled): TerminalPluginDetail {
     transports: draft.transports.length ? draft.transports : ["serial"],
     targets: lines(draft.targetsText, ["*"]),
     allowedHosts: lines(draft.allowedHostsText),
-    memoryLimitMiB: draft.memoryLimitMiB,
-    executionTimeoutMs: draft.executionTimeoutMs,
-    maxConcurrentRequests: draft.maxConcurrentRequests,
-    maxResponseBytes: draft.maxResponseKiB * 1024,
+    memoryLimitMiB,
+    executionTimeoutMs,
+    maxConcurrentRequests,
+    maxResponseBytes: maxResponseKiB * 1024,
   };
   return { manifest, source: draft.source };
 }
 
 const currentManifestJson = computed(() => JSON.stringify(detailFromDraft().manifest, null, 2));
+
+const filteredPlugins = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return plugins.value;
+  return plugins.value.filter((plugin) => {
+    const hay = [
+      plugin.name,
+      plugin.id,
+      plugin.directory,
+      ...(plugin.targets || []),
+      ...(plugin.allowedHosts || []),
+      ...(plugin.transports || []).map(transportLabel),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+});
 
 function openCreateWithAi() {
   openCreate();
@@ -405,6 +456,10 @@ async function save() {
     message.warning("插件 ID 只能包含字母、数字、点、下划线和短横线");
     return;
   }
+  if (!draft.transports.length) {
+    message.warning("请至少选择一种终端类型");
+    return;
+  }
   if (!draft.source.trim()) {
     message.warning("插件源码不能为空");
     return;
@@ -447,7 +502,16 @@ async function remove(plugin: TerminalPluginStatus) {
   }
 }
 
-onMounted(refresh);
+onMounted(() => {
+  mobileMql = window.matchMedia("(max-width: 760px)");
+  isMobile.value = mobileMql.matches;
+  mobileMql.addEventListener("change", onMobileChange);
+  void refresh();
+});
+
+onBeforeUnmount(() => {
+  mobileMql?.removeEventListener("change", onMobileChange);
+});
 </script>
 
 <style scoped>
@@ -456,7 +520,8 @@ onMounted(refresh);
 .terminal-plugin-toolbar > div:first-child { min-width: 0; display: grid; gap: 3px; }
 .terminal-plugin-toolbar strong { color: #1d303e; font-size: 16px; }
 .terminal-plugin-toolbar span { overflow: hidden; color: #6b7c89; font: 12px/1.5 monospace; text-overflow: ellipsis; white-space: nowrap; }
-.terminal-plugin-actions, .terminal-plugin-card-actions, .terminal-plugin-editor-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.terminal-plugin-actions, .terminal-plugin-card-actions, .terminal-plugin-editor-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.terminal-plugin-search { width: 210px; }
 .terminal-plugin-state { min-height: 280px; display: grid; place-items: center; }
 .terminal-plugin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
 .terminal-plugin-card { min-width: 0; padding: 16px; display: grid; gap: 11px; border: 1px solid rgba(51, 72, 91, .14); border-radius: 8px; background: rgba(255, 255, 255, .84); box-shadow: 0 8px 22px rgba(52, 75, 94, .07); }
@@ -477,10 +542,33 @@ onMounted(refresh);
 @media (max-width: 760px) {
   .terminal-plugin-toolbar { align-items: stretch; flex-direction: column; }
   .terminal-plugin-actions { justify-content: flex-start; flex-wrap: wrap; }
+  .terminal-plugin-search { width: 100%; }
   .terminal-plugin-form-grid, .terminal-plugin-form-grid.two, .terminal-plugin-form-grid.limits { grid-template-columns: 1fr; }
+  :global(.terminal-plugin-modal) {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    max-height: 100dvh !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+  }
+  :global(.terminal-plugin-modal > .n-card-header) {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
+  }
+  :global(.terminal-plugin-modal > .n-card__content) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  :global(.terminal-plugin-modal > .n-card__footer) {
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
 }
-.terminal-plugin-editor-form,
-:deep(.n-card__content) {
+:global(.terminal-plugin-modal > .n-card__content) {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 </style>
