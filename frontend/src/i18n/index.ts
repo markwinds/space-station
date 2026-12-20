@@ -1,42 +1,10 @@
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import {
-  dateDeDE,
-  dateEnUS,
-  dateEsAR,
-  dateFrFR,
-  dateItIT,
-  dateJaJP,
-  dateKoKR,
-  datePtBR,
-  dateRuRU,
   dateZhCN,
-  dateZhTW,
-  deDE,
-  enUS,
-  esAR,
-  frFR,
-  itIT,
-  jaJP,
-  koKR,
-  ptBR,
-  ruRU,
   zhCN,
-  zhTW,
   type NDateLocale,
   type NLocale,
 } from "naive-ui";
-import { curatedEnglishMessages } from "./english.overrides";
-import {
-  curatedFrenchMessages,
-  curatedGermanMessages,
-  curatedItalianMessages,
-  curatedJapaneseMessages,
-  curatedKoreanMessages,
-  curatedPortugueseMessages,
-  curatedRussianMessages,
-  curatedSpanishMessages,
-  curatedZhTWMessages,
-} from "./localeOverrides";
 
 export type AppLocale =
   | "zh-CN"
@@ -116,36 +84,121 @@ export const currentLocaleOption = computed(
   () => appLocaleOptions.find((item) => item.value === appLocale.value) ?? appLocaleOptions[0],
 );
 
-const naiveLocales: Record<AppLocale, NLocale> = {
-  "zh-CN": zhCN,
-  "zh-TW": zhTW,
-  "en-US": enUS,
-  "de-DE": deDE,
-  "fr-FR": frFR,
-  "es-ES": esAR,
-  "it-IT": itIT,
-  "pt-BR": ptBR,
-  "ru-RU": ruRU,
-  "ja-JP": jaJP,
-  "ko-KR": koKR,
-};
+interface NaiveLocaleBundle {
+  locale: NLocale;
+  dateLocale: NDateLocale;
+}
 
-const naiveDateLocales: Record<AppLocale, NDateLocale> = {
-  "zh-CN": dateZhCN,
-  "zh-TW": dateZhTW,
-  "en-US": dateEnUS,
-  "de-DE": dateDeDE,
-  "fr-FR": dateFrFR,
-  "es-ES": dateEsAR,
-  "it-IT": dateItIT,
-  "pt-BR": datePtBR,
-  "ru-RU": dateRuRU,
-  "ja-JP": dateJaJP,
-  "ko-KR": dateKoKR,
-};
+const naiveLocaleCache = new Map<AppLocale, NaiveLocaleBundle>([
+  ["zh-CN", { locale: zhCN, dateLocale: dateZhCN }],
+]);
+const naiveLocalePromises = new Map<AppLocale, Promise<NaiveLocaleBundle>>();
 
-export const naiveLocale = computed(() => naiveLocales[appLocale.value]);
-export const naiveDateLocale = computed(() => naiveDateLocales[appLocale.value]);
+const activeNaiveLocale = shallowRef<NLocale>(zhCN);
+const activeNaiveDateLocale = shallowRef<NDateLocale>(dateZhCN);
+
+export const naiveLocale = computed(() => activeNaiveLocale.value);
+export const naiveDateLocale = computed(() => activeNaiveDateLocale.value);
+
+async function loadNaiveLocaleBundle(locale: AppLocale): Promise<NaiveLocaleBundle> {
+  const cached = naiveLocaleCache.get(locale);
+  if (cached) return cached;
+  let promise = naiveLocalePromises.get(locale);
+  if (!promise) {
+    promise = (async () => {
+      let bundle: NaiveLocaleBundle;
+      switch (locale) {
+        case "zh-TW": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/zhTW"),
+            import("naive-ui/es/locales/date/zhTW"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "en-US": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/enUS"),
+            import("naive-ui/es/locales/date/enUS"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "de-DE": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/deDE"),
+            import("naive-ui/es/locales/date/deDE"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "fr-FR": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/frFR"),
+            import("naive-ui/es/locales/date/frFR"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "es-ES": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/esAR"),
+            import("naive-ui/es/locales/date/esAR"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "it-IT": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/itIT"),
+            import("naive-ui/es/locales/date/itIT"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "pt-BR": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/ptBR"),
+            import("naive-ui/es/locales/date/ptBR"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "ru-RU": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/ruRU"),
+            import("naive-ui/es/locales/date/ruRU"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "ja-JP": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/jaJP"),
+            import("naive-ui/es/locales/date/jaJP"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        case "ko-KR": {
+          const [common, date] = await Promise.all([
+            import("naive-ui/es/locales/common/koKR"),
+            import("naive-ui/es/locales/date/koKR"),
+          ]);
+          bundle = { locale: common.default, dateLocale: date.default };
+          break;
+        }
+        default:
+          bundle = { locale: zhCN, dateLocale: dateZhCN };
+          break;
+      }
+      naiveLocaleCache.set(locale, bundle);
+      return bundle;
+    })();
+    naiveLocalePromises.set(locale, promise);
+  }
+  return promise;
+}
 
 function buildLoadedDictionary(generated: Record<string, string>, curated: Record<string, string>): LoadedDictionary {
   const messages = { ...generated, ...curated };
@@ -164,35 +217,35 @@ async function loadLocaleDictionary(locale: AppLocale): Promise<LoadedDictionary
     promise = (async () => {
       let loaded: LoadedDictionary;
       if (locale === "zh-TW") {
-        const mod = await import("./zhTW.generated");
-        loaded = buildLoadedDictionary(mod.zhTWMessages, curatedZhTWMessages);
+        const [mod, overrides] = await Promise.all([import("./zhTW.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.zhTWMessages, overrides.curatedZhTWMessages);
       } else if (locale === "en-US") {
-        const mod = await import("./english.generated");
-        loaded = buildLoadedDictionary(mod.englishMessages, curatedEnglishMessages);
+        const [mod, overrides] = await Promise.all([import("./english.generated"), import("./english.overrides")]);
+        loaded = buildLoadedDictionary(mod.englishMessages, overrides.curatedEnglishMessages);
       } else if (locale === "de-DE") {
-        const mod = await import("./german.generated");
-        loaded = buildLoadedDictionary(mod.germanMessages, curatedGermanMessages);
+        const [mod, overrides] = await Promise.all([import("./german.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.germanMessages, overrides.curatedGermanMessages);
       } else if (locale === "fr-FR") {
-        const mod = await import("./french.generated");
-        loaded = buildLoadedDictionary(mod.frenchMessages, curatedFrenchMessages);
+        const [mod, overrides] = await Promise.all([import("./french.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.frenchMessages, overrides.curatedFrenchMessages);
       } else if (locale === "es-ES") {
-        const mod = await import("./spanish.generated");
-        loaded = buildLoadedDictionary(mod.spanishMessages, curatedSpanishMessages);
+        const [mod, overrides] = await Promise.all([import("./spanish.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.spanishMessages, overrides.curatedSpanishMessages);
       } else if (locale === "it-IT") {
-        const mod = await import("./italian.generated");
-        loaded = buildLoadedDictionary(mod.italianMessages, curatedItalianMessages);
+        const [mod, overrides] = await Promise.all([import("./italian.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.italianMessages, overrides.curatedItalianMessages);
       } else if (locale === "pt-BR") {
-        const mod = await import("./portuguese.generated");
-        loaded = buildLoadedDictionary(mod.portugueseMessages, curatedPortugueseMessages);
+        const [mod, overrides] = await Promise.all([import("./portuguese.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.portugueseMessages, overrides.curatedPortugueseMessages);
       } else if (locale === "ru-RU") {
-        const mod = await import("./russian.generated");
-        loaded = buildLoadedDictionary(mod.russianMessages, curatedRussianMessages);
+        const [mod, overrides] = await Promise.all([import("./russian.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.russianMessages, overrides.curatedRussianMessages);
       } else if (locale === "ja-JP") {
-        const mod = await import("./japanese.generated");
-        loaded = buildLoadedDictionary(mod.japaneseMessages, curatedJapaneseMessages);
+        const [mod, overrides] = await Promise.all([import("./japanese.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.japaneseMessages, overrides.curatedJapaneseMessages);
       } else {
-        const mod = await import("./korean.generated");
-        loaded = buildLoadedDictionary(mod.koreanMessages, curatedKoreanMessages);
+        const [mod, overrides] = await Promise.all([import("./korean.generated"), import("./localeOverrides")]);
+        loaded = buildLoadedDictionary(mod.koreanMessages, overrides.curatedKoreanMessages);
       }
       dictionaryCache.set(locale, loaded);
       return loaded;
@@ -882,9 +935,17 @@ let applySequence = 0;
 async function applyLocale(locale: AppLocale) {
   const seq = ++applySequence;
   updateDocumentMetadata();
+  const naiveBundlePromise = loadNaiveLocaleBundle(locale);
   if (locale !== "zh-CN") {
-    await loadLocaleDictionary(locale);
+    const [naiveBundle] = await Promise.all([naiveBundlePromise, loadLocaleDictionary(locale)]);
     if (seq !== applySequence) return;
+    activeNaiveLocale.value = naiveBundle.locale;
+    activeNaiveDateLocale.value = naiveBundle.dateLocale;
+  } else {
+    const naiveBundle = await naiveBundlePromise;
+    if (seq !== applySequence) return;
+    activeNaiveLocale.value = naiveBundle.locale;
+    activeNaiveDateLocale.value = naiveBundle.dateLocale;
   }
   if (document.body) translateTree(document.body);
 }

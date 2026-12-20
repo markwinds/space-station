@@ -1,5 +1,6 @@
-const CACHE_NAME = "space-station-pwa-v13";
+const CACHE_NAME = "space-station-pwa-v14";
 const APP_BASE = "/web/";
+const HASHED_ASSET_PREFIX = `${APP_BASE}assets/`;
 const PRECACHE_URLS = [
   APP_BASE,
   `${APP_BASE}manifest.webmanifest`,
@@ -46,6 +47,25 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() => caches.match(APP_BASE)),
+    );
+    return;
+  }
+
+  if (requestUrl.pathname.startsWith(HASHED_ASSET_PREFIX)) {
+    event.respondWith(
+      caches.match(request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+        return fetch(request).then((response) => {
+          const cacheControl = response.headers.get("cache-control") || "";
+          if (response.ok && !cacheControl.includes("no-cache")) {
+            const responseClone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
+          }
+          return response;
+        });
+      }),
     );
     return;
   }
