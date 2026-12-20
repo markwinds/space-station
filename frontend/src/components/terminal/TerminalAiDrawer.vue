@@ -1,42 +1,54 @@
 <template>
-  <aside v-if="open" class="terminal-ai-drawer" aria-label="AI 终端助手">
-    <header class="terminal-ai-drawer__header">
-      <div class="terminal-ai-drawer__title-group">
-        <n-icon size="16" class="terminal-ai-drawer__sparkle"><SparklesOutline /></n-icon>
-        <span class="terminal-ai-drawer__title">AI 助手</span>
-        <span v-if="targetLabel" class="terminal-ai-drawer__target" :title="`当前绑定终端：${targetLabel}`">
-          {{ targetLabel }}
-        </span>
-      </div>
-      <div class="terminal-ai-drawer__header-actions">
-        <n-tooltip trigger="hover" placement="bottom">
-          <template #trigger>
-            <n-button
-              quaternary
-              circle
-              size="tiny"
-              :disabled="messages.length === 0 || streaming"
-              aria-label="清空对话"
-              @click="clearConversation"
-            >
-              <template #icon><n-icon><TrashOutline /></n-icon></template>
-            </n-button>
-          </template>
-          清空对话
-        </n-tooltip>
-        <n-tooltip trigger="hover" placement="bottom">
-          <template #trigger>
-            <n-button quaternary circle size="tiny" aria-label="模型配置" @click="openModelConfig">
+  <template v-if="open">
+    <div class="terminal-ai-drawer-backdrop" aria-hidden="true" @click="emit('close')" />
+    <aside class="terminal-ai-drawer" aria-label="AI 终端助手">
+      <header class="terminal-ai-drawer__header">
+        <div class="terminal-ai-drawer__title-group">
+          <n-icon size="16" class="terminal-ai-drawer__sparkle"><SparklesOutline /></n-icon>
+          <span class="terminal-ai-drawer__title">AI 助手</span>
+          <span v-if="targetLabel" class="terminal-ai-drawer__target" :title="`当前绑定终端：${targetLabel}`">
+            {{ targetLabel }}
+          </span>
+        </div>
+        <div class="terminal-ai-drawer__header-actions">
+          <n-tooltip trigger="hover" placement="bottom">
+            <template #trigger>
+              <n-button
+                quaternary
+                circle
+                size="tiny"
+                :disabled="messages.length === 0 || streaming"
+                aria-label="清空对话"
+                @click="clearConversation"
+              >
+                <template #icon><n-icon><TrashOutline /></n-icon></template>
+              </n-button>
+            </template>
+            清空对话
+          </n-tooltip>
+          <n-tooltip trigger="hover" placement="bottom">
+            <template #trigger>
+              <n-button quaternary circle size="tiny" aria-label="新建 AI 模型" @click="openQuickAddProfile">
+                <template #icon><n-icon><AddOutline /></n-icon></template>
+              </n-button>
+            </template>
+            新建 AI 模型
+          </n-tooltip>
+          <n-dropdown
+            trigger="click"
+            placement="bottom-end"
+            :options="modelMenuOptions"
+            @select="handleModelMenuSelect"
+          >
+            <n-button quaternary circle size="tiny" aria-label="模型配置与管理" title="模型配置与管理">
               <template #icon><n-icon><SettingsOutline /></n-icon></template>
             </n-button>
-          </template>
-          添加 / 管理 AI 模型
-        </n-tooltip>
-        <n-button quaternary circle size="tiny" aria-label="关闭 AI 助手" @click="emit('close')">
-          <template #icon><n-icon><CloseOutline /></n-icon></template>
-        </n-button>
-      </div>
-    </header>
+          </n-dropdown>
+          <n-button quaternary circle size="tiny" aria-label="关闭 AI 助手" @click="emit('close')">
+            <template #icon><n-icon><CloseOutline /></n-icon></template>
+          </n-button>
+        </div>
+      </header>
 
     <div class="terminal-ai-drawer__toolbar">
       <div class="terminal-ai-drawer__profile-row">
@@ -328,11 +340,13 @@
       dark
       @saved="handleProfileSaved"
     />
-  </aside>
+    </aside>
+  </template>
 </template>
 
 <script setup lang="ts">
 import {
+  AddOutline,
   AlertCircleOutline,
   CloseOutline,
   PaperPlaneOutline,
@@ -343,7 +357,7 @@ import {
   TrashOutline,
   WarningOutline,
 } from "@vicons/ionicons5";
-import { NButton, NIcon, NInput, NPopconfirm, NSelect, NSpin, NTooltip, useMessage } from "naive-ui";
+import { NButton, NDropdown, NIcon, NInput, NPopconfirm, NSelect, NSpin, NTooltip, useMessage } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
@@ -546,6 +560,31 @@ function toggleRedact() {
 function togglePreview() {
   previewOpen.value = !previewOpen.value;
   if (previewOpen.value) refreshContextPreview();
+}
+
+const modelMenuOptions = computed(() => [
+  ...(activeProfile.value
+    ? [{ label: `编辑当前模型（${activeProfile.value.name}）`, key: "edit" }]
+    : []),
+  { label: "新建 AI 模型", key: "create" },
+  { label: "前往运行配置管理全部模型", key: "manage" },
+]);
+
+function handleModelMenuSelect(key: string) {
+  if (key === "edit") {
+    openModelConfig();
+  } else if (key === "create") {
+    openQuickAddProfile();
+  } else if (key === "manage") {
+    goToRuntimeSettings();
+  }
+}
+
+function handleDrawerKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || !props.open || profileModalOpen.value) return;
+  if (event.defaultPrevented) return;
+  event.preventDefault();
+  emit("close");
 }
 
 function openQuickAddProfile() {
@@ -828,8 +867,11 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
+      window.addEventListener("keydown", handleDrawerKeydown);
       void loadProfiles();
       refreshContextPreview();
+    } else {
+      window.removeEventListener("keydown", handleDrawerKeydown);
     }
   },
   { immediate: true },
@@ -843,6 +885,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleDrawerKeydown);
   cancelRunAndObserve();
   stopStreaming();
 });
@@ -904,6 +947,9 @@ defineExpose({
 </script>
 
 <style scoped>
+.terminal-ai-drawer-backdrop {
+  display: none;
+}
 .terminal-ai-drawer {
   flex: 0 0 390px;
   width: 390px;
@@ -1403,14 +1449,52 @@ defineExpose({
   white-space: nowrap;
 }
 @media (max-width: 900px) {
+  .terminal-ai-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 59;
+    background: rgba(6, 10, 14, 0.56);
+    backdrop-filter: blur(2px);
+  }
   .terminal-ai-drawer {
     position: fixed;
-    inset: 0 0 0 auto;
+    top: var(--terminal-visual-top, 0px);
+    right: 0;
+    bottom: auto;
+    left: auto;
+    height: var(--terminal-visual-height, 100dvh);
     width: min(100vw, 420px);
     max-width: 100vw;
     min-width: 0;
     z-index: 60;
     box-shadow: -8px 0 28px rgba(0, 0, 0, 0.55);
+  }
+  .terminal-ai-drawer__header {
+    height: calc(44px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 10px 0 12px;
+  }
+  .terminal-ai-drawer__header-actions :deep(.n-button) {
+    width: 32px;
+    height: 32px;
+  }
+  .terminal-ai-chip {
+    min-height: 32px;
+    height: auto;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  .terminal-ai-cmd-btn {
+    min-height: 32px;
+    height: auto;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  .terminal-ai-drawer__composer {
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+  .terminal-ai-drawer__composer :deep(textarea) {
+    font-size: 16px;
   }
 }
 </style>

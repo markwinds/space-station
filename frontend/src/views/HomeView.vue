@@ -174,7 +174,7 @@ function handleDisabledClick(event: MouseEvent, disabled?: boolean) {
 }
 .favorite-toggle:hover { border-color: rgba(54, 77, 99, 0.14); background: #f4f7f8; color: #526573; }
 .favorite-toggle.active { color: #c48a25; }
-.favorite-toggle:focus-visible { outline: 2px solid #315d73; outline-offset: 2px; }
+.favorite-toggle:focus-visible { outline: 2px solid var(--ss-primary); outline-offset: 2px; }
 
 .recent-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 9px; }
 .recent-tool {
@@ -191,8 +191,8 @@ function handleDisabledClick(event: MouseEvent, disabled?: boolean) {
   text-decoration: none;
   transition: 150ms ease;
 }
-.recent-tool:hover { transform: translateY(-1px); border-color: rgba(54, 77, 99, 0.22); background: rgba(255, 255, 255, 0.9); }
-.recent-tool :deep(.n-icon) { flex: 0 0 auto; color: #405a6c; }
+.recent-tool:hover { transform: translateY(-1px); border-color: rgba(37, 99, 235, 0.28); background: rgba(255, 255, 255, 0.94); }
+.recent-tool :deep(.n-icon) { flex: 0 0 auto; color: var(--ss-primary); }
 .recent-tool span { overflow: hidden; font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 620px) {

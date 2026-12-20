@@ -19,7 +19,7 @@
       </div>
 
       <!-- Compact Summary Strip -->
-      <div class="wd-kpi-strip">
+      <div class="wd-kpi-strip" :class="{ 'has-unknown': counts.unknown > 0 }">
         <div class="wd-kpi-chip is-up">
           <strong>{{ counts.up }}</strong>
           <span>正常</span>
@@ -31,6 +31,10 @@
         <div class="wd-kpi-chip is-down">
           <strong>{{ counts.down }}</strong>
           <span>离线</span>
+        </div>
+        <div v-if="counts.unknown > 0" class="wd-kpi-chip is-pending">
+          <strong>{{ counts.unknown }}</strong>
+          <span>待测</span>
         </div>
         <div class="wd-kpi-chip is-muted">
           <strong>{{ counts.paused }}</strong>
@@ -92,19 +96,50 @@
 
     <!-- Main Detail Area -->
     <main class="wd-main">
-      <div v-if="!activeMonitor" class="wd-welcome">
-        <div class="wd-welcome-card">
-          <n-icon size="42" class="wd-welcome-icon"><PulseOutline /></n-icon>
-          <h2>服务监控哨兵（Uptime Watchdog）</h2>
-          <p>
-            7×24 轻量后台定时探测 HTTP/HTTPS 接口、TCP 端口连通性与 TLS 证书剩余有效期；连续异常自动通过飞书、钉钉、Slack、Bark 或通用 Webhook 推送告警并在恢复时通知。
-          </p>
-          <n-button type="primary" @click="openCreateModal">
-            <template #icon><n-icon><AddOutline /></n-icon></template>
-            新建第一个监控项
-          </n-button>
+      <template v-if="!activeMonitor">
+        <header class="wd-topbar wd-topbar--empty">
+          <div class="wd-topbar-left">
+            <button
+              v-if="isMobile"
+              type="button"
+              class="wd-menu-btn"
+              aria-label="打开监控列表"
+              @click="showSidebar = !showSidebar"
+            >
+              <n-icon size="18"><MenuOutline /></n-icon>
+            </button>
+            <router-link v-if="isMobile" class="wd-menu-btn" to="/" title="返回工作台" aria-label="返回工作台">
+              <n-icon size="17"><HomeOutline /></n-icon>
+            </router-link>
+            <strong class="wd-empty-bar-title">服务监控哨兵</strong>
+          </div>
+          <div class="wd-topbar-actions">
+            <button
+              type="button"
+              class="ss-cmdp-trigger"
+              title="快速搜索与切换工具 (⌘K)"
+              aria-label="打开命令面板"
+              @click="openCommandPalette"
+            >
+              <n-icon size="14"><SearchOutline /></n-icon>
+              <kbd>⌘K</kbd>
+            </button>
+          </div>
+        </header>
+        <div class="wd-welcome">
+          <div class="wd-welcome-card">
+            <n-icon size="42" class="wd-welcome-icon"><PulseOutline /></n-icon>
+            <h2>服务监控哨兵（Uptime Watchdog）</h2>
+            <p>
+              7×24 轻量后台定时探测 HTTP/HTTPS 接口、TCP 端口连通性与 TLS 证书剩余有效期；连续异常自动通过飞书、钉钉、Slack、Bark 或通用 Webhook 推送告警并在恢复时通知。
+            </p>
+            <n-button type="primary" @click="openCreateModal">
+              <template #icon><n-icon><AddOutline /></n-icon></template>
+              新建第一个监控项
+            </n-button>
+          </div>
         </div>
-      </div>
+      </template>
 
       <template v-else>
         <!-- Top Header -->
@@ -119,6 +154,9 @@
             >
               <n-icon size="18"><MenuOutline /></n-icon>
             </button>
+            <router-link v-if="isMobile" class="wd-menu-btn" to="/" title="返回工作台" aria-label="返回工作台">
+              <n-icon size="17"><HomeOutline /></n-icon>
+            </router-link>
             <div class="wd-title-block">
               <div class="wd-title-row">
                 <span class="wd-status-pill" :class="statusPillClass(activeMonitor)">
@@ -156,6 +194,16 @@
               </template>
               确认删除监控项「{{ activeMonitor.name }}」及其历史记录？
             </n-popconfirm>
+            <button
+              type="button"
+              class="ss-cmdp-trigger"
+              title="快速搜索与切换工具 (⌘K)"
+              aria-label="打开命令面板"
+              @click="openCommandPalette"
+            >
+              <n-icon size="14"><SearchOutline /></n-icon>
+              <kbd>⌘K</kbd>
+            </button>
           </div>
         </header>
 
@@ -213,14 +261,30 @@
                 </span>
               </header>
 
-              <div class="wd-hb-bar">
-                <div
-                  v-for="(hb, idx) in paddedDetailHeartbeats"
-                  :key="idx"
-                  class="wd-hb-pill"
-                  :class="hb ? `is-${hb.status}` : 'is-empty'"
-                  :title="hb ? `${formatExactTime(hb.checkedAtMs)} · ${hb.status.toUpperCase()} · ${hb.latencyMs}ms · ${hb.message}` : '暂无记录'"
-                />
+              <div class="wd-hb-bar-wrap">
+                <div class="wd-hb-bar">
+                  <button
+                    v-for="(hb, idx) in paddedDetailHeartbeats"
+                    :key="idx"
+                    type="button"
+                    class="wd-hb-pill"
+                    :class="[
+                      hb ? `is-${hb.status}` : 'is-empty',
+                      { 'is-selected': selectedHbIdx === idx && Boolean(hb) },
+                    ]"
+                    :disabled="!hb"
+                    :title="hb ? `${formatExactTime(hb.checkedAtMs)} · ${hb.status.toUpperCase()} · ${hb.latencyMs}ms · ${hb.message}` : '暂无记录'"
+                    @click="selectedHbIdx = selectedHbIdx === idx ? null : idx"
+                  />
+                </div>
+              </div>
+              <div v-if="selectedHeartbeat" class="wd-inspect-bar">
+                <span class="wd-status-pill is-xs" :class="`is-${selectedHeartbeat.status}`">
+                  {{ selectedHeartbeat.status === "up" ? "正常" : selectedHeartbeat.status === "degraded" ? "预警" : "异常" }}
+                </span>
+                <code>{{ formatExactTime(selectedHeartbeat.checkedAtMs) }}</code>
+                <strong>{{ selectedHeartbeat.latencyMs }} ms</strong>
+                <span class="wd-inspect-msg">{{ selectedHeartbeat.message }}</span>
               </div>
             </section>
 
@@ -236,31 +300,52 @@
               <div v-if="chartPoints.length < 2" class="wd-chart-empty">
                 至少需要 2 次探测记录以绘制趋势曲线
               </div>
-              <div v-else class="wd-chart-wrap">
-                <svg viewBox="0 0 720 150" preserveAspectRatio="none" class="wd-chart-svg">
-                  <defs>
-                    <linearGradient id="wdLatGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stop-color="#2563eb" stop-opacity="0.28" />
-                      <stop offset="100%" stop-color="#2563eb" stop-opacity="0.01" />
-                    </linearGradient>
-                  </defs>
-                  <line x1="0" y1="30" x2="720" y2="30" stroke="#e2e8f0" stroke-dasharray="4 4" />
-                  <line x1="0" y1="75" x2="720" y2="75" stroke="#e2e8f0" stroke-dasharray="4 4" />
-                  <line x1="0" y1="120" x2="720" y2="120" stroke="#e2e8f0" stroke-dasharray="4 4" />
-                  <path :d="chartAreaPath" fill="url(#wdLatGrad)" />
-                  <path :d="chartLinePath" fill="none" stroke="#2563eb" stroke-width="2" stroke-linejoin="round" />
-                  <circle
-                    v-for="(pt, i) in chartPoints"
-                    :key="i"
-                    :cx="pt.x"
-                    :cy="pt.y"
-                    r="2.8"
-                    :fill="pt.status === 'down' ? '#dc2626' : pt.status === 'degraded' ? '#d97706' : '#2563eb'"
-                  >
-                    <title>{{ `${formatExactTime(pt.ts)} · ${pt.latency}ms · ${pt.status}` }}</title>
-                  </circle>
-                </svg>
-              </div>
+              <template v-else>
+                <div class="wd-chart-wrap">
+                  <svg viewBox="0 0 720 176" preserveAspectRatio="xMidYMid meet" class="wd-chart-svg">
+                    <defs>
+                      <linearGradient id="wdLatGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#2563eb" stop-opacity="0.24" />
+                        <stop offset="100%" stop-color="#2563eb" stop-opacity="0.01" />
+                      </linearGradient>
+                    </defs>
+                    <g v-for="tick in chartYTicks" :key="tick.y">
+                      <line x1="48" :y1="tick.y" x2="708" :y2="tick.y" stroke="#e2e8f0" stroke-dasharray="4 4" />
+                      <text x="42" :y="tick.y + 4" text-anchor="end" font-size="10.5" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+                        {{ tick.label }}
+                      </text>
+                    </g>
+                    <path :d="chartAreaPath" fill="url(#wdLatGrad)" />
+                    <path :d="chartLinePath" fill="none" stroke="#2563eb" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+                    <g
+                      v-for="(pt, i) in chartPoints"
+                      :key="i"
+                      class="wd-chart-pt"
+                      @click="selectedChartIdx = selectedChartIdx === i ? null : i"
+                    >
+                      <circle :cx="pt.x" :cy="pt.y" r="10" fill="transparent" />
+                      <circle
+                        :cx="pt.x"
+                        :cy="pt.y"
+                        :r="selectedChartIdx === i ? 5 : 3.2"
+                        :fill="pt.status === 'down' ? '#dc2626' : pt.status === 'degraded' ? '#d97706' : '#2563eb'"
+                        :stroke="selectedChartIdx === i ? '#ffffff' : 'none'"
+                        :stroke-width="selectedChartIdx === i ? 2 : 0"
+                      >
+                        <title>{{ `${formatExactTime(pt.ts)} · ${pt.latency}ms · ${pt.status}` }}</title>
+                      </circle>
+                    </g>
+                  </svg>
+                </div>
+                <div v-if="selectedChartPoint" class="wd-inspect-bar">
+                  <span class="wd-status-pill is-xs" :class="`is-${selectedChartPoint.status}`">
+                    {{ selectedChartPoint.status === "up" ? "正常" : selectedChartPoint.status === "degraded" ? "预警" : "异常" }}
+                  </span>
+                  <code>{{ formatExactTime(selectedChartPoint.ts) }}</code>
+                  <strong>{{ selectedChartPoint.latency }} ms</strong>
+                  <span class="wd-inspect-msg">{{ selectedChartPoint.message }}</span>
+                </div>
+              </template>
             </section>
 
             <!-- Recent Checks Log -->
@@ -271,30 +356,32 @@
               </header>
 
               <div v-if="checks.length === 0" class="wd-chart-empty">暂无历史探测记录</div>
-              <table v-else class="wd-table">
-                <thead>
-                  <tr>
-                    <th>状态</th>
-                    <th>时间</th>
-                    <th>延时</th>
-                    <th>状态码</th>
-                    <th>说明</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="chk in checks.slice(0, 40)" :key="chk.id">
-                    <td>
-                      <span class="wd-status-pill is-xs" :class="`is-${chk.status}`">
-                        {{ chk.status === "up" ? "正常" : chk.status === "degraded" ? "预警" : "异常" }}
-                      </span>
-                    </td>
-                    <td><code>{{ formatExactTime(chk.checkedAtMs) }}</code></td>
-                    <td><code>{{ chk.latencyMs }} ms</code></td>
-                    <td><code>{{ chk.statusCode || "-" }}</code></td>
-                    <td class="wd-msg-cell">{{ chk.message }}</td>
-                  </tr>
-                </tbody>
-              </table>
+              <div v-else class="wd-table-wrap">
+                <table class="wd-table">
+                  <thead>
+                    <tr>
+                      <th>状态</th>
+                      <th>时间</th>
+                      <th>延时</th>
+                      <th>状态码</th>
+                      <th>说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="chk in checks.slice(0, 40)" :key="chk.id">
+                      <td>
+                        <span class="wd-status-pill is-xs" :class="`is-${chk.status}`">
+                          {{ chk.status === "up" ? "正常" : chk.status === "degraded" ? "预警" : "异常" }}
+                        </span>
+                      </td>
+                      <td><code>{{ formatExactTime(chk.checkedAtMs) }}</code></td>
+                      <td><code>{{ chk.latencyMs }} ms</code></td>
+                      <td><code>{{ chk.statusCode || "-" }}</code></td>
+                      <td class="wd-msg-cell">{{ chk.message }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </section>
           </div>
         </div>
@@ -408,6 +495,7 @@ import {
   ChevronBackOutline,
   CreateOutline,
   FlashOutline,
+  HomeOutline,
   MenuOutline,
   NotificationsOutline,
   PulseOutline,
@@ -468,6 +556,10 @@ const ALERT_CHANNEL_OPTIONS = [
 
 const message = useMessage();
 
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
+}
+
 const isMobile = ref(false);
 const showSidebar = ref(false);
 let mobileMql: MediaQueryList | null = null;
@@ -485,6 +577,8 @@ const searchQuery = ref("");
 const activeMonitorId = ref("");
 const checks = ref<WatchdogCheckEntry[]>([]);
 const checkingNow = ref(false);
+const selectedHbIdx = ref<number | null>(null);
+const selectedChartIdx = ref<number | null>(null);
 
 const editorVisible = ref(false);
 const editingId = ref("");
@@ -516,6 +610,7 @@ const counts = computed(() => {
   let degraded = 0;
   let down = 0;
   let paused = 0;
+  let unknown = 0;
   for (const m of monitors.value) {
     if (!m.enabled) {
       paused++;
@@ -525,9 +620,11 @@ const counts = computed(() => {
       degraded++;
     } else if (m.currentStatus === "down") {
       down++;
+    } else {
+      unknown++;
     }
   }
-  return { up, degraded, down, paused };
+  return { up, degraded, down, paused, unknown };
 });
 
 const filteredMonitors = computed(() => {
@@ -552,6 +649,11 @@ const paddedDetailHeartbeats = computed(() => {
   return [...Array<null>(pad).fill(null), ...chronological];
 });
 
+const selectedHeartbeat = computed(() => {
+  if (selectedHbIdx.value === null) return null;
+  return paddedDetailHeartbeats.value[selectedHbIdx.value] ?? null;
+});
+
 const chartChronological = computed(() => [...checks.value].slice(0, 50).reverse());
 
 const chartStats = computed(() => {
@@ -563,19 +665,37 @@ const chartStats = computed(() => {
   return { min, max, avg };
 });
 
+const chartMaxLat = computed(() => Math.max(10, ...chartChronological.value.map((c) => c.latencyMs)));
+
+const chartYTicks = computed(() => {
+  const max = chartMaxLat.value;
+  return [
+    { y: 20, label: `${max}` },
+    { y: 88, label: `${Math.round(max / 2)}` },
+    { y: 156, label: "0" },
+  ];
+});
+
 const chartPoints = computed(() => {
   const list = chartChronological.value;
   if (list.length < 2) return [];
-  const maxLat = Math.max(10, ...list.map((c) => c.latencyMs));
-  const width = 720;
-  const topPad = 14;
-  const bottomPad = 16;
-  const usableH = 150 - topPad - bottomPad;
+  const maxLat = chartMaxLat.value;
+  const leftPad = 48;
+  const rightPad = 12;
+  const usableW = 720 - leftPad - rightPad;
+  const topPad = 20;
+  const bottomY = 156;
+  const usableH = bottomY - topPad;
   return list.map((c, idx) => {
-    const x = (idx / (list.length - 1)) * width;
+    const x = leftPad + (idx / (list.length - 1)) * usableW;
     const y = topPad + usableH - (Math.max(0, c.latencyMs) / maxLat) * usableH;
-    return { x, y, latency: c.latencyMs, status: c.status, ts: c.checkedAtMs };
+    return { x, y, latency: c.latencyMs, status: c.status, ts: c.checkedAtMs, message: c.message };
   });
+});
+
+const selectedChartPoint = computed(() => {
+  if (selectedChartIdx.value === null) return null;
+  return chartPoints.value[selectedChartIdx.value] ?? null;
 });
 
 const chartLinePath = computed(() => {
@@ -589,7 +709,7 @@ const chartAreaPath = computed(() => {
   if (pts.length < 2) return "";
   const first = pts[0];
   const last = pts[pts.length - 1];
-  return `${chartLinePath.value} L${last.x.toFixed(1)},150 L${first.x.toFixed(1)},150 Z`;
+  return `${chartLinePath.value} L${last.x.toFixed(1)},156 L${first.x.toFixed(1)},156 Z`;
 });
 
 function upsertMonitor(mon: WatchdogMonitor) {
@@ -620,6 +740,8 @@ async function loadMonitors(preserve = true) {
 
 async function selectMonitor(id: string) {
   activeMonitorId.value = id;
+  selectedHbIdx.value = null;
+  selectedChartIdx.value = null;
   if (isMobile.value) showSidebar.value = false;
   await loadDetail(id);
 }
@@ -674,9 +796,36 @@ function openEditModal(mon: WatchdogMonitor) {
 }
 
 async function submitMonitor() {
-  if (!form.target.trim()) {
+  const target = form.target.trim();
+  if (!target) {
     message.warning("请填写探测目标地址");
     return;
+  }
+  if (form.type === "tcp") {
+    const lastColon = target.lastIndexOf(":");
+    const hostPart = lastColon > 0 ? target.slice(0, lastColon).trim() : "";
+    const portNum = lastColon > 0 ? Number(target.slice(lastColon + 1).trim()) : NaN;
+    if (!hostPart || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      message.warning("TCP 目标请使用 主机:端口 格式（端口 1~65535），如 192.168.1.10:22");
+      return;
+    }
+  }
+  if (form.alertEnabled) {
+    const webhookUrl = form.alertWebhookUrl.trim();
+    if (!webhookUrl) {
+      message.warning("启用告警时请填写 Webhook 回调 URL");
+      return;
+    }
+    try {
+      const parsed = new URL(webhookUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        message.warning("Webhook 回调 URL 必须以 http:// 或 https:// 开头");
+        return;
+      }
+    } catch {
+      message.warning("请输入合法的 Webhook 回调 URL");
+      return;
+    }
   }
   savingMonitor.value = true;
   try {
@@ -811,6 +960,16 @@ function connectWebSocket() {
         upsertMonitor(msg.monitor as WatchdogMonitor);
       } else if (msg.type === "monitor_deleted" && msg.id) {
         monitors.value = monitors.value.filter((m) => m.id !== msg.id);
+        if (activeMonitorId.value === msg.id) {
+          checks.value = [];
+          selectedHbIdx.value = null;
+          selectedChartIdx.value = null;
+          if (monitors.value.length > 0) {
+            void selectMonitor(monitors.value[0].id);
+          } else {
+            activeMonitorId.value = "";
+          }
+        }
       }
     } catch {
       // ignore
@@ -936,7 +1095,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
-  background: #f1f5f9;
+  background: #ffffff;
   color: #172632;
   overflow: hidden;
 }
@@ -1024,6 +1183,11 @@ onBeforeUnmount(() => {
   padding: 10px 10px 6px;
 }
 
+.wd-kpi-strip.has-unknown {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
 .wd-kpi-chip {
   padding: 6px 4px;
   border-radius: 8px;
@@ -1045,6 +1209,7 @@ onBeforeUnmount(() => {
 .wd-kpi-chip.is-up { background: rgba(22, 163, 74, 0.1); color: #15803d; }
 .wd-kpi-chip.is-warn { background: rgba(217, 119, 6, 0.12); color: #b45309; }
 .wd-kpi-chip.is-down { background: rgba(220, 38, 38, 0.11); color: #b91c1c; }
+.wd-kpi-chip.is-pending { background: rgba(37, 99, 235, 0.1); color: #1d4ed8; }
 .wd-kpi-chip.is-muted { background: #f1f5f9; color: #64748b; }
 
 .wd-sidebar-search {
@@ -1184,6 +1349,12 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: #f1f5f9;
+}
+
+.wd-empty-bar-title {
+  font-size: 14.5px;
+  color: #0f172a;
 }
 
 .wd-welcome {
@@ -1425,26 +1596,64 @@ onBeforeUnmount(() => {
 .dot-warn { background: #f59e0b; }
 .dot-down { background: #ef4444; }
 
+.wd-hb-bar-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 3px 0;
+}
+
 .wd-hb-bar {
   display: grid;
-  grid-template-columns: repeat(60, 1fr);
+  grid-template-columns: repeat(60, minmax(6px, 1fr));
   gap: 3px;
   height: 30px;
 }
 
 .wd-hb-pill {
+  padding: 0;
+  border: 0;
   border-radius: 4px;
   background: #e2e8f0;
-  transition: transform 100ms ease;
+  cursor: pointer;
+  transition: transform 100ms ease, box-shadow 100ms ease;
 }
 
-.wd-hb-pill:hover {
-  transform: scaleY(1.12);
+.wd-hb-pill:disabled {
+  cursor: default;
+}
+
+.wd-hb-pill:not(:disabled):hover,
+.wd-hb-pill.is-selected {
+  transform: scaleY(1.14);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.45);
 }
 
 .wd-hb-pill.is-up { background: #22c55e; }
 .wd-hb-pill.is-degraded { background: #f59e0b; }
 .wd-hb-pill.is-down { background: #ef4444; }
+
+.wd-inspect-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #334155;
+}
+
+.wd-inspect-bar code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #475569;
+}
+
+.wd-inspect-msg {
+  color: #64748b;
+  word-break: break-word;
+}
 
 .wd-chart-empty {
   padding: 24px 12px;
@@ -1455,17 +1664,31 @@ onBeforeUnmount(() => {
 
 .wd-chart-wrap {
   width: 100%;
-  height: 150px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .wd-chart-svg {
   width: 100%;
-  height: 100%;
+  height: auto;
+  min-height: 130px;
+  max-height: 200px;
   display: block;
+}
+
+.wd-chart-pt {
+  cursor: pointer;
+}
+
+.wd-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .wd-table {
   width: 100%;
+  min-width: 540px;
   border-collapse: collapse;
   font-size: 12.5px;
 }
@@ -1547,6 +1770,19 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 900px) {
+  .wd-topbar {
+    padding: 10px 12px;
+  }
+
+  .wd-menu-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .wd-scroll {
+    padding: 12px 12px 24px;
+  }
+
   .wd-metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1557,7 +1793,8 @@ onBeforeUnmount(() => {
   }
 
   .wd-hb-bar {
-    gap: 1.5px;
+    min-width: 480px;
+    gap: 2px;
   }
 }
 </style>

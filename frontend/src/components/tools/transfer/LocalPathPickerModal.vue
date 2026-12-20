@@ -39,32 +39,44 @@
       <div v-if="loading" class="picker-state"><n-spin size="small" /><span>正在读取…</span></div>
       <div v-else-if="error" class="picker-state error">{{ error }}</div>
       <div v-else-if="!filteredItems.length" class="picker-state">没有可显示的项目</div>
-      <button
+      <div
         v-for="item in filteredItems"
         :key="item.path"
-        type="button"
+        role="button"
+        tabindex="0"
         class="picker-row"
         :class="{ selected: selectedPaths.includes(item.path), disabled: mode === 'directory' && item.type !== 'directory' }"
         @click="handleRowClick(item)"
         @dblclick="handleRowDblClick(item)"
+        @keydown.enter.prevent="handleRowClick(item)"
       >
         <n-icon size="17" :class="item.type === 'directory' ? 'is-dir' : 'is-file'">
           <FolderOutline v-if="item.type === 'directory'" />
           <DocumentOutline v-else />
         </n-icon>
         <span class="picker-row-name">{{ item.name }}</span>
-        <small class="picker-row-size">{{ item.type === 'file' ? formatSize(item.size) : '' }}</small>
-      </button>
+        <small v-if="item.type === 'file'" class="picker-row-size">{{ formatSize(item.size) }}</small>
+        <button
+          v-else-if="mode === 'directory'"
+          type="button"
+          class="picker-enter-btn"
+          title="进入此目录"
+          @click.stop="load(item.path)"
+        >
+          进入 ›
+        </button>
+        <span v-else class="picker-dir-chevron" aria-hidden="true">›</span>
+      </div>
     </div>
 
     <template #footer>
       <div class="picker-footer">
         <span class="picker-hint">
           <template v-if="mode === 'directory'">
-            {{ selectedPaths.length ? `已选：${selectedPaths[0]}` : `将使用当前目录：${currentPath}` }}
+            {{ selectedPaths.length ? `已选：${selectedPaths[0]}` : `将使用当前目录：${currentPath}（点「进入」浏览子目录）` }}
           </template>
           <template v-else>
-            {{ selectedPaths.length ? `已选 ${selectedPaths.length} 个文件` : (multiple ? "可点击选择多个文件，双击进入文件夹" : "请选择一个文件，双击进入文件夹") }}
+            {{ selectedPaths.length ? `已选 ${selectedPaths.length} 个文件` : (multiple ? "点击选择多个文件，点击文件夹进入" : "选择一个文件，点击文件夹进入") }}
           </template>
         </span>
         <div class="picker-footer-actions">
@@ -175,7 +187,10 @@ function handleRowClick(item: LocalFileItem) {
     selectedPaths.value = selectedPaths.value[0] === item.path ? [] : [item.path];
     return;
   }
-  if (item.type === "directory") return;
+  if (item.type === "directory") {
+    void load(item.path);
+    return;
+  }
   if (props.multiple) {
     selectedPaths.value = selectedPaths.value.includes(item.path)
       ? selectedPaths.value.filter((p) => p !== item.path)
@@ -312,9 +327,9 @@ function formatSize(size: number) {
 
 .picker-quickbar button.active,
 .picker-quickbar button:hover {
-  border-color: #2d6ea3;
-  background: #e3f0f9;
-  color: #174f78;
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .picker-filter {
@@ -389,13 +404,13 @@ function formatSize(size: number) {
 }
 
 .picker-row.selected {
-  background: #d8ebf8;
-  color: #14496e;
+  background: #eff6ff;
+  color: #1d4ed8;
   font-weight: 600;
 }
 
 .picker-row .is-dir {
-  color: #3b82b6;
+  color: #2563eb;
   flex: 0 0 auto;
 }
 
@@ -418,6 +433,30 @@ function formatSize(size: number) {
   flex: 0 0 auto;
 }
 
+.picker-enter-btn {
+  padding: 3px 9px;
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  border-radius: 5px;
+  background: #ffffff;
+  color: #2563eb;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.picker-enter-btn:hover {
+  background: #eff6ff;
+  border-color: #2563eb;
+}
+
+.picker-dir-chevron {
+  color: #94a3b8;
+  font-size: 16px;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+
 .picker-footer {
   display: flex;
   align-items: center;
@@ -437,5 +476,36 @@ function formatSize(size: number) {
   display: flex;
   gap: 8px;
   flex: 0 0 auto;
+}
+
+@media (max-width: 640px) {
+  .picker-list {
+    height: min(45dvh, 300px);
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .picker-row {
+    min-height: 40px;
+  }
+
+  .picker-enter-btn {
+    min-height: 30px;
+    padding: 4px 10px;
+  }
+
+  .picker-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .picker-hint {
+    flex: 1 1 100%;
+    white-space: normal;
+  }
+
+  .picker-footer-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 </style>

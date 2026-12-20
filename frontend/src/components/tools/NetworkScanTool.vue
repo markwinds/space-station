@@ -144,16 +144,47 @@
     <div class="ns-main">
       <!-- Top Bar (44px, #f1f5f9) -->
       <header class="ns-topbar">
-        <button
-          v-if="!showSidebar"
-          type="button"
-          class="ns-top-icon-btn"
-          title="展开侧栏"
-          aria-label="展开侧栏"
-          @click="showSidebar = true"
-        >
-          <SidebarToggleIcon />
-        </button>
+        <div class="ns-top-nav-group">
+          <button
+            v-if="!showSidebar"
+            type="button"
+            class="ns-top-icon-btn"
+            title="展开侧栏"
+            aria-label="展开侧栏"
+            @click="showSidebar = true"
+          >
+            <SidebarToggleIcon />
+          </button>
+
+          <button
+            v-if="!showSidebar || isMobile"
+            type="button"
+            class="ns-top-icon-btn"
+            title="返回工作台"
+            aria-label="返回工作台"
+            @click="goHome"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 10.5 12 3l9 7.5" />
+              <path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5" />
+            </svg>
+          </button>
+
+          <button
+            v-if="!showSidebar || isMobile"
+            type="button"
+            class="ss-cmdp-trigger ns-cmdp-btn"
+            title="快速搜索与切换工具 (⌘K)"
+            aria-label="打开命令面板"
+            @click="openCommandPalette"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <kbd>⌘K</kbd>
+          </button>
+        </div>
 
         <!-- Filter Tabs in Topbar -->
         <div class="ns-filter-tabs" role="tablist">
@@ -211,7 +242,7 @@
           <button
             type="button"
             class="ns-top-btn"
-            :disabled="results.length === 0"
+            :disabled="filteredResults.length === 0"
             title="导出扫描结果为 CSV"
             @click="exportCsv"
           >
@@ -271,7 +302,7 @@
       <!-- Expandable Custom Ports Editor -->
       <div v-if="showPortsEditor" class="ns-ports-drawer">
         <n-select
-          v-model:value="ports"
+          :value="ports"
           multiple
           filterable
           tag
@@ -279,6 +310,7 @@
           :options="portOptions"
           :disabled="scanning"
           placeholder="选择常用端口或直接输入端口号后回车（最多 64 个）"
+          @update:value="handlePortsUpdate"
           @create="createPort"
         />
       </div>
@@ -813,6 +845,10 @@ function goHome() {
   router.push("/");
 }
 
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
+}
+
 function wsEndpoint(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${window.location.host}/api/tools/network/scan`;
@@ -847,15 +883,32 @@ function recordRecentTarget(val: string) {
   }
 }
 
-function createPort(value: string) {
-  const port = Number(value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+function handlePortsUpdate(next: Array<number | string>) {
+  const valid: number[] = [];
+  const seen = new Set<number>();
+  let invalidFound = false;
+  for (const item of next) {
+    const n = Number(item);
+    if (Number.isInteger(n) && n >= 1 && n <= 65535) {
+      if (!seen.has(n)) {
+        seen.add(n);
+        valid.push(n);
+      }
+    } else {
+      invalidFound = true;
+    }
+  }
+  if (invalidFound) {
     message.warning("端口必须是 1 到 65535 之间的整数");
-    ports.value = ports.value.filter((item) => {
-      const n = Number(item);
-      return Number.isInteger(n) && n >= 1 && n <= 65535;
-    });
-    return { label: String(value), value: Number.NaN, disabled: true };
+  }
+  ports.value = valid.slice(0, 64);
+}
+
+function createPort(value: string) {
+  const trimmed = value.trim();
+  const port = Number(trimmed);
+  if (!trimmed || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return { label: trimmed || value, value: trimmed, disabled: true };
   }
   return { label: String(port), value: port };
 }
@@ -1159,6 +1212,14 @@ function startDeepPortScan() {
     deepScanning.value = false;
     detachSocket(ws);
   };
+  ws.onclose = () => {
+    if (deepSocket !== ws) return;
+    deepSocket = undefined;
+    if (deepScanning.value) {
+      deepScanning.value = false;
+      message.error("深度扫描连接已中断");
+    }
+  };
 }
 
 function cancelDeepPortScan() {
@@ -1277,11 +1338,16 @@ function ipNumber(value: string) {
 }
 
 async function copyText(text: string, tip: string) {
-  await writeClipboard(text);
-  message.success(tip);
+  const ok = await writeClipboard(text);
+  if (ok) message.success(tip);
+  else message.error("复制失败，请手动复制");
 }
 
 function exportCsv() {
+  if (filteredResults.value.length === 0) {
+    message.warning("当前没有可导出的扫描结果");
+    return;
+  }
   const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const rows = [["IP", "状态", "变化", "主机名", "备注名", "MAC", "厂商", "延时(ms)", "检测方式", "开放端口与指纹"]];
   for (const item of filteredResults.value) {
@@ -1313,6 +1379,7 @@ function exportCsv() {
   link.download = `network-scan-${(targetInput.value || "export").replaceAll(/[^\w.-]+/g, "-")}.csv`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  message.success(`已导出 ${filteredResults.value.length} 条扫描结果`);
 }
 
 const onMobileChange = (e: MediaQueryListEvent) => {
@@ -1393,7 +1460,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
   border-bottom: 1px solid rgba(48, 67, 86, 0.1);
 }
 
@@ -1660,14 +1727,25 @@ onBeforeUnmount(() => {
 
 /* Topbar (44px, identical to NetDebugTool) */
 .ns-topbar {
-  height: 44px;
+  min-height: calc(44px + env(safe-area-inset-top, 0px));
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: env(safe-area-inset-top, 0px) 10px 0;
   background: #f1f5f9;
   border-bottom: 1px solid rgba(48, 67, 86, 0.14);
   flex-shrink: 0;
+}
+
+.ns-top-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ns-cmdp-btn {
+  height: 30px;
 }
 
 .ns-top-icon-btn {
@@ -2474,8 +2552,61 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 820px) {
+  .ns-topbar {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px;
+  }
+
+  .ns-top-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .ns-cmdp-btn {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 6px;
+  }
+
+  .ns-cmdp-btn kbd {
+    display: none;
+  }
+
+  .ns-filter-tabs {
+    flex: 1 1 auto;
+    height: auto;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .ns-ftab {
+    height: 32px;
+    border-radius: 6px;
+    border-bottom: 1px solid transparent;
+    padding: 0 9px;
+  }
+
+  .ns-ftab.active::after {
+    display: none;
+  }
+
+  .ns-top-controls {
+    flex: 1 1 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+
   .ns-top-search {
-    width: 120px;
+    flex: 1;
+    width: auto;
+    min-width: 110px;
+    height: 32px;
+  }
+
+  .ns-top-btn {
+    height: 32px;
   }
 
   .ns-top-controls .ns-top-select {
@@ -2493,6 +2624,27 @@ onBeforeUnmount(() => {
 
   .ns-scan-btn {
     width: 100%;
+  }
+
+  .row-actions {
+    gap: 4px;
+  }
+
+  .action-link {
+    min-height: 32px;
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 5px;
+    background: rgba(15, 23, 42, 0.04);
+  }
+
+  .web-open-btn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 4px 8px;
+    width: auto;
+    height: auto;
   }
 }
 </style>

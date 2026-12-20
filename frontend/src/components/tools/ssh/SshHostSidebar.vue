@@ -387,14 +387,16 @@ function handleImportFile(event: Event) {
 
 <style scoped>
 .ssh-sidebar { box-sizing: border-box; min-width: 0; min-height: 0; height: 100%; padding: 14px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; border-right: 1px solid #27313a; background: #171d22; }
-.ssh-brand-row { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto 28px; align-items: center; gap: 8px; }
-.ssh-brand-row strong, .ssh-brand-row small { display: block; }
+.ssh-brand-row { display: flex; align-items: center; gap: 8px; }
+.ssh-brand-row > div { min-width: 0; flex: 1 1 auto; }
+.ssh-brand-row > :deep(.n-button) { flex: 0 0 auto; }
+.ssh-brand-row strong, .ssh-brand-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssh-brand-row small { margin-top: 2px; color: #7f8d99; font-size: 11px; }
 .ssh-sidebar-collapse { background: transparent !important; color: #b9c6ce !important; font-size: 18px; }
 .ssh-sidebar-collapse:hover, .ssh-sidebar-collapse:active { background: #30434e !important; color: #f4f9fb !important; }
 .ssh-sidebar-collapse:focus-visible { outline: 2px solid #9bc7c4; outline-offset: 1px; }
 .ssh-mobile-return { display: none; }
-.ssh-home { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; overflow: hidden; text-decoration: none; transition: transform 0.14s ease, box-shadow 0.14s ease; }
+.ssh-home { width: 38px; height: 38px; flex: 0 0 38px; display: grid; place-items: center; border-radius: 9px; overflow: hidden; text-decoration: none; transition: transform 0.14s ease, box-shadow 0.14s ease; }
 .ssh-home:hover { transform: scale(1.03); box-shadow: 0 0 0 2px rgba(155, 199, 196, 0.45); }
 .ssh-home img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .ssh-host-scroll { min-height: 0; flex: 1 1 0; }
@@ -476,6 +478,9 @@ function handleImportFile(event: Event) {
   .ssh-mobile-session-more, .ssh-mobile-session-close { padding: 0 9px !important; border-left: 1px solid #42535e !important; color: #aebbc4 !important; font-size: 18px; }
   .ssh-mobile-session-more { font-weight: 800; letter-spacing: 1px; }
   .ssh-host-view-switch button { min-height: 38px; }
+  .ssh-host { grid-template-columns: minmax(0, 1fr) 36px 36px; gap: 4px; }
+  .ssh-favorite-button { width: 36px; height: 36px; }
+  .ssh-edit-button { width: 36px !important; height: 36px !important; }
 }
 
 @media (max-width: 760px) and (display-mode: standalone) {

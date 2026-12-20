@@ -35,7 +35,8 @@ export function useTerminalTouch(options: UseTerminalTouchOptions) {
     if (!element) return;
     const bounds = element.getBoundingClientRect();
     const rootBounds = element.parentElement?.getBoundingClientRect() ?? bounds;
-    const left = Math.max(58, Math.min(rootBounds.width - 58, clientX - rootBounds.left));
+    const halfMargin = Math.min(96, Math.max(58, rootBounds.width / 2 - 8));
+    const left = Math.max(halfMargin, Math.min(rootBounds.width - halfMargin, clientX - rootBounds.left));
     const pointY = clientY - bounds.top;
     const top = pointY >= 58 ? pointY - 48 : Math.min(bounds.height - 40, pointY + 24);
     mobileSelectionToolbar.value = { left, top: Math.max(8, top) };
@@ -204,7 +205,7 @@ export function useTerminalTouch(options: UseTerminalTouchOptions) {
       remainder = 0;
       scrolling = false;
       selecting = false;
-      if (touch && window.matchMedia("(max-width: 760px)").matches) {
+      if (touch && (window.matchMedia("(max-width: 760px)").matches || window.matchMedia("(pointer: coarse)").matches)) {
         const touchX = touch.clientX;
         const touchY = touch.clientY;
         longPressTimer = window.setTimeout(() => beginSelection(touchX, touchY), longPressDelay);
@@ -344,8 +345,19 @@ export function useTerminalTouch(options: UseTerminalTouchOptions) {
   }
 
   function setupFocusBoundary(element: HTMLElement, instance: Terminal) {
+    const preserveFocusSelector = [
+      ".terminal-special-keys",
+      ".terminal-special-key-bar",
+      ".terminal-command-panel",
+      ".serial-composer",
+      ".serial-composer-bar",
+      ".web-terminal__selection-toolbar",
+      ".web-terminal__selection-ai-pill",
+      ".terminal-ai-inline",
+    ].join(", ");
     const blurWhenPointerLeavesTerminal = (event: PointerEvent) => {
       const target = event.target;
+      if (target instanceof Element && target.closest(preserveFocusSelector)) return;
       if (target instanceof Node && !element.contains(target)) instance.blur();
     };
     const blurWhenBrowserLosesFocus = () => instance.blur();

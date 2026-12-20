@@ -328,8 +328,10 @@
                 style="width: 110px"
                 :min="1000"
                 :step="1000"
-                :value="wsOpts.pingIntervalMs"
-                @input="updateWsOpts({ pingIntervalMs: Number(($event.target as HTMLInputElement).value) || 15000 })"
+                :value="pingIntervalDraft"
+                @input="handlePingIntervalInput(($event.target as HTMLInputElement).value)"
+                @blur="commitPingInterval"
+                @change="commitPingInterval"
               />
               <span style="font-size: 12px; color: #64748b">ms</span>
             </div>
@@ -581,6 +583,35 @@ const wsOpts = computed<NetDebugWsOptions>(() => ({
   ...createDefaultWsOptions(),
   ...(props.draft.wsOptions || {}),
 }));
+const pingIntervalDraft = ref(String(wsOpts.value.pingIntervalMs));
+
+watch(
+  () => wsOpts.value.pingIntervalMs,
+  (val) => {
+    if (String(val) !== pingIntervalDraft.value && pingIntervalDraft.value.trim() !== "") {
+      pingIntervalDraft.value = String(val);
+    }
+  },
+);
+
+function handlePingIntervalInput(raw: string) {
+  pingIntervalDraft.value = raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  const n = Number(trimmed);
+  if (Number.isFinite(n) && n >= 1000) {
+    updateWsOpts({ pingIntervalMs: Math.round(n) });
+  }
+}
+
+function commitPingInterval() {
+  const n = Number(pingIntervalDraft.value.trim());
+  const clamped = Number.isFinite(n) && n > 0 ? Math.max(1000, Math.round(n)) : 15000;
+  pingIntervalDraft.value = String(clamped);
+  if (clamped !== wsOpts.value.pingIntervalMs) {
+    updateWsOpts({ pingIntervalMs: clamped });
+  }
+}
 
 const authOptions: Array<{ value: NetDebugAuth["type"]; label: string }> = [
   { value: "none", label: "无鉴权" },
@@ -639,15 +670,30 @@ function pushLog(entry: Omit<WsLogEntry, "id" | "preview">) {
   }
 }
 
+function stopPingTimer() {
+  if (pingTimer !== null) {
+    window.clearInterval(pingTimer);
+    pingTimer = null;
+  }
+}
+
+function syncPingTimer() {
+  stopPingTimer();
+  if (connState.value === "connected" && wsOpts.value.autoPing && wsOpts.value.pingIntervalMs >= 1000) {
+    pingTimer = window.setInterval(() => {
+      if (connState.value === "connected") {
+        client.sendPing(wsOpts.value.pingPayload || "");
+      }
+    }, wsOpts.value.pingIntervalMs);
+  }
+}
+
 function stopTimers() {
   if (uptimeTimer !== null) {
     window.clearInterval(uptimeTimer);
     uptimeTimer = null;
   }
-  if (pingTimer !== null) {
-    window.clearInterval(pingTimer);
-    pingTimer = null;
-  }
+  stopPingTimer();
 }
 
 function startTimers() {
@@ -657,13 +703,7 @@ function startTimers() {
   uptimeTimer = window.setInterval(() => {
     if (connectedSince.value) uptimeSec.value = Math.floor((Date.now() - connectedSince.value) / 1000);
   }, 1000);
-  if (wsOpts.value.autoPing && wsOpts.value.pingIntervalMs >= 1000) {
-    pingTimer = window.setInterval(() => {
-      if (connState.value === "connected") {
-        client.sendPing(wsOpts.value.pingPayload || "");
-      }
-    }, wsOpts.value.pingIntervalMs);
-  }
+  syncPingTimer();
 }
 
 const client = new RealtimeDebugClient(
@@ -743,7 +783,7 @@ const client = new RealtimeDebugClient(
 watch(
   () => [wsOpts.value.autoPing, wsOpts.value.pingIntervalMs],
   () => {
-    if (connState.value === "connected") startTimers();
+    if (connState.value === "connected") syncPingTimer();
   },
 );
 
@@ -834,8 +874,9 @@ function renderDetailText(item: WsLogEntry): string {
 }
 
 async function copyMessage(item: WsLogEntry) {
-  await writeClipboard(renderDetailText(item));
-  message.success("已复制");
+  const ok = await writeClipboard(renderDetailText(item));
+  if (ok) message.success("已复制");
+  else message.error("复制失败，请手动复制");
 }
 
 function clearMessages() {
@@ -1613,5 +1654,47 @@ defineExpose({ triggerPrimaryAction: () => (connState.value === "connected" ? se
   font-size: 13px;
   text-align: center;
   padding: 20px;
+}
+
+@media (max-width: 760px) {
+  .nd-ws-top {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+
+  .nd-url-composite {
+    flex: 1 1 100%;
+  }
+
+  .nd-conn-btn,
+  .nd-save-btn {
+    flex: 1;
+  }
+
+  .nd-composer-actions {
+    flex-wrap: wrap;
+  }
+
+  .nd-stream-header {
+    padding: 8px 10px;
+  }
+
+  .nd-stream-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .nd-filter-bar {
+    padding: 7px 10px;
+  }
+
+  .nd-search-sm {
+    flex: 1 1 160px;
+    width: auto;
+  }
+
+  .nd-auto-scroll {
+    margin-left: 0;
+  }
 }
 </style>

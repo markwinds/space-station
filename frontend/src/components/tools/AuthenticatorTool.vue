@@ -13,21 +13,29 @@
       <template #extra><n-button v-if="entries.length === 0" type="primary" @click="openEditor()">添加第一个账号</n-button></template>
     </n-empty>
     <div v-else class="authenticator-grid">
-      <article v-for="entry in filteredEntries" :key="entry.id" class="authenticator-card">
+      <article
+        v-for="entry in filteredEntries"
+        :key="entry.id"
+        class="authenticator-card"
+        :class="{ 'is-copied': copiedId === entry.id }"
+      >
         <div class="authenticator-card-heading">
           <div class="authenticator-avatar">{{ avatarText(entry) }}</div>
-          <div>
+          <div class="authenticator-card-meta">
             <strong>{{ entry.issuer || entry.name }}</strong>
             <span>{{ entry.account || entry.name }}</span>
           </div>
-          <n-button secondary size="small" @click="openEditor(entry)">编辑</n-button>
-          <n-popconfirm @positive-click="removeEntry(entry)">
-            <template #trigger><n-button quaternary type="error" size="small">删除</n-button></template>
-            确定删除“{{ entry.issuer || entry.name }}”吗？删除后无法恢复密钥。
-          </n-popconfirm>
+          <div class="authenticator-card-actions">
+            <n-button secondary size="small" @click="openEditor(entry)">编辑</n-button>
+            <n-popconfirm @positive-click="removeEntry(entry)">
+              <template #trigger><n-button quaternary type="error" size="small">删除</n-button></template>
+              确定删除“{{ entry.issuer || entry.name }}”吗？删除后无法恢复密钥。
+            </n-popconfirm>
+          </div>
         </div>
         <button class="authenticator-code" type="button" title="点击复制" @click="copyCode(entry)">
-          {{ formatCode(entry.code) }}
+          <span>{{ formatCode(entry.code) }}</span>
+          <em v-if="copiedId === entry.id" class="authenticator-copied-pill">已复制</em>
         </button>
         <div class="authenticator-progress-row">
           <n-progress
@@ -36,8 +44,8 @@
             :show-indicator="false"
             :height="5"
             :border-radius="3"
-            :color="remaining(entry) <= 5 ? '#d97757' : '#79aaa6'"
-            rail-color="#29353d"
+            :color="remaining(entry) <= 5 ? '#dc2626' : '#2563eb'"
+            rail-color="#e2e8f0"
           />
           <span>{{ remaining(entry) }}s</span>
         </div>
@@ -102,6 +110,7 @@ import {
   type AuthenticatorEntryInput,
 } from "@/api";
 import { writeClipboard } from "@/utils/clipboard";
+import { createClientId } from "@/utils/id";
 
 const dialogStyle = { width: "min(680px, calc(100vw - 32px))", maxHeight: "calc(100dvh - 32px)" };
 
@@ -112,12 +121,16 @@ const saving = ref(false);
 const keyword = ref("");
 const showEditor = ref(false);
 const editingId = ref("");
+const copiedId = ref("");
 const clockSeconds = ref(Math.floor(Date.now() / 1000));
 let serverOffsetMs = 0;
 let lastFetchedServerTime = 0;
 let clockTimer = 0;
 let refreshRetryTimer = 0;
+let copiedTimer = 0;
 let refreshInFlight = false;
+let consecutiveFailures = 0;
+let nextAllowedRefreshAt = 0;
 let lastAppliedUri = "";
 
 const algorithmOptions = ["SHA1", "SHA256", "SHA512"].map((value) => ({ label: value, value }));
@@ -145,6 +158,8 @@ onMounted(() => {
   clockTimer = window.setInterval(() => {
     const nowSeconds = Math.floor((Date.now() - serverOffsetMs) / 1000);
     clockSeconds.value = nowSeconds;
+    if (document.hidden || entries.value.length === 0) return;
+    if (Date.now() < nextAllowedRefreshAt) return;
     const needsRefresh = entries.value.some((entry) => {
       const period = Math.max(1, entry.period);
       return Math.floor(nowSeconds / period) > Math.floor(lastFetchedServerTime / period);
@@ -159,11 +174,13 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.clearInterval(clockTimer);
   window.clearTimeout(refreshRetryTimer);
+  window.clearTimeout(copiedTimer);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
 
 async function refreshEntries(showLoading = true) {
   if (refreshInFlight && !showLoading) return;
+  if (!showLoading && Date.now() < nextAllowedRefreshAt) return;
   refreshInFlight = true;
   if (showLoading) loading.value = true;
   try {
@@ -175,13 +192,20 @@ async function refreshEntries(showLoading = true) {
     serverOffsetMs = midpointMs - (response.serverTime * 1000 + 500);
     lastFetchedServerTime = response.serverTime;
     clockSeconds.value = response.serverTime;
+    consecutiveFailures = 0;
+    nextAllowedRefreshAt = 0;
     const expectedNow = Math.floor((Date.now() - serverOffsetMs) / 1000);
     if (response.entries.some((entry) => Math.floor(expectedNow / entry.period) > Math.floor(response.serverTime / entry.period))) {
       window.clearTimeout(refreshRetryTimer);
       refreshRetryTimer = window.setTimeout(() => void refreshEntries(false), 300);
     }
   } catch (error) {
-    message.error(errorMessage(error, "认证器读取失败"));
+    consecutiveFailures += 1;
+    const backoffMs = Math.min(60000, 15000 * Math.pow(2, consecutiveFailures - 1));
+    nextAllowedRefreshAt = Date.now() + backoffMs;
+    if (showLoading || consecutiveFailures === 1) {
+      message.error(errorMessage(error, "认证器读取失败"));
+    }
   } finally {
     refreshInFlight = false;
     loading.value = false;
@@ -189,7 +213,9 @@ async function refreshEntries(showLoading = true) {
 }
 
 function handleVisibilityChange() {
-  if (!document.hidden) void refreshEntries(false);
+  if (!document.hidden && Date.now() >= nextAllowedRefreshAt) {
+    void refreshEntries(false);
+  }
 }
 
 function remaining(entry: AuthenticatorEntry) {
@@ -211,8 +237,16 @@ function formatCode(code: string) {
 }
 
 async function copyCode(entry: AuthenticatorEntry) {
-  if (await writeClipboard(entry.code)) message.success("验证码已复制");
-  else message.error("浏览器不允许写入剪贴板");
+  if (await writeClipboard(entry.code)) {
+    copiedId.value = entry.id;
+    window.clearTimeout(copiedTimer);
+    copiedTimer = window.setTimeout(() => {
+      if (copiedId.value === entry.id) copiedId.value = "";
+    }, 1500);
+    message.success("验证码已复制");
+  } else {
+    message.error("浏览器不允许写入剪贴板");
+  }
 }
 
 function resetDraft() {
@@ -281,8 +315,13 @@ function applyOtpAuthUri() {
 async function saveEntry() {
   const trimmedUri = draft.uri.trim();
   if (trimmedUri && trimmedUri !== lastAppliedUri && !applyOtpAuthUri()) return;
-  if (!draft.name.trim() || (!editingId.value && !draft.secret.trim())) {
+  const cleanedSecret = draft.secret.replace(/[\s-]+/g, "").toUpperCase();
+  if (!draft.name.trim() || (!editingId.value && !cleanedSecret)) {
     message.warning("请填写名称和 Base32 密钥");
+    return;
+  }
+  if (cleanedSecret && !/^[A-Z2-7]+=*$/.test(cleanedSecret)) {
+    message.warning("Base32 密钥仅允许 A-Z 与 2-7 字符（可选末尾 =）");
     return;
   }
   const period = Number(draft.period);
@@ -293,17 +332,18 @@ async function saveEntry() {
   saving.value = true;
   try {
     await saveAuthenticatorEntry({
-      id: editingId.value || (crypto.randomUUID?.() ?? `otp-${Date.now()}-${Math.random().toString(16).slice(2)}`),
+      id: editingId.value || createClientId("otp"),
       name: draft.name.trim(),
       issuer: draft.issuer.trim(),
       account: draft.account.trim(),
-      secret: draft.secret.trim(),
+      secret: cleanedSecret,
       algorithm: draft.algorithm,
       digits: draft.digits,
       period,
     });
     showEditor.value = false;
     message.success(editingId.value ? "认证器账号已更新" : "认证器账号已添加");
+    nextAllowedRefreshAt = 0;
     await refreshEntries(false);
   } catch (error) {
     message.error(errorMessage(error, "认证器保存失败"));
@@ -339,14 +379,17 @@ function errorMessage(error: unknown, fallback: string) {
 .authenticator-toolbar span { color: #6f7e88; font-size: 13px; }
 .authenticator-state { min-height: 260px; display: grid; place-items: center; }
 .authenticator-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
-.authenticator-card { padding: 16px; display: grid; gap: 13px; border: 1px solid #dce3e7; border-radius: 12px; background: #fff; box-shadow: 0 5px 18px rgb(28 43 52 / 5%); }
-.authenticator-card-heading { min-width: 0; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto auto; align-items: center; gap: 9px; }
-.authenticator-card-heading > div:nth-child(2) { min-width: 0; display: grid; gap: 2px; }
+.authenticator-card { padding: 16px; display: grid; gap: 13px; border: 1px solid #dce3e7; border-radius: 12px; background: #fff; box-shadow: 0 5px 18px rgb(28 43 52 / 5%); transition: border-color 150ms ease, box-shadow 150ms ease; }
+.authenticator-card.is-copied { border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.14); }
+.authenticator-card-heading { min-width: 0; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 9px; }
+.authenticator-card-meta { min-width: 0; display: grid; gap: 2px; }
+.authenticator-card-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .authenticator-card-heading strong, .authenticator-card-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .authenticator-card-heading span, .authenticator-card > small { color: #71808a; }
-.authenticator-avatar { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; color: #315e5b; background: #d9edeb; font-size: 18px; font-weight: 700; }
-.authenticator-code { padding: 0; border: 0; color: #172229; background: transparent; font: 700 clamp(30px, 4vw, 42px)/1.1 "SFMono-Regular", Consolas, monospace; letter-spacing: .08em; text-align: left; cursor: pointer; }
-.authenticator-code:hover { color: #287b75; }
+.authenticator-avatar { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; color: #1d4ed8; background: #eff6ff; font-size: 18px; font-weight: 700; }
+.authenticator-code { padding: 0; border: 0; color: #172229; background: transparent; font: 700 clamp(30px, 4vw, 42px)/1.1 "SFMono-Regular", Consolas, monospace; letter-spacing: .08em; text-align: left; cursor: pointer; display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.authenticator-code:hover { color: #2563eb; }
+.authenticator-copied-pill { font: 600 12px/1.4 sans-serif; letter-spacing: 0; padding: 2px 8px; border-radius: 999px; background: #dcfce7; color: #15803d; }
 .authenticator-progress-row { display: grid; grid-template-columns: minmax(0, 1fr) 34px; align-items: center; gap: 9px; }
 .authenticator-progress-row span { color: #63737e; font: 12px/1 monospace; text-align: right; }
 .authenticator-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
@@ -357,7 +400,5 @@ function errorMessage(error: unknown, fallback: string) {
   .authenticator-toolbar > div { grid-column: 1 / -1; }
   .authenticator-form-grid { grid-template-columns: 1fr; }
   .authenticator-grid { grid-template-columns: 1fr; }
-  .authenticator-card-heading { grid-template-columns: 42px minmax(0, 1fr) auto; }
-  .authenticator-card-heading > :last-child { grid-column: 3; }
 }
 </style>

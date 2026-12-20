@@ -1,4 +1,5 @@
 import axios from "axios";
+import { createClientId } from "@/utils/id";
 
 export interface HealthResponse {
   ok: boolean;
@@ -1106,7 +1107,7 @@ export async function uploadLocalFile(
   onProgress?: (loaded: number) => void,
 ): Promise<void> {
   const chunkSize = 8 * 1024 * 1024;
-  const uploadId = crypto.randomUUID();
+  const uploadId = createClientId("up");
   let offset = 0;
   do {
     const end = Math.min(file.size, offset + chunkSize);
@@ -1259,7 +1260,7 @@ export async function uploadSftpFile(
   const maximumFileSize = 2 * 1024 * 1024 * 1024;
   const chunkSize = 2 * 1024 * 1024;
   if (file.size > maximumFileSize) throw new Error(`“${file.name}”超过 2 GiB 上传限制`);
-  const uploadId = options.uploadId ?? crypto.randomUUID();
+  const uploadId = options.uploadId ?? createClientId("sftp");
   let pollTimer: number | undefined;
   let pollInFlight = false;
   let stopped = false;

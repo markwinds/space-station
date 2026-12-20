@@ -37,6 +37,7 @@
           <button
             v-for="task in day.tasks"
             :key="task.id"
+            type="button"
             class="tm-calendar-task"
             :class="{ done: task.completed, 'has-icon': task.icon }"
             @click="openTask(task.id)"
@@ -44,6 +45,14 @@
             <time>{{ formatTime(task.scheduledAt) }}</time>
             <span v-if="task.icon" class="tm-calendar-task-icon" aria-hidden="true">{{ task.icon }}</span>
             <span class="tm-calendar-task-title">{{ task.title }}</span>
+          </button>
+          <button
+            v-if="calendarMode !== 'day' && day.tasks.length > 3"
+            type="button"
+            class="tm-calendar-more"
+            @click="openCalendarDay(day.date)"
+          >
+            +{{ day.tasks.length - 3 }}
           </button>
         </article>
       </div>
@@ -201,6 +210,10 @@
             <p>关闭时点击节点只会选中，仍可通过底部“详情”按钮打开。</p>
           </div>
         </n-popover>
+        <button type="button" class="ss-cmdp-trigger" title="快速搜索工具 (⌘K)" aria-label="快速搜索工具" @click="openCommandPalette">
+          <n-icon size="14"><SearchOutline /></n-icon>
+          <kbd>⌘K</kbd>
+        </button>
       </div>
     </header>
 
@@ -231,11 +244,13 @@
         <template #icon><n-icon><CreateOutline /></n-icon></template>
         详情
       </n-button>
-      <n-button v-if="selectedTaskId" size="small" tertiary type="error" @click="deleteTask(selectedTaskId)">
+      <n-button v-if="selectedTaskId" size="small" tertiary type="error" @click="confirmDeleteTask(selectedTaskId)">
         <template #icon><n-icon><TrashOutline /></n-icon></template>
         删除
       </n-button>
     </div>
+
+    <div v-if="activePanel" class="tm-drawer-backdrop" @click="activePanel = null" />
 
     <aside class="tm-drawer" :class="{ open: activePanel === 'filters' }">
       <div class="tm-drawer-header">
@@ -313,7 +328,7 @@
             @click="applyFilter(filter.id)"
           >
             <span>{{ filter.name }}</span>
-            <n-button quaternary size="tiny" type="error" @click.stop="deleteFilter(filter.id)">
+            <n-button quaternary size="tiny" type="error" @click.stop="confirmDeleteFilter(filter.id)">
               <template #icon><n-icon><CloseOutline /></n-icon></template>
             </n-button>
           </button>
@@ -408,7 +423,7 @@
           <div class="tm-tag-list">
             <span v-for="tag in state.tags" :key="tag.id" class="tm-tag" :style="{ '--tag-color': tag.color }">
               {{ tag.name }}
-              <button @click="deleteTag(tag.id)">×</button>
+              <button type="button" aria-label="删除标签" @click="confirmDeleteTag(tag.id)">×</button>
             </span>
           </div>
           <n-input
@@ -556,11 +571,14 @@ import {
   NRadioButton,
   NRadioGroup,
   NSelect,
+  useDialog,
   useMessage,
   type InputInst,
 } from "naive-ui";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { useRouter } from "vue-router";
+import { appLocale } from "@/i18n";
+import { createClientId } from "@/utils/id";
 import {
   fetchTimeManagerState,
   saveTimeManagerState,
@@ -700,12 +718,14 @@ const draftFilter = reactive<Pick<TimeManagerSavedFilter, "logic" | "nodeId" | "
 });
 const router = useRouter();
 const message = useMessage();
+const dialog = useDialog();
 const suppressMindSync = ref(false);
 const skipNextMindRefresh = ref(false);
 const canvasPointerStart = ref<{ x: number; y: number } | null>(null);
 let loaded = false;
 let saving = false;
 let saveAgain = false;
+let activeSavePromise: Promise<void> | null = null;
 let pendingScaleFit = false;
 let pendingFocusTaskId: string | null = null;
 let saveTimer = 0;
@@ -713,7 +733,6 @@ let searchFocusTimer = 0;
 let initialScaleFrame = 0;
 let completionEffectId = 0;
 let completionEffectTimer = 0;
-let originalViewportContent = "";
 
 const activeBoard = computed<TimeManagerBoard | undefined>(
   () => state.boards.find((board) => board.id === state.activeBoardId) ?? state.boards[0],
@@ -793,6 +812,7 @@ const calendarDays = computed(() => {
       .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
     return {
       key: date.toISOString(),
+      date,
       label: calendarMode.value === "month" ? `${date.getDate()}` : formatDate(date),
       isToday: isSameDay(date, new Date()),
       tasks,
@@ -859,6 +879,7 @@ watch(rootId, async (boardId, previousBoardId) => {
   if (!previousBoardId || boardId === previousBoardId) {
     return;
   }
+  mind.value?.clearHistory?.();
   if (viewMode.value !== "map") {
     pendingScaleFit = true;
     return;
@@ -969,7 +990,7 @@ function initMind() {
   });
 }
 
-function refreshMind() {
+function refreshMind(clearHistory = false) {
   if (!mind.value) {
     return;
   }
@@ -977,7 +998,9 @@ function refreshMind() {
   selectedTaskId.value = retainedSelectedId;
   suppressMindSync.value = true;
   mind.value.refresh(mindData.value);
-  mind.value.clearHistory?.();
+  if (clearHistory) {
+    mind.value.clearHistory?.();
+  }
   const focusId = pendingFocusTaskId;
   pendingFocusTaskId = null;
   if (retainedSelectedId) {
@@ -1271,6 +1294,22 @@ function playTaskCompletionEffect(taskId: string) {
   completionEffectTimer = window.setTimeout(() => {
     completionEffect.value = null;
   }, 720);
+}
+
+function confirmDeleteTask(id: string) {
+  const task = state.tasks.find((item) => item.id === id);
+  if (!task) return;
+  const subCount = descendantIds(id).length;
+  const label = task.title.trim() || "未命名任务";
+  dialog.warning({
+    title: "删除任务",
+    content: subCount > 0 ? `确定删除「${label}」及其 ${subCount} 个子任务吗？` : `确定删除任务「${label}」吗？`,
+    positiveText: "删除",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      deleteTask(id);
+    },
+  });
 }
 
 function deleteTask(id: string) {
@@ -1712,7 +1751,7 @@ async function confirmImport() {
     pendingScaleFit = true;
     closeImportDialog();
     await nextTick();
-    refreshMind();
+    refreshMind(true);
     void persistStateNow();
     message.success(importDialog.boardMode === "overwrite" ? "已覆盖当前计划表" : "已导入为新计划表");
     return;
@@ -1733,7 +1772,7 @@ async function confirmImport() {
       pendingScaleFit = true;
       closeImportDialog();
       await nextTick();
-      refreshMind();
+      refreshMind(true);
       void persistStateNow();
       message.success(`已覆盖导入 ${next.boards.length} 个计划表`);
       return;
@@ -1760,7 +1799,7 @@ async function confirmImport() {
       pendingScaleFit = true;
       closeImportDialog();
       await nextTick();
-      refreshMind();
+      refreshMind(true);
       void persistStateNow();
       message.success(importDialog.boardMode === "overwrite" ? "已从备份覆盖当前计划表" : "已从备份导入所选计划表");
       return;
@@ -1788,7 +1827,7 @@ async function confirmImport() {
     pendingScaleFit = true;
     closeImportDialog();
     await nextTick();
-    refreshMind();
+    refreshMind(true);
     void persistStateNow();
     message.success(`已追加导入 ${full.boards.length} 个计划表`);
   }
@@ -1801,6 +1840,21 @@ function addTag() {
   }
   state.tags.push({ id: createId(), name, color: palette[state.tags.length % palette.length] });
   newTagName.value = "";
+}
+
+function confirmDeleteTag(id: string) {
+  const tag = state.tags.find((item) => item.id === id);
+  if (!tag) return;
+  const usedCount = state.tasks.filter((task) => task.tagIds.includes(id)).length;
+  dialog.warning({
+    title: "删除标签",
+    content: usedCount > 0 ? `确定删除标签「${tag.name}」吗？它将从 ${usedCount} 个任务中移除。` : `确定删除标签「${tag.name}」吗？`,
+    positiveText: "删除",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      deleteTag(id);
+    },
+  });
 }
 
 function deleteTag(id: string) {
@@ -1880,6 +1934,20 @@ function loadFilter(id: string) {
   draftFilter.logic = filter.logic;
   draftFilter.nodeId = filter.nodeId && boardTasks.value.some((task) => task.id === filter.nodeId) ? filter.nodeId : null;
   draftFilter.conditions = JSON.parse(JSON.stringify(filter.conditions));
+}
+
+function confirmDeleteFilter(id: string) {
+  const filter = state.filters.find((item) => item.id === id);
+  if (!filter) return;
+  dialog.warning({
+    title: "删除过滤器",
+    content: `确定删除过滤器「${filter.name}」吗？`,
+    positiveText: "删除",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      deleteFilter(id);
+    },
+  });
 }
 
 function deleteFilter(id: string) {
@@ -2016,8 +2084,24 @@ function togglePanel(panel: Exclude<PanelName, null>) {
   activePanel.value = activePanel.value === panel ? null : panel;
 }
 
-function goHome() {
-  void router.push("/");
+async function goHome() {
+  if (saveTimer) {
+    window.clearTimeout(saveTimer);
+    saveTimer = 0;
+    if (loaded) await persistStateNow();
+  } else if (activeSavePromise) {
+    await activeSavePromise;
+  }
+  await router.push("/");
+}
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
+}
+
+function openCalendarDay(date: Date) {
+  calendarCursor.value = startOfDay(date);
+  calendarMode.value = "day";
 }
 
 function toggleCalendarView() {
@@ -2137,20 +2221,11 @@ function findTopic(id: string) {
 }
 
 function lockPageViewport() {
-  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-  if (viewport) {
-    originalViewportContent = viewport.content;
-    viewport.content = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
-  }
   document.documentElement.classList.add("time-manager-page-lock");
   document.body.classList.add("time-manager-page-lock");
 }
 
 function unlockPageViewport() {
-  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-  if (viewport && originalViewportContent) {
-    viewport.content = originalViewportContent;
-  }
   document.documentElement.classList.remove("time-manager-page-lock");
   document.body.classList.remove("time-manager-page-lock");
 }
@@ -2237,20 +2312,25 @@ async function persistStateNow() {
   if (!loaded) return;
   if (saving) {
     saveAgain = true;
+    if (activeSavePromise) await activeSavePromise;
     return;
   }
   saving = true;
-  try {
-    await saveTimeManagerState(JSON.parse(JSON.stringify(state)));
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : "保存时间管理器数据失败");
-  } finally {
-    saving = false;
-    if (saveAgain) {
-      saveAgain = false;
-      void persistStateNow();
+  activeSavePromise = (async () => {
+    try {
+      await saveTimeManagerState(JSON.parse(JSON.stringify(state)));
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "保存时间管理器数据失败");
+    } finally {
+      saving = false;
+      activeSavePromise = null;
+      if (saveAgain) {
+        saveAgain = false;
+        await persistStateNow();
+      }
     }
-  }
+  })();
+  await activeSavePromise;
 }
 
 function scheduleSave() {
@@ -2263,7 +2343,7 @@ function scheduleSave() {
 }
 
 function createId() {
-  return window.crypto.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return createClientId();
 }
 
 function startOfDay(date: Date) {
@@ -2294,11 +2374,11 @@ function formatDate(date: Date) {
 }
 
 function formatTime(value: string) {
-  return new Date(value).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  return new Date(value).toLocaleTimeString(appLocale.value, { hour: "2-digit", minute: "2-digit" });
 }
 
 function formatDateTime(value: string) {
-  return new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return new Date(value).toLocaleString(appLocale.value, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2"];
@@ -2622,6 +2702,23 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
   gap: 8px;
   padding: 8px;
   transform: translateX(-50%);
+}
+
+.tm-drawer-backdrop {
+  display: none;
+}
+
+.tm-calendar-more {
+  display: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 4px;
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
 }
 
 .tm-drawer {
@@ -3079,7 +3176,7 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
 
   .tm-toolbar {
     width: 100%;
-    padding: calc(6px + env(safe-area-inset-top, 0px)) 6px 6px;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px 6px;
     border-top: 0;
     border-right: 0;
     border-left: 0;
@@ -3092,13 +3189,17 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     scrollbar-width: none;
   }
 
+  .tm-toolbar > * {
+    flex-shrink: 0;
+  }
+
   .tm-toolbar::-webkit-scrollbar {
     display: none;
   }
 
   .tm-search {
-    width: 132px;
-    flex: 0 0 132px;
+    width: 112px;
+    flex: 0 0 112px;
   }
 
   .tm-board-trigger {
@@ -3141,35 +3242,35 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     transform: none;
   }
 
+  .tm-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 28;
+    background: rgba(15, 23, 42, 0.28);
+  }
+
   .tm-drawer,
   .tm-drawer--right {
+    position: fixed;
     top: auto;
     right: 0;
     bottom: 0;
     left: 0;
+    z-index: 44;
     width: auto;
-    max-height: min(72dvh, 620px);
+    max-height: min(76dvh, 640px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     border-right: 0;
     border-bottom: 0;
     border-left: 0;
-    border-radius: 8px 8px 0 0;
+    border-radius: 12px 12px 0 0;
     transform: translateY(calc(100% + 18px));
   }
 
-  .tm-drawer.open {
+  .tm-drawer.open,
+  .tm-drawer--right.open {
     transform: translateY(0);
-  }
-
-  .tm-drawer--right {
-    top: calc(54px + env(safe-area-inset-top, 0px));
-    bottom: auto;
-    height: auto;
-    max-height: calc(100dvh - 54px - env(safe-area-inset-top, 0px));
-    padding-bottom: 0;
-    border-top: 0;
-    border-radius: 0 0 8px 8px;
-    transform: translateY(calc(-100% - 18px));
   }
 
   .tm-detail-toggle {
@@ -3205,23 +3306,26 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
 
   .tm-calendar-grid {
     grid-template-columns: repeat(7, minmax(0, 1fr));
-    grid-auto-rows: minmax(64px, 1fr);
+    grid-auto-rows: minmax(76px, auto);
     gap: 3px;
     padding: 3px;
     border-right: 0;
     border-bottom: 0;
     border-left: 0;
     border-radius: 0;
-    overflow: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   .tm-calendar-grid.mode-week {
     grid-template-columns: repeat(7, minmax(0, 1fr));
-    grid-auto-rows: minmax(0, 1fr);
+    grid-auto-rows: minmax(220px, auto);
   }
 
   .tm-calendar-grid.mode-day {
     grid-template-columns: 1fr;
+    grid-auto-rows: minmax(240px, auto);
+    padding: 8px;
   }
 
   .tm-day-cell {
@@ -3243,7 +3347,7 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
   .tm-calendar-task {
     grid-template-columns: 1fr;
     gap: 0;
-    min-height: 18px;
+    min-height: 22px;
     padding: 2px 3px;
     border-radius: 4px;
     font-size: 10px;
@@ -3257,12 +3361,44 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     font-size: 12px;
   }
 
-  .tm-calendar-task time {
+  .tm-calendar-grid:not(.mode-day) .tm-calendar-task time {
     display: none;
   }
 
-  .tm-calendar-task:nth-of-type(n + 4) {
+  .tm-calendar-grid:not(.mode-day) .tm-calendar-task:nth-of-type(n + 4) {
     display: none;
+  }
+
+  .tm-calendar-grid:not(.mode-day) .tm-calendar-more {
+    display: block;
+    min-height: 22px;
+  }
+
+  .tm-calendar-grid.mode-day .tm-day-cell {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .tm-calendar-grid.mode-day .tm-calendar-task {
+    grid-template-columns: 48px minmax(0, 1fr);
+    gap: 8px;
+    min-height: 38px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    font-size: 13px;
+  }
+
+  .tm-calendar-grid.mode-day .tm-calendar-task.has-icon {
+    grid-template-columns: 48px 24px minmax(0, 1fr);
+  }
+
+  .tm-calendar-grid.mode-day .tm-calendar-task time {
+    display: block;
+    font-size: 12px;
+  }
+
+  .tm-calendar-grid.mode-day .tm-calendar-task-icon {
+    font-size: 16px;
   }
 }
 

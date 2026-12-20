@@ -14,7 +14,9 @@ export function useMobileVisualViewport() {
   function updateViewport() {
     updateFrame = 0;
     const viewport = window.visualViewport;
-    if (!viewport || window.innerWidth > mobileTerminalBreakpoint) {
+    const isTouchOrMobile =
+      window.innerWidth <= mobileTerminalBreakpoint || window.matchMedia("(pointer: coarse)").matches;
+    if (!viewport || !isTouchOrMobile) {
       mobileViewportStyle.value = {};
       return;
     }

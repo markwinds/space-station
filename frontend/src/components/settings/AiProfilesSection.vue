@@ -191,10 +191,10 @@ onMounted(() => {
   flex-direction: column;
   gap: 14px;
   padding: 18px 20px;
-  border-radius: 14px;
-  background: #ffffff;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(48, 67, 86, 0.14);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 .rt-card-head {
   display: flex;
@@ -211,11 +211,12 @@ onMounted(() => {
 .rt-card-title-group h3 {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
-  color: #1e293b;
+  font-weight: 700;
+  color: #182734;
 }
 .rt-card-icon {
-  color: #0f766e;
+  color: #2563eb;
+  flex: 0 0 auto;
 }
 .rt-head-actions {
   display: flex;
@@ -324,6 +325,9 @@ onMounted(() => {
   color: #475569;
 }
 @media (max-width: 640px) {
+  .ai-profiles-card {
+    padding: 14px;
+  }
   .ai-profile-row {
     flex-direction: column;
     align-items: stretch;

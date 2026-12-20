@@ -22,7 +22,7 @@
           <n-icon><CameraOutline /></n-icon>
           {{ capturing ? "正在截取…" : "截取浏览器" }}
         </button>
-        <button :class="{ 'primary-action': !canCaptureScreen }" type="button" :disabled="capturing" @click="fileInput?.click()">
+        <button :class="{ 'primary-action': !canCaptureScreen }" type="button" :disabled="capturing" @click="handleImportClick">
           <n-icon><CloudUploadOutline /></n-icon>
           导入图片
         </button>
@@ -40,6 +40,13 @@
           </select>
         </label>
         <input ref="fileInput" class="hidden-input" type="file" accept="image/*" @change="loadFile" />
+      </template>
+
+      <template #always-actions>
+        <button type="button" class="ss-cmdp-trigger" title="快速搜索工具 (⌘K)" aria-label="快速搜索工具" @click="openCommandPalette">
+          <n-icon size="14"><SearchOutline /></n-icon>
+          <kbd>⌘K</kbd>
+        </button>
       </template>
 
       <template #export-actions="{ copyImage, downloadImage }">
@@ -65,7 +72,7 @@
               <n-icon><CameraOutline /></n-icon>
               {{ capturing ? "等待浏览器授权…" : "开始截屏" }}
             </button>
-            <button :class="['large', { 'primary-action': !canCaptureScreen }]" type="button" @click="fileInput?.click()">打开已有图片</button>
+            <button :class="['large', { 'primary-action': !canCaptureScreen }]" type="button" @click="handleImportClick">打开已有图片</button>
           </div>
           <small v-if="canCaptureScreen">提示：截网页时直接选择目标标签页；截整个屏幕时可配置倒计时，并按需隐藏当前界面。</small>
         </section>
@@ -87,6 +94,7 @@ import {
   DownloadOutline,
   EyeOffOutline,
   ScanOutline,
+  SearchOutline,
   TimerOutline,
 } from "@vicons/ionicons5";
 import { NIcon, useDialog, useMessage } from "naive-ui";
@@ -155,11 +163,37 @@ onBeforeRouteLeave(() => {
   });
 });
 
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
+}
+
+function confirmDiscardDirty(actionLabel: string): Promise<boolean> {
+  if (!editorRef.value?.isDirty) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    dialog.warning({
+      title: "覆盖当前标注",
+      content: `当前画布有尚未保存的标注或裁剪修改，${actionLabel}将会覆盖现有内容，是否继续？`,
+      positiveText: "继续覆盖",
+      negativeText: "取消",
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    });
+  });
+}
+
+async function handleImportClick() {
+  if (!(await confirmDiscardDirty("导入新图片"))) return;
+  fileInput.value?.click();
+}
+
 async function captureScreen() {
   if (!navigator.mediaDevices?.getDisplayMedia) {
     message.error("当前浏览器不支持屏幕捕获，请改用“导入图片”。");
     return;
   }
+  if (!(await confirmDiscardDirty("重新截取屏幕"))) return;
 
   capturing.value = true;
   let stream: MediaStream | null = null;
@@ -396,7 +430,7 @@ function readAsDataUrl(file: Blob) {
 }
 
 .capture-option input {
-  accent-color: #1b6d93;
+  accent-color: #2563eb;
 }
 
 .capture-delay {
@@ -421,8 +455,8 @@ function readAsDataUrl(file: Blob) {
 }
 
 .capture-delay select:focus {
-  border-color: #287b9f;
-  box-shadow: 0 0 0 2px rgba(40, 123, 159, 0.12);
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
 }
 
 .capture-delay select:disabled {
@@ -474,8 +508,8 @@ function readAsDataUrl(file: Blob) {
   place-items: center;
   margin-bottom: 18px;
   border-radius: 17px;
-  background: linear-gradient(145deg, #d6e9f1, #eef6f8);
-  color: #27647e;
+  background: linear-gradient(145deg, #dbeafe, #eff6ff);
+  color: #2563eb;
 }
 
 .shot-empty h2 { margin: 0; font-size: 25px; }

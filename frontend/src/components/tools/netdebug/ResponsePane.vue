@@ -531,8 +531,9 @@ const timingPhases = computed(() => {
 });
 
 async function copyText(text: string) {
-  await writeClipboard(text);
-  message.success("已复制到剪贴板");
+  const ok = await writeClipboard(text);
+  if (ok) message.success("已复制到剪贴板");
+  else message.error("复制失败，请手动复制");
 }
 
 async function copyBody() {
@@ -1222,5 +1223,58 @@ button.nd-metric-chip:hover {
   word-break: break-all;
   max-height: 240px;
   overflow: auto;
+}
+
+@media (max-width: 640px) {
+  .nd-resp-header {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .nd-resp-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .nd-icon-btn {
+    min-height: 32px;
+    padding: 0 10px;
+  }
+
+  .nd-resp-content {
+    padding: 10px;
+  }
+
+  .nd-body-mode-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .nd-filter-input {
+    width: 100%;
+  }
+
+  .nd-table-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .nd-info-table {
+    min-width: 360px;
+  }
+
+  .nd-wf-row {
+    grid-template-columns: 1fr auto;
+    gap: 4px 8px;
+  }
+
+  .nd-wf-track {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+
+  .nd-redirect-row,
+  .nd-actual-line {
+    flex-wrap: wrap;
+  }
 }
 </style>

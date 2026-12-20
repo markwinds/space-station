@@ -153,7 +153,7 @@
       </div>
     </div>
 
-    <n-modal v-model:show="showNameDialog" preset="card" :title="dialogMode === 'folder' ? '新建文件夹' : '重命名'" class="sftp-dialog">
+    <n-modal v-model:show="showNameDialog" preset="card" :title="dialogMode === 'folder' ? '新建文件夹' : '重命名'" class="terminal-dialog sftp-dialog">
       <n-form-item label="名称">
         <n-input v-model:value="nameDraft" autofocus @keyup.enter="submitNameDialog" />
       </n-form-item>
@@ -185,6 +185,7 @@ import {
   type SftpListResponse,
   type SshHost,
 } from "@/api";
+import { createClientId } from "@/utils/id";
 
 const props = defineProps<{ host: SshHost; compact?: boolean }>();
 defineEmits<{ (event: "request-credentials"): void }>();
@@ -509,6 +510,7 @@ async function remove(item: SftpItem) {
       onNegativeClick: () => resolve(false),
       onClose: () => resolve(false),
       onMaskClick: () => resolve(false),
+      onEsc: () => resolve(false),
     });
   });
   if (!confirmed) return;
@@ -547,7 +549,7 @@ function uploadSelectedFiles(event: Event) {
     }
     if (existing) uploadStates.delete(destination);
     uploadStates.set(destination, {
-      id: crypto.randomUUID(),
+      id: createClientId("sftp"),
       path: destination,
       targetDirectory,
       name: file.name,
@@ -629,7 +631,7 @@ function cancelUpload(transfer: UploadState) {
 
 function retryUpload(transfer: UploadState) {
   if (!transfer.file || !isFinished(transfer.status)) return;
-  transfer.id = crypto.randomUUID();
+  transfer.id = createClientId("sftp");
   transfer.loaded = 0;
   transfer.speedBps = 0;
   transfer.retryCount = 0;
@@ -651,7 +653,7 @@ async function dismissUpload(transfer: UploadState) {
 function downloadItem(item: SftpItem) {
   if (downloadStates.has(item.path)) return;
   const state: DownloadState = {
-    id: crypto.randomUUID(),
+    id: createClientId("sftp"),
     path: item.path,
     name: item.name,
     loaded: 0,
@@ -878,16 +880,29 @@ function errorText(error: unknown, fallback: string) {
 .sftp-panel--compact .sftp-actions {
   gap: 8px;
 }
-@media (max-width: 720px) {
-  .sftp-toolbar {
-    padding: 8px;
-    flex-wrap: wrap;
+.sftp-empty { min-height: 220px; display: grid; place-content: center; justify-items: center; gap: 12px; color: #71808b; }
+.sftp-empty--error { color: #c77a80; }
+.sftp-dialog-actions { display: flex; justify-content: flex-end; gap: 9px; }
+:global(.sftp-dialog) { width: min(440px, calc(100vw - 32px)); }
+@media (max-width: 1080px) {
+  .sftp-list-header,
+  .sftp-row {
+    min-width: 0;
+    grid-template-columns: minmax(140px, 1fr) 82px 152px;
   }
+  .sftp-list-header > :nth-child(3),
+  .sftp-row > :nth-child(3) {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .sftp-toolbar { padding: 7px 8px; flex-wrap: wrap; }
+  .sftp-breadcrumb { order: -1; flex-basis: 100%; }
   .sftp-list-header,
   .sftp-row {
     min-width: 0;
     padding: 0 10px;
-    grid-template-columns: minmax(110px, 1fr) 68px 124px;
+    grid-template-columns: minmax(110px, 1fr) 68px auto;
   }
   .sftp-list-header {
     padding: 8px 10px;
@@ -897,21 +912,23 @@ function errorText(error: unknown, fallback: string) {
     display: none;
   }
   .sftp-actions {
-    gap: 8px;
+    gap: 4px;
   }
-}
-.sftp-empty { min-height: 220px; display: grid; place-content: center; justify-items: center; gap: 12px; color: #71808b; }
-.sftp-empty--error { color: #c77a80; }
-.sftp-dialog-actions { display: flex; justify-content: flex-end; gap: 9px; }
-:global(.sftp-dialog) { width: min(440px, calc(100vw - 32px)); }
-@media (max-width: 720px) {
-  .sftp-toolbar { padding: 7px; flex-wrap: wrap; }
-  .sftp-breadcrumb { order: -1; flex-basis: 100%; }
+  .sftp-action {
+    min-height: 32px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 4px;
+    font-size: 12.5px;
+  }
+  .sftp-action:active {
+    background: rgba(143, 191, 188, 0.14);
+  }
   .sftp-download-summary { grid-template-columns: minmax(0, 1fr) auto auto; gap: 7px 10px; }
   .sftp-download-size { grid-column: 1 / -1; grid-row: 2; }
   .sftp-download-percent { grid-column: 2; grid-row: 1; }
   .sftp-transfer-controls { grid-column: 3; grid-row: 1; }
   .sftp-alert { margin: 8px; }
-  :global(.sftp-dialog) { width: 100vw; max-width: 100vw; margin: 0; border-radius: 0; }
 }
 </style>

@@ -77,7 +77,7 @@ defineEmits<{
 <style scoped>
 .terminal-special-keys { display: none; }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) {
   .terminal-special-keys {
     min-width: 0;
     padding: 5px max(6px, env(safe-area-inset-right)) 5px max(6px, env(safe-area-inset-left));

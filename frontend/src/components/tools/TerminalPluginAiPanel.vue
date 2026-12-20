@@ -4,7 +4,7 @@
       <div class="plugin-ai__title">
         <n-icon size="16" class="plugin-ai__icon"><SparklesOutline /></n-icon>
         <strong>AI 插件开发助手</strong>
-        <span class="plugin-ai__sub">已内置 QuickJS `space.*` API 与防回显规范</span>
+        <span class="plugin-ai__sub">已内置 QuickJS <code>space.*</code> API 与防回显规范</span>
       </div>
       <div class="plugin-ai__controls">
         <n-select
@@ -53,7 +53,7 @@
             v-else
             size="small"
             type="primary"
-            :disabled="!prompt.trim() || !activeProfile"
+            :disabled="!prompt.trim()"
             @click="generate"
           >
             <template #icon><n-icon><SparklesOutline /></n-icon></template>
@@ -377,8 +377,8 @@ onBeforeUnmount(() => {
   margin-bottom: 14px;
   padding: 12px 14px;
   border-radius: 10px;
-  border: 1px solid rgba(15, 118, 110, 0.25);
-  background: rgba(15, 118, 110, 0.04);
+  border: 1px solid rgba(37, 99, 235, 0.24);
+  background: rgba(37, 99, 235, 0.04);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -397,16 +397,25 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .plugin-ai__icon {
-  color: #0f766e;
+  color: #2563eb;
 }
 .plugin-ai__sub {
   font-size: 11.5px;
   color: #64748b;
 }
+.plugin-ai__sub code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(37, 99, 235, 0.1);
+  color: #1d4ed8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
 .plugin-ai__controls {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .plugin-ai__select {
   width: 220px;
@@ -417,16 +426,19 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 .plugin-ai__chip {
-  padding: 3px 9px;
+  min-height: 30px;
+  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
   border-radius: 999px;
-  border: 1px solid rgba(15, 118, 110, 0.28);
+  border: 1px solid rgba(37, 99, 235, 0.28);
   background: #ffffff;
-  color: #0f5f59;
+  color: #1d4ed8;
   font-size: 11.5px;
   cursor: pointer;
 }
 .plugin-ai__chip:hover:not(:disabled) {
-  background: rgba(15, 118, 110, 0.1);
+  background: rgba(37, 99, 235, 0.1);
 }
 .plugin-ai__input-row {
   display: flex;
@@ -460,7 +472,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid rgba(15, 118, 110, 0.16);
+  border-top: 1px solid rgba(37, 99, 235, 0.16);
 }
 .plugin-ai__output-head {
   display: flex;

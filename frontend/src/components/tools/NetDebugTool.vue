@@ -47,6 +47,35 @@
           <SidebarToggleIcon />
         </button>
 
+        <button
+          v-if="!showSidebar || isMobile"
+          type="button"
+          class="nd-top-icon-btn"
+          title="返回工作台"
+          aria-label="返回工作台"
+          @click="goHome"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10.5 12 3l9 7.5" />
+            <path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5" />
+          </svg>
+        </button>
+
+        <button
+          v-if="!showSidebar || isMobile"
+          type="button"
+          class="ss-cmdp-trigger nd-cmdp-btn"
+          title="快速搜索与切换工具 (⌘K)"
+          aria-label="打开命令面板"
+          @click="openCommandPalette"
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <kbd>⌘K</kbd>
+        </button>
+
         <!-- Tabs Strip -->
         <div class="nd-tabs-strip" role="tablist">
           <div
@@ -623,6 +652,10 @@ async function refreshHistory() {
 
 function goHome() {
   router.push("/");
+}
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
 }
 
 function toggleLayout() {
@@ -1284,14 +1317,19 @@ function startResize(tabId: string, event: PointerEvent) {
 }
 
 .nd-topbar {
-  height: 44px;
+  height: calc(44px + env(safe-area-inset-top, 0px));
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: env(safe-area-inset-top, 0px) 10px 0;
   background: #f1f5f9;
   border-bottom: 1px solid rgba(48, 67, 86, 0.14);
   flex-shrink: 0;
+  min-width: 0;
+}
+
+.nd-cmdp-btn {
+  height: 30px;
 }
 
 .nd-top-icon-btn {
@@ -1599,11 +1637,57 @@ function startResize(tabId: string, event: PointerEvent) {
 }
 
 @media (max-width: 820px) {
-  .nd-env-select {
+  .nd-topbar {
+    gap: 5px;
+    padding: env(safe-area-inset-top, 0px) 6px 0;
+  }
+
+  .nd-top-icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .nd-cmdp-btn {
+    min-width: 32px;
+    height: 32px;
+    padding: 0 6px;
+  }
+
+  .nd-cmdp-btn kbd {
+    display: none;
+  }
+
+  .nd-tab-item {
+    min-width: 84px;
+    max-width: 144px;
+    padding: 0 6px 0 8px;
+  }
+
+  .nd-top-controls {
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .nd-top-btn {
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+
+  .nd-env-trigger {
     max-width: 94px;
   }
 
   .nd-top-controls .nd-top-btn:last-child {
+    display: none;
+  }
+}
+
+@media (max-width: 440px) {
+  .nd-env-trigger {
+    max-width: 78px;
+  }
+
+  .nd-top-badge {
     display: none;
   }
 }

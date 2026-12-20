@@ -15,7 +15,20 @@
       </n-tabs>
       <div class="vlab-top-spacer" />
       <n-select v-model:value="presetId" :options="presetOptions" size="small" class="vlab-vehicle-select" />
+      <n-button
+        size="small"
+        quaternary
+        class="vlab-right-toggle"
+        :type="showRightPanel ? 'primary' : 'default'"
+        @click="showRightPanel = !showRightPanel"
+      >
+        参数/图层
+      </n-button>
       <n-button size="small" quaternary @click="showHelp = !showHelp">操作说明</n-button>
+      <button type="button" class="ss-cmdp-trigger" title="快速搜索工具 (⌘K)" aria-label="快速搜索工具" @click="openCommandPalette">
+        <n-icon size="14"><SearchOutline /></n-icon>
+        <kbd>⌘K</kbd>
+      </button>
     </header>
 
     <div class="vlab-body">
@@ -43,7 +56,17 @@
               <n-button size="small" @click="resetRun">回到起点</n-button>
               <n-button size="small" @click="setLabStart">设当前为起点</n-button>
               <n-button size="small" @click="clearTrail">清除轨迹</n-button>
-              <n-button size="small" :disabled="!userBoxes.length" @click="userBoxes = []">清空障碍</n-button>
+              <n-button
+                v-if="editObstacles"
+                size="small"
+                type="error"
+                secondary
+                :disabled="!selectedObstacle"
+                @click="deleteSelectedObstacle"
+              >
+                删除选中障碍
+              </n-button>
+              <n-button size="small" :disabled="!userBoxes.length" @click="confirmClearUserBoxes">清空障碍</n-button>
             </div>
             <div class="row gap-sm">
               <n-input v-model:value="sceneNameInput" size="small" placeholder="自定义场景名称" @keyup.enter="saveCustomScene" />
@@ -54,7 +77,7 @@
                 <button type="button" class="custom-scene-load" @click="loadCustomScene(cs)">
                   {{ cs.name }} <small class="muted">({{ cs.boxes.length }} 障碍)</small>
                 </button>
-                <button type="button" class="custom-scene-del" aria-label="删除" @click="deleteCustomScene(cs.id)">×</button>
+                <button type="button" class="custom-scene-del" aria-label="删除" @click="confirmDeleteCustomScene(cs)">×</button>
               </div>
             </div>
           </section>
@@ -337,6 +360,14 @@
         </div>
 
         <div class="view-tools">
+          <n-button
+            v-if="mode === 'lab' && editObstacles && selectedObstacle"
+            size="tiny"
+            type="error"
+            @click="deleteSelectedObstacle"
+          >
+            删除障碍
+          </n-button>
           <n-button size="tiny" secondary @click="zoom(1.25)">＋</n-button>
           <n-button size="tiny" secondary @click="zoom(0.8)">－</n-button>
           <n-button size="tiny" :type="follow ? 'primary' : 'default'" secondary @click="follow = !follow">跟随</n-button>
@@ -344,7 +375,7 @@
         </div>
 
         <transition name="toast">
-          <div v-if="toast" class="toast" :class="toast.type">{{ toast.text }}</div>
+          <div v-if="toast" class="toast" :class="[toast.type, { 'with-replay': historyLength > 2 && !script }]">{{ toast.text }}</div>
         </transition>
 
         <div class="pedals">
@@ -355,7 +386,7 @@
             @pointerdown.prevent="pressPedal(1, $event)"
             @pointerup="releasePedal"
             @pointercancel="releasePedal"
-            @pointerleave="releasePedal"
+            @lostpointercapture="releasePedal"
           >
             ▲ 前进
           </button>
@@ -366,7 +397,7 @@
             @pointerdown.prevent="pressPedal(-1, $event)"
             @pointerup="releasePedal"
             @pointercancel="releasePedal"
-            @pointerleave="releasePedal"
+            @lostpointercapture="releasePedal"
           >
             ▼ 倒车
           </button>
@@ -421,7 +452,12 @@
       </main>
 
       <!-- right panel -->
-      <aside class="vlab-panel vlab-right">
+      <div v-if="showRightPanel" class="vlab-right-backdrop" @click="showRightPanel = false" />
+      <aside class="vlab-panel vlab-right" :class="{ 'is-open': showRightPanel }">
+        <div class="vlab-right-drawer-bar">
+          <strong>几何 · 图层 · 车速</strong>
+          <n-button size="tiny" quaternary @click="showRightPanel = false">关闭</n-button>
+        </div>
         <section class="card">
           <h3>转向几何（当前方向盘）</h3>
           <dl class="metrics">
@@ -501,8 +537,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
-import { ChevronBackOutline } from "@vicons/ionicons5";
-import { NButton, NIcon, NInput, NInputNumber, NSelect, NSlider, NSwitch, NTab, NTabs, NTag } from "naive-ui";
+import { ChevronBackOutline, SearchOutline } from "@vicons/ionicons5";
+import { NButton, NIcon, NInput, NInputNumber, NSelect, NSlider, NSwitch, NTab, NTabs, NTag, useDialog } from "naive-ui";
 import { RouterLink } from "vue-router";
 import SteeringWheel from "./vehicle/SteeringWheel.vue";
 import { normalizeAngle, pointInPolygon, rectPolygon, type ClosestPair, type Vec } from "./vehicle/geometry";
@@ -668,6 +704,47 @@ function loadCustomScene(scene: CustomScene) {
   resetRun();
   fitView();
   showToast(`已载入「${scene.name}」`, "info");
+}
+
+const dialog = useDialog();
+const showRightPanel = ref(false);
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
+}
+
+function confirmClearUserBoxes() {
+  if (!userBoxes.value.length) return;
+  dialog.warning({
+    title: "清空障碍物",
+    content: `确认清空当前场地的 ${userBoxes.value.length} 个自定义障碍物？`,
+    positiveText: "清空",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      userBoxes.value = [];
+      selectedObstacle.value = null;
+      updateDerived();
+    },
+  });
+}
+
+function deleteSelectedObstacle() {
+  if (!selectedObstacle.value) return;
+  userBoxes.value = userBoxes.value.filter((o) => o.id !== selectedObstacle.value);
+  selectedObstacle.value = null;
+  updateDerived();
+}
+
+function confirmDeleteCustomScene(scene: CustomScene) {
+  dialog.warning({
+    title: "删除自定义场景",
+    content: `确认删除场景「${scene.name}」？此操作不可撤销。`,
+    positiveText: "删除",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      deleteCustomScene(scene.id);
+    },
+  });
 }
 
 function deleteCustomScene(id: string) {
@@ -1056,6 +1133,18 @@ function isTypingTarget(target: EventTarget | null) {
 }
 
 function onKeyDown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    if (showHelp.value) {
+      showHelp.value = false;
+      event.preventDefault();
+      return;
+    }
+    if (showRightPanel.value) {
+      showRightPanel.value = false;
+      event.preventDefault();
+      return;
+    }
+  }
   if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
   const code = event.code;
   const driving = ["KeyW", "KeyS", "ArrowUp", "ArrowDown", "KeyA", "KeyD", "ArrowLeft", "ArrowRight", "Space"];
@@ -1084,12 +1173,27 @@ function onBlur() {
 }
 
 function pressPedal(dir: number, event: PointerEvent) {
-  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  const el = event.currentTarget as HTMLElement | null;
+  try {
+    el?.setPointerCapture?.(event.pointerId);
+  } catch {
+    // ignore pointer capture failures on synthetic events
+  }
   if (script.value) stopScript();
   pedal.value = dir;
 }
 
-function releasePedal() {
+function releasePedal(event?: PointerEvent) {
+  if (event) {
+    const el = event.currentTarget as HTMLElement | null;
+    if (el?.hasPointerCapture?.(event.pointerId)) {
+      try {
+        el.releasePointerCapture(event.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+  }
   pedal.value = 0;
 }
 
@@ -1455,7 +1559,11 @@ watch(
       best: JSON.parse(JSON.stringify(bestRecords)),
       customScenes: JSON.parse(JSON.stringify(customScenes.value)),
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // ignore storage quota/privacy errors
+    }
   },
   { deep: true },
 );
@@ -1571,6 +1679,23 @@ function degOf(r: number) {
 
 .vlab-vehicle-select {
   width: 130px;
+}
+
+.vlab-right-toggle {
+  display: none;
+}
+
+.vlab-right-backdrop {
+  display: none;
+}
+
+.vlab-right-drawer-bar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px;
+  font-size: 13px;
+  color: #24384a;
 }
 
 .vlab-body {
@@ -1901,6 +2026,9 @@ function degOf(r: number) {
   background: #26313b;
   color: #fff;
   pointer-events: none;
+  z-index: 8;
+  max-width: calc(100% - 24px);
+  text-align: center;
 }
 
 .toast.danger {
@@ -1929,7 +2057,7 @@ function degOf(r: number) {
 .pedals {
   position: absolute;
   left: 12px;
-  bottom: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1982,7 +2110,7 @@ function degOf(r: number) {
 .wheel-dock {
   position: absolute;
   right: 12px;
-  bottom: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1999,7 +2127,10 @@ function degOf(r: number) {
   position: absolute;
   top: 50px;
   right: 10px;
-  max-width: 420px;
+  max-width: min(420px, calc(100% - 20px));
+  max-height: calc(100% - 64px);
+  overflow-y: auto;
+  z-index: 20;
   background: rgba(255, 255, 255, 0.97);
   border-radius: 10px;
   padding: 12px 16px;
@@ -2107,13 +2238,46 @@ kbd {
   color: #7b8794;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1180px) and (min-width: 761px) {
   .vlab-body {
+    position: relative;
     grid-template-columns: 280px minmax(0, 1fr);
   }
 
+  .vlab-right-toggle {
+    display: inline-flex;
+  }
+
+  .vlab-right-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.28);
+    z-index: 30;
+  }
+
   .vlab-right {
-    display: none;
+    position: fixed;
+    top: var(--vlab-top-height, 56px);
+    right: 0;
+    bottom: 0;
+    width: min(320px, 86vw);
+    z-index: 35;
+    background: #eef2f5;
+    box-shadow: -8px 0 24px rgba(15, 23, 42, 0.16);
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(100%);
+    transition: transform 0.2s ease;
+    pointer-events: none;
+  }
+
+  .vlab-right.is-open {
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+
+  .vlab-right-drawer-bar {
+    display: flex;
   }
 }
 
@@ -2208,27 +2372,28 @@ kbd {
 }
 
 @media (max-width: 760px) {
-  .replay-bar {
-    bottom: auto;
-    top: 46px;
-    max-width: calc(100% - 20px);
-    min-width: 0;
-    width: calc(100% - 20px);
+  .vlab {
+    height: 100dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
-  .vlab {
-    height: auto;
-    min-height: 100dvh;
+  .vlab-home {
+    width: 36px;
+    height: 36px;
   }
 
   .vlab-body {
     display: flex;
     flex-direction: column;
+    flex: none;
   }
 
   .vlab-stage {
     order: -1;
     height: 68dvh;
+    min-height: 380px;
     flex: none;
   }
 
@@ -2246,8 +2411,53 @@ kbd {
   }
 
   .hud {
+    top: 8px;
+    left: 8px;
+    gap: 6px;
+    padding: 5px 8px;
+    font-size: 11px;
     flex-wrap: wrap;
-    max-width: calc(100% - 150px);
+    max-width: calc(100% - 168px);
+    z-index: 4;
+  }
+
+  .view-tools {
+    top: 8px;
+    right: 8px;
+    z-index: 4;
+  }
+
+  .replay-bar {
+    bottom: auto;
+    top: 64px;
+    max-width: calc(100% - 16px);
+    min-width: 0;
+    width: calc(100% - 16px);
+    z-index: 5;
+  }
+
+  .toast {
+    top: 68px;
+    font-size: 12px;
+    padding: 6px 12px;
+  }
+
+  .toast.with-replay {
+    top: 112px;
+  }
+
+  .nudge button,
+  .wheel-quick button,
+  .replay-btn,
+  .replay-resume {
+    min-height: 34px;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+
+  .custom-scene-del {
+    min-width: 34px;
+    min-height: 34px;
   }
 }
 

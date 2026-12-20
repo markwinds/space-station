@@ -1,10 +1,13 @@
 <template>
   <div
     v-if="menu.show && contextTab"
+    ref="menuRef"
     class="ssh-tab-context-menu"
-    :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+    :style="{ left: `${clampedPosition.x}px`, top: `${clampedPosition.y}px` }"
     role="menu"
+    tabindex="-1"
     @pointerdown.stop
+    @keydown="handleMenuKeydown"
   >
     <div class="ssh-tab-context-heading">
       <span class="ssh-status-dot" :class="contextTab.status" />
@@ -50,9 +53,10 @@
 
 <script setup lang="ts">
 import { NButton, NFormItem, NInput, NModal, NSpace } from "naive-ui";
+import { nextTick, reactive, ref, watch } from "vue";
 import { tabTitle, type TerminalTab } from "./sshTypes";
 
-defineProps<{
+const props = defineProps<{
   menu: { show: boolean; x: number; y: number; tabId: string };
   contextTab?: TerminalTab;
   canCloseOthers: boolean;
@@ -68,12 +72,74 @@ const emit = defineEmits<{
   close: [tabId: string];
   "close-others": [tabId: string];
   "close-right": [tabId: string];
+  "close-menu": [];
   "update:renameShow": [value: boolean];
   "update:renameDraft": [value: string];
   "save-rename": [];
 }>();
 
 const dialogStyle = { width: "var(--terminal-dialog-width, min(560px, calc(100vw - 32px)))" };
+const menuRef = ref<HTMLElement | null>(null);
+const clampedPosition = reactive({ x: 8, y: 8 });
+
+function clampMenuToViewport() {
+  const vv = window.visualViewport;
+  const vpLeft = vv?.offsetLeft ?? 0;
+  const vpTop = vv?.offsetTop ?? 0;
+  const vpWidth = vv?.width ?? window.innerWidth;
+  const vpHeight = vv?.height ?? window.innerHeight;
+  const rect = menuRef.value?.getBoundingClientRect();
+  const menuWidth = rect?.width || 202;
+  const menuHeight = rect?.height || 260;
+  const pad = 8;
+  const maxLeft = Math.max(vpLeft + pad, vpLeft + vpWidth - menuWidth - pad);
+  const maxTop = Math.max(vpTop + pad, vpTop + vpHeight - menuHeight - pad);
+  clampedPosition.x = Math.round(Math.max(vpLeft + pad, Math.min(props.menu.x, maxLeft)));
+  clampedPosition.y = Math.round(Math.max(vpTop + pad, Math.min(props.menu.y, maxTop)));
+}
+
+function getEnabledMenuItems(): HTMLButtonElement[] {
+  if (!menuRef.value) return [];
+  return Array.from(menuRef.value.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'));
+}
+
+function handleMenuKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    emit("close-menu");
+    return;
+  }
+  const items = getEnabledMenuItems();
+  if (!items.length) return;
+  const activeIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    items[(activeIndex + 1 + items.length) % items.length]?.focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    items[(activeIndex - 1 + items.length) % items.length]?.focus();
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    items[0]?.focus();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    items[items.length - 1]?.focus();
+  }
+}
+
+watch(
+  () => [props.menu.show, props.menu.x, props.menu.y, props.menu.tabId] as const,
+  async ([visible]) => {
+    if (!visible) return;
+    clampedPosition.x = props.menu.x;
+    clampedPosition.y = props.menu.y;
+    await nextTick();
+    clampMenuToViewport();
+    const first = getEnabledMenuItems()[0];
+    (first ?? menuRef.value)?.focus({ preventScroll: true });
+  },
+);
 </script>
 
 <style scoped>
@@ -139,6 +205,12 @@ const dialogStyle = { width: "var(--terminal-dialog-width, min(560px, calc(100vw
 .ssh-tab-context-menu kbd {
   color: #80919b;
   font: 10px/1 "SFMono-Regular", Consolas, monospace;
+}
+
+@media (hover: none) {
+  .ssh-tab-context-menu kbd {
+    display: none;
+  }
 }
 
 .ssh-tab-context-divider {

@@ -172,7 +172,7 @@
                   :key="habit.id"
                   type="button"
                   class="rhythm-item"
-                  @click="selectedHabitId = habit.id"
+                  @click="openHabitStats(habit.id)"
                 >
                   <div>
                     <i :style="{ background: habit.color }"></i>
@@ -238,15 +238,27 @@
               <span>{{ rangeStart }} 至 {{ rangeEnd }}</span>
             </div>
             <div v-if="trendBuckets.length" class="trend-chart">
-              <div v-for="bucket in trendBuckets" :key="bucket.key" class="trend-column">
+              <button
+                v-for="bucket in trendBuckets"
+                :key="bucket.key"
+                type="button"
+                class="trend-column"
+                :class="{ active: selectedTrendKey === bucket.key }"
+                @click="selectedTrendKey = selectedTrendKey === bucket.key ? '' : bucket.key"
+              >
                 <div class="trend-bars">
                   <i class="build-bar" :style="{ height: `${bucket.buildHeight}%` }" :title="`培养完成率 ${bucket.buildRate}%`"></i>
                   <i class="reduce-bar" :style="{ height: `${bucket.reduceHeight}%` }" :title="`减少行为发生 ${bucket.occurrences} 次`"></i>
                 </div>
                 <span>{{ bucket.showLabel ? bucket.label : "" }}</span>
-              </div>
+              </button>
             </div>
             <div v-else class="section-empty compact">这个时间段还没有数据。</div>
+            <div v-if="selectedTrendBucket" class="trend-inspect-bar">
+              <strong>{{ selectedTrendBucket.key }}</strong>
+              <span>培养完成率 {{ selectedTrendBucket.buildRate }}%</span>
+              <span>减少行为发生 {{ selectedTrendBucket.occurrences }} 次</span>
+            </div>
             <div class="chart-legend"><span><i class="build-dot"></i>培养完成率</span><span><i class="reduce-dot"></i>减少行为发生次数</span></div>
           </section>
 
@@ -314,8 +326,10 @@
               <article v-for="habit in activeHabits" :key="habit.id">
                 <i :style="{ background: habit.color }"></i>
                 <div><strong>{{ habit.title }}</strong><small>{{ habit.kind === 'build' ? scheduleLabel(habit) : `减少行为${habit.alternative ? ` · ${habit.alternative}` : ''}` }}</small></div>
-                <n-button size="small" secondary @click="openEdit(habit)">编辑</n-button>
-                <n-button size="small" quaternary @click="archiveHabit(habit)">归档</n-button>
+                <div class="manage-actions">
+                  <n-button size="small" secondary @click="openEdit(habit)">编辑</n-button>
+                  <n-button size="small" quaternary @click="archiveHabit(habit)">归档</n-button>
+                </div>
               </article>
             </div>
             <p v-else class="section-empty compact">没有正在进行的习惯。</p>
@@ -328,7 +342,10 @@
               <article v-for="habit in archivedHabits" :key="habit.id">
                 <i :style="{ background: habit.color }"></i>
                 <div><strong>{{ habit.title }}</strong><small>历史记录已保留</small></div>
-                <n-button size="small" secondary @click="restoreHabit(habit)">恢复</n-button>
+                <div class="manage-actions">
+                  <n-button size="small" secondary @click="restoreHabit(habit)">恢复</n-button>
+                  <n-button size="small" quaternary type="error" @click="confirmDeleteHabit(habit)">删除</n-button>
+                </div>
               </article>
             </div>
             <p v-else class="section-empty compact">还没有归档习惯。</p>
@@ -493,6 +510,7 @@ import {
   NModal,
   NSelect,
   NSpin,
+  useDialog,
   useMessage,
 } from "naive-ui";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
@@ -505,6 +523,7 @@ import {
   type HabitScheduleMode,
   type HabitState,
 } from "@/api";
+import { createClientId } from "@/utils/id";
 
 type ViewKey = "today" | "stats" | "manage";
 type RangePreset = "7" | "30" | "90" | "month" | "year" | "custom";
@@ -522,6 +541,7 @@ interface HabitStat {
 }
 
 const message = useMessage();
+const dialog = useDialog();
 const colors = ["#47745f", "#3b7190", "#6f5d91", "#a55f48", "#a27c31", "#536575"];
 const viewOptions: { key: ViewKey; label: string }[] = [
   { key: "today", label: "今天" },
@@ -564,6 +584,7 @@ const showEditor = ref(false);
 const editingId = ref("");
 const titleError = ref("");
 const selectedHabitId = ref("");
+const selectedTrendKey = ref("");
 const currentDate = ref(startOfDay(new Date()));
 const today = computed(() => formatDate(currentDate.value));
 const rangePreset = ref<RangePreset>("30");
@@ -588,9 +609,9 @@ const draft = reactive({
 
 let loaded = false;
 let saveTimer: number | undefined;
+let saveStateClearTimer: number | undefined;
 let saving = false;
 let saveAgain = false;
-let originalViewport: string | null = null;
 let clockTimer: number | undefined;
 
 const weekStart = computed(() => formatDate(startOfWeek(currentDate.value)));
@@ -698,6 +719,9 @@ const trendBuckets = computed(() => {
     reduceHeight: Math.round((item.occurrences / maxOccurrences) * 100),
   }));
 });
+const selectedTrendBucket = computed(() =>
+  trendBuckets.value.find((b) => b.key === selectedTrendKey.value) ?? null,
+);
 const heatmapDays = computed(() => safeRangeDates.value.slice(-366).map((date) => ({
   date: formatDate(date),
   monthDay: `${date.getMonth() + 1}/${date.getDate()}`,
@@ -708,7 +732,6 @@ const historyEditorTitle = computed(() => historyEditingHabit.value
   : "补录习惯");
 
 onMounted(() => {
-  lockViewport();
   refreshToday();
   clockTimer = window.setInterval(refreshToday, 60_000);
   document.addEventListener("visibilitychange", refreshToday);
@@ -721,9 +744,12 @@ onBeforeUnmount(() => {
     saveTimer = undefined;
     if (loaded) void persistState();
   }
+  if (saveStateClearTimer !== undefined) {
+    window.clearTimeout(saveStateClearTimer);
+    saveStateClearTimer = undefined;
+  }
   window.clearInterval(clockTimer);
   document.removeEventListener("visibilitychange", refreshToday);
-  unlockViewport();
 });
 
 watch(
@@ -786,7 +812,8 @@ async function persistState() {
       saveAgain = false;
       void persistState();
     } else if (saveState.value === "已保存") {
-      window.setTimeout(() => {
+      window.clearTimeout(saveStateClearTimer);
+      saveStateClearTimer = window.setTimeout(() => {
         if (saveState.value === "已保存") saveState.value = "";
       }, 1400);
     }
@@ -837,7 +864,7 @@ function saveHabit() {
   const existing = state.habits.find((habit) => habit.id === editingId.value);
   const kind = existing?.kind ?? draft.kind;
   const habit: Habit = {
-    id: existing?.id ?? (window.crypto?.randomUUID ? window.crypto.randomUUID() : `habit-${Date.now()}-${Math.random().toString(16).slice(2)}`),
+    id: existing?.id ?? createClientId("habit"),
     title,
     kind,
     color: draft.color,
@@ -849,7 +876,7 @@ function saveHabit() {
           targetPerWeek: draft.scheduleMode === "weeklyTarget" ? draft.targetPerWeek : 1,
         },
     alternative: kind === "reduce" ? draft.alternative.trim() : "",
-    archived: false,
+    archived: existing?.archived ?? false,
     archivedAt: existing?.archivedAt ?? "",
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -871,12 +898,42 @@ function handleHabitMenu(key: string, habit: Habit) {
   }
 }
 
+function openHabitStats(habitId: string) {
+  selectedHabitId.value = habitId;
+  activeView.value = "stats";
+}
+
 function archiveHabit(habit: Habit) {
-  habit.archived = true;
-  habit.archivedAt = today.value;
-  habit.updatedAt = new Date().toISOString();
-  if (selectedHabitId.value === habit.id) selectedHabitId.value = activeHabits.value[0]?.id ?? "";
-  message.info("习惯已归档，历史记录仍会保留");
+  dialog.warning({
+    title: "归档习惯",
+    content: `确定要归档「${habit.title}」吗？归档后历史记录仍会保留，可随时在“管理”中恢复。`,
+    positiveText: "确认归档",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      habit.archived = true;
+      habit.archivedAt = today.value;
+      habit.updatedAt = new Date().toISOString();
+      if (selectedHabitId.value === habit.id) selectedHabitId.value = activeHabits.value[0]?.id ?? "";
+      message.info("习惯已归档，历史记录仍会保留");
+    },
+  });
+}
+
+function confirmDeleteHabit(habit: Habit) {
+  dialog.warning({
+    title: "永久删除习惯",
+    content: `确定要永久删除已归档习惯「${habit.title}」及其全部历史记录吗？此操作无法撤销。`,
+    positiveText: "永久删除",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      state.habits = state.habits.filter((item) => item.id !== habit.id);
+      state.logs = state.logs.filter((log) => log.habitId !== habit.id);
+      if (selectedHabitId.value === habit.id) {
+        selectedHabitId.value = activeHabits.value[0]?.id ?? state.habits[0]?.id ?? "";
+      }
+      message.success("已永久删除该习惯");
+    },
+  });
 }
 
 function restoreHabit(habit: Habit) {
@@ -947,7 +1004,17 @@ function changeCounter(habitId: string, field: "occurrences" | "replacements", d
 }
 
 function clearToday(habitId: string) {
-  state.logs = state.logs.filter((log) => !(log.habitId === habitId && log.date === today.value));
+  const habit = state.habits.find((item) => item.id === habitId);
+  dialog.warning({
+    title: "清除今日记录",
+    content: `确定要清除「${habit?.title || "该习惯"}」今天的全部计数与确认记录吗？`,
+    positiveText: "确认清除",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      state.logs = state.logs.filter((log) => !(log.habitId === habitId && log.date === today.value));
+      message.info("已清除今日记录");
+    },
+  });
 }
 
 function hasReduceLog(habitId: string) {
@@ -1185,19 +1252,6 @@ function refreshToday() {
   if (formatDate(next) === today.value) return;
   currentDate.value = next;
   if (rangePreset.value !== "custom") setRangePreset(rangePreset.value);
-}
-
-function lockViewport() {
-  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-  if (!viewport) return;
-  originalViewport = viewport.content;
-  viewport.content = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
-}
-
-function unlockViewport() {
-  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-  if (viewport && originalViewport !== null) viewport.content = originalViewport;
-  originalViewport = null;
 }
 
 function formatDate(date: Date) {
@@ -1440,10 +1494,10 @@ function eachDate(start: Date, end: Date) {
 .confirmed-zero { color: #47745f; font-size: 12px; font-weight: 700; }
 .section-empty { padding: 32px 18px; border-radius: 9px; background: #f5f7f6; color: var(--muted); text-align: center; }
 .section-empty.compact { padding: 18px; margin: 0; }
-.rhythm-list, .habit-list { display: grid; }
+.rhythm-list { display: grid; }
 
 .rhythm-item {
-  padding: 11px 0;
+  padding: 11px 4px;
   display: grid;
   gap: 8px;
   border: 0;
@@ -1451,6 +1505,12 @@ function eachDate(start: Date, end: Date) {
   background: transparent;
   color: inherit;
   cursor: pointer;
+  border-radius: 6px;
+  transition: background 120ms ease;
+}
+
+.rhythm-item:hover {
+  background: #f2f6f3;
 }
 
 .rhythm-item:last-child { border-bottom: 0; }
@@ -1461,59 +1521,8 @@ function eachDate(start: Date, end: Date) {
 .progress-track { height: 5px; overflow: hidden; border-radius: 999px; background: #e6ebe8; }
 .progress-track i { height: 100%; display: block; border-radius: inherit; }
 
-.habit-list > button {
-  width: 100%;
-  padding: 10px 5px;
-  display: grid;
-  grid-template-columns: 6px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.habit-list > button.active { background: #f2f6f3; }
-.habit-list > button > i { width: 6px; height: 30px; border-radius: 999px; }
-.habit-list button > span { min-width: 0; display: grid; gap: 2px; }
-.habit-list strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.habit-list small, .habit-list em { color: var(--muted); font-size: 10px; font-style: normal; }
-.history-surface { grid-column: 1 / -1; }
 .history-heading { align-items: center; }
 .history-heading :deep(.n-select) { width: 220px; }
-
-.history-grid {
-  width: 100%;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(14, minmax(44px, 1fr));
-  gap: 6px;
-}
-
-.history-day {
-  min-width: 0;
-  padding: 8px 4px;
-  display: grid;
-  justify-items: center;
-  gap: 4px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fafbfa;
-}
-
-.history-day span, .history-day small { color: var(--muted); font-size: 9px; }
-.history-day strong { font-size: 12px; }
-.history-day i { width: 10px; height: 10px; border-radius: 50%; background: #d9dfdc; }
-.history-day.completed i { background: #4d8767; }
-.history-day.skipped i { background: #abb5b0; }
-.history-day.occurred i { background: #b46b50; }
-.history-day.replaced i { background: #647cab; }
-.history-day.completed { background: #f0f7f3; }
-.history-day.occurred { background: #fbf3ef; }
-.history-day.replaced { background: #f2f4fa; }
 
 .stats-toolbar {
   display: flex;
@@ -1542,19 +1551,21 @@ function eachDate(start: Date, end: Date) {
 .comparison-surface { grid-column: 1 / -1; }
 .surface-note { margin: -8px 0 13px; color: var(--muted); font-size: 11px; }
 .trend-chart { height: 230px; display: flex; align-items: stretch; gap: 5px; overflow-x: auto; }
-.trend-column { min-width: 22px; flex: 1 0 22px; display: grid; grid-template-rows: 1fr auto; gap: 7px; }
+.trend-column { min-width: 22px; flex: 1 0 22px; padding: 2px 0 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; display: grid; grid-template-rows: 1fr auto; gap: 7px; }
+.trend-column:hover, .trend-column.active { background: #f1f6f3; }
 .trend-bars { min-height: 0; display: flex; align-items: flex-end; justify-content: center; gap: 2px; border-bottom: 1px solid var(--line); }
 .trend-bars i { width: min(9px, 42%); min-height: 2px; border-radius: 4px 4px 0 0; }
 .build-bar, .build-dot { background: #4d8767; }
 .reduce-bar, .reduce-dot { background: #b46b50; }
-.trend-column > span { overflow: hidden; color: var(--muted); font-size: 9px; text-align: center; text-overflow: clip; white-space: nowrap; }
+.trend-column > span { overflow: hidden; color: var(--muted); font-size: 10px; text-align: center; text-overflow: clip; white-space: nowrap; }
+.trend-inspect-bar { margin-top: 10px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: #f6f9f7; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; color: var(--ink); }
 .chart-legend { margin-top: 13px; display: flex; flex-wrap: wrap; gap: 16px; color: var(--muted); font-size: 11px; }
 .chart-legend span { display: flex; align-items: center; gap: 6px; }
 .chart-legend i { width: 8px; height: 8px; border-radius: 2px; }
 
-.heatmap-grid { max-height: 246px; display: grid; grid-template-columns: repeat(7, minmax(30px, 1fr)); gap: 5px; overflow-y: auto; }
-.heatmap-day { min-width: 0; min-height: 38px; padding: 4px 2px; display: grid; place-items: center; gap: 3px; border: 1px solid var(--line); border-radius: 6px; background: #fafbfa; cursor: pointer; }
-.heatmap-day span { color: var(--muted); font-size: 8px; }
+.heatmap-grid { max-height: 260px; display: grid; grid-template-columns: repeat(7, minmax(36px, 1fr)); gap: 5px; overflow-y: auto; }
+.heatmap-day { min-width: 0; min-height: 42px; padding: 5px 2px; display: grid; place-items: center; gap: 3px; border: 1px solid var(--line); border-radius: 6px; background: #fafbfa; cursor: pointer; }
+.heatmap-day span { color: var(--muted); font-size: 10px; line-height: 1.1; }
 .heatmap-day i { width: 9px; height: 9px; border-radius: 50%; background: #d9dfdc; }
 .heatmap-day.completed { background: #f0f7f3; }
 .heatmap-day.completed i { background: #4d8767; }
@@ -1581,10 +1592,11 @@ function eachDate(start: Date, end: Date) {
 
 .management-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
 .manage-list { display: grid; }
-.manage-list article { min-width: 0; padding: 12px 4px; display: grid; grid-template-columns: 6px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+.manage-list article { min-width: 0; padding: 12px 4px; display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
 .manage-list article:last-child { border-bottom: 0; }
 .manage-list article > i { width: 6px; height: 34px; border-radius: 999px; }
-.manage-list article > div { min-width: 0; display: grid; gap: 3px; }
+.manage-list article > div:nth-child(2) { min-width: 0; display: grid; gap: 3px; }
+.manage-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .manage-list strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .manage-list small { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .archived-list { opacity: 0.82; }
@@ -1654,8 +1666,6 @@ function eachDate(start: Date, end: Date) {
 @media (max-width: 900px) {
   .habit-dashboard { grid-template-columns: 1fr; }
   .dashboard-side { grid-template-columns: 1fr 1fr; }
-  .history-surface { grid-column: auto; }
-  .history-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
   .stats-toolbar { align-items: stretch; flex-direction: column; }
   .custom-range { justify-content: flex-start; }
   .stats-grid { grid-template-columns: 1fr; }
@@ -1691,16 +1701,11 @@ function eachDate(start: Date, end: Date) {
   .undo-action { grid-column: 1 / -1; justify-self: end; padding: 6px 0; }
   .history-heading { align-items: flex-start; display: grid; }
   .history-heading :deep(.n-select) { width: 100%; }
-  .history-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-  .history-day { padding: 7px 2px; gap: 3px; }
-  .history-day small { overflow: hidden; width: 100%; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
   .range-presets { display: grid; grid-template-columns: repeat(3, 1fr); }
   .custom-range { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; }
   .custom-range input { width: 100%; min-width: 0; }
   .trend-chart { height: 190px; }
   .history-counter-grid { grid-template-columns: 1fr; }
-  .manage-list article { grid-template-columns: 6px minmax(0, 1fr) auto; }
-  .manage-list article :deep(.n-button:last-child) { grid-column: 2 / -1; justify-self: end; }
   .habit-editor { width: calc(100dvw - 12px); max-height: calc(100dvh - 12px); }
   .kind-picker { grid-template-columns: 1fr; }
   .schedule-picker { grid-template-columns: 1fr 1fr; }
@@ -1714,8 +1719,6 @@ function eachDate(start: Date, end: Date) {
   .intro-actions small { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .counter-actions { grid-template-columns: 1fr; }
   .undo-action, .confirm-zero, .confirmed-zero { grid-column: 1; }
-  .history-day span, .history-day small { font-size: 8px; }
-  .history-day strong { font-size: 11px; }
   .schedule-picker { grid-template-columns: 1fr; }
 }
 </style>

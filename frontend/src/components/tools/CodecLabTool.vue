@@ -36,6 +36,9 @@
     <main class="cl-main">
       <header class="cl-topbar">
         <div class="cl-topbar-left">
+          <router-link v-if="isMobile" class="cl-top-home-btn" to="/" title="返回工作台" aria-label="返回工作台">
+            <n-icon size="18"><ChevronBackOutline /></n-icon>
+          </router-link>
           <button
             v-if="isMobile"
             type="button"
@@ -45,11 +48,15 @@
           >
             <n-icon size="18"><MenuOutline /></n-icon>
           </button>
-          <div>
+          <div class="cl-topbar-title">
             <h2>{{ currentModuleMeta.title }}</h2>
             <small>{{ currentModuleMeta.desc }}</small>
           </div>
         </div>
+        <button type="button" class="ss-cmdp-trigger" title="快速搜索工具 (⌘K)" aria-label="快速搜索工具" @click="openCommandPalette">
+          <n-icon size="14"><SearchOutline /></n-icon>
+          <kbd>⌘K</kbd>
+        </button>
       </header>
 
       <div class="cl-scroll">
@@ -141,20 +148,22 @@
                 <div><span>路径</span><code>{{ parsedUrlInfo.pathname }}</code></div>
                 <div v-if="parsedUrlInfo.hash"><span>Hash</span><code>{{ parsedUrlInfo.hash }}</code></div>
               </div>
-              <table v-if="parsedUrlInfo.params.length" class="cl-table">
-                <thead>
-                  <tr><th>参数名</th><th>解码后的值</th><th /></tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(p, idx) in parsedUrlInfo.params" :key="idx">
-                    <td><code>{{ p.key }}</code></td>
-                    <td><code>{{ p.value }}</code></td>
-                    <td class="cl-td-act">
-                      <button type="button" class="cl-link-btn" @click="copyText(p.value)">复制</button>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+              <div v-if="parsedUrlInfo.params.length" class="cl-table-scroll">
+                <table class="cl-table">
+                  <thead>
+                    <tr><th>参数名</th><th>解码后的值</th><th /></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(p, idx) in parsedUrlInfo.params" :key="idx">
+                      <td><code>{{ p.key }}</code></td>
+                      <td><code>{{ p.value }}</code></td>
+                      <td class="cl-td-act">
+                        <button type="button" class="cl-link-btn" @click="copyText(p.value)">复制</button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </template>
 
@@ -454,15 +463,15 @@
               <div class="cl-grid-4">
                 <div class="cl-field">
                   <label>HEX（十六进制）</label>
-                  <n-input :value="regHexText" size="small" @update:value="onRegHexInput" />
+                  <n-input :value="regHexDisplay" size="small" @update:value="onRegHexInput" @blur="regHexDraft = null" />
                 </div>
                 <div class="cl-field">
                   <label>UINT32（无符号）</label>
-                  <n-input :value="String(regUint32)" size="small" @update:value="onRegUintInput" />
+                  <n-input :value="regUintDisplay" size="small" @update:value="onRegUintInput" @blur="regUintDraft = null" />
                 </div>
                 <div class="cl-field">
                   <label>INT32（有符号）</label>
-                  <n-input :value="String(regInt32)" size="small" @update:value="onRegIntInput" />
+                  <n-input :value="regIntDisplay" size="small" @update:value="onRegIntInput" @blur="regIntDraft = null" />
                 </div>
                 <div class="cl-field">
                   <label>OCT（八进制）</label>
@@ -616,19 +625,21 @@
                   <n-select v-model:value="splitTargetPrefix" size="tiny" class="cl-fmt-sel" :options="splitPrefixOptions" />
                 </div>
               </div>
-              <table v-if="subnetSplits.length" class="cl-table">
-                <thead>
-                  <tr><th>子网 CIDR</th><th>可用 IP 范围</th><th>广播地址</th><th>主机数</th></tr>
-                </thead>
-                <tbody>
-                  <tr v-for="row in subnetSplits" :key="row.cidr">
-                    <td><code>{{ row.cidr }}</code></td>
-                    <td><code>{{ row.range }}</code></td>
-                    <td><code>{{ row.broadcast }}</code></td>
-                    <td><code>{{ row.usableHosts.toLocaleString() }}</code></td>
-                  </tr>
-                </tbody>
-              </table>
+              <div v-if="subnetSplits.length" class="cl-table-scroll">
+                <table class="cl-table">
+                  <thead>
+                    <tr><th>子网 CIDR</th><th>可用 IP 范围</th><th>广播地址</th><th>主机数</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in subnetSplits" :key="row.cidr">
+                      <td><code>{{ row.cidr }}</code></td>
+                      <td><code>{{ row.range }}</code></td>
+                      <td><code>{{ row.broadcast }}</code></td>
+                      <td><code>{{ row.usableHosts.toLocaleString() }}</code></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </template>
         </div>
@@ -638,10 +649,11 @@
 </template>
 
 <script setup lang="ts">
-import { ChevronBackOutline, CopyOutline, MenuOutline } from "@vicons/ionicons5";
+import { ChevronBackOutline, CopyOutline, MenuOutline, SearchOutline } from "@vicons/ionicons5";
 import { NButton, NIcon, NInput, NSelect, useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
+import { writeClipboard } from "@/utils/clipboard";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -785,9 +797,13 @@ const CRON_PRESETS = [
 ];
 
 const message = useMessage();
-const isMobile = ref(false);
+const isMobile = ref(typeof window !== "undefined" && window.innerWidth <= 900);
 const showSidebar = ref(false);
 let mobileMql: MediaQueryList | null = null;
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
+}
 
 const activeModule = ref<LabModuleId>("codec");
 const currentModuleMeta = computed(() => LAB_MODULES.find((m) => m.id === activeModule.value) ?? LAB_MODULES[0]);
@@ -799,19 +815,10 @@ function selectModule(id: LabModuleId) {
 
 async function copyText(text: string) {
   if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
+  if (await writeClipboard(text)) {
     message.success("已复制");
-  } catch {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand("copy");
-    ta.remove();
-    message.success("已复制");
+  } else {
+    message.error("复制失败");
   }
 }
 
@@ -826,6 +833,11 @@ const codecHexUpper = ref(true);
 const codecUrlFull = ref(false);
 
 const parsedUrlInfo = computed(() => parseUrlDetails(codecInput.value));
+
+watch(codecMode, () => {
+  codecOutput.value = "";
+  codecError.value = "";
+});
 
 function runCodecEncode() {
   codecError.value = "";
@@ -884,13 +896,16 @@ const hashError = ref("");
 const hashByteLen = ref(0);
 const hashDigestRows = ref<Array<{ label: string; value: string }>>([]);
 const crcResultRows = ref<Array<{ label: string; value: string }>>([]);
+let hashSeq = 0;
 
 async function recomputeHashes() {
+  const seq = ++hashSeq;
   hashError.value = "";
   let data: Uint8Array;
   try {
     data = hashInputMode.value === "hex" ? parseHexToBytes(hashInput.value) : utf8ToBytes(hashInput.value);
   } catch (e) {
+    if (seq !== hashSeq) return;
     hashError.value = e instanceof Error ? e.message : "输入解析失败";
     hashByteLen.value = 0;
     return;
@@ -905,6 +920,7 @@ async function recomputeHashes() {
     digestBytes("SHA-384", data),
     digestBytes("SHA-512", data),
   ]);
+  if (seq !== hashSeq) return;
 
   const rows: Array<{ label: string; value: string }> = [
     { label: "MD5", value: md5 },
@@ -921,6 +937,7 @@ async function recomputeHashes() {
       hmacBytes("SHA-384", keyBytes, data),
       hmacBytes("SHA-512", keyBytes, data),
     ]);
+    if (seq !== hashSeq) return;
     rows.push(
       { label: "HMAC-SHA256", value: bytesToHex(h256, "", upper) },
       { label: "HMAC-SHA384", value: bytesToHex(h384, "", upper) },
@@ -1012,6 +1029,7 @@ const jwtSignAlg = ref<"HS256" | "HS384" | "HS512">("HS256");
 const jwtError = ref("");
 const decodedJwt = ref<DecodedJwt | null>(null);
 const jwtVerifyStatus = ref<{ text: string; className: string } | null>(null);
+let jwtSeq = 0;
 
 async function fillSampleJwt() {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -1025,6 +1043,7 @@ async function fillSampleJwt() {
 }
 
 async function updateJwtInspection() {
+  const seq = ++jwtSeq;
   jwtError.value = "";
   jwtVerifyStatus.value = null;
   if (!jwtInput.value.trim()) {
@@ -1041,6 +1060,7 @@ async function updateJwtInspection() {
     }
     if (jwtSecret.value) {
       const res = await verifyJwtHmac(jwtInput.value, jwtSecret.value);
+      if (seq !== jwtSeq) return;
       if (!res.supported) {
         jwtVerifyStatus.value = { text: `算法 ${res.alg} 仅支持解析（非 HMAC）`, className: "cl-tag--gray" };
       } else if (res.valid) {
@@ -1050,6 +1070,7 @@ async function updateJwtInspection() {
       }
     }
   } catch (e) {
+    if (seq !== jwtSeq) return;
     decodedJwt.value = null;
     jwtError.value = e instanceof Error ? e.message : "JWT 解析失败";
   }
@@ -1130,8 +1151,21 @@ function formatWeekday(d: Date): string {
 const regUint32 = ref<number>(0x1234abcd >>> 0);
 const regInt32 = computed(() => regUint32.value | 0);
 const regHexText = computed(() => "0x" + regUint32.value.toString(16).padStart(8, "0").toUpperCase());
+const regHexDraft = ref<string | null>(null);
+const regUintDraft = ref<string | null>(null);
+const regIntDraft = ref<string | null>(null);
+const regHexDisplay = computed(() => regHexDraft.value ?? regHexText.value);
+const regUintDisplay = computed(() => regUintDraft.value ?? String(regUint32.value));
+const regIntDisplay = computed(() => regIntDraft.value ?? String(regInt32.value));
+
+function clearRegDrafts() {
+  regHexDraft.value = null;
+  regUintDraft.value = null;
+  regIntDraft.value = null;
+}
 
 function setRegValue(v: number) {
+  clearRegDrafts();
   regUint32.value = v >>> 0;
 }
 
@@ -1140,15 +1174,20 @@ function isBitSet(bit: number): boolean {
 }
 
 function toggleBit(bit: number) {
+  clearRegDrafts();
   regUint32.value = (regUint32.value ^ (1 << bit)) >>> 0;
 }
 
 function bswapReg32() {
+  clearRegDrafts();
   const v = regUint32.value;
   regUint32.value = (((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | ((v >>> 24) & 0xff)) >>> 0;
 }
 
 function onRegHexInput(val: string) {
+  regHexDraft.value = val;
+  regUintDraft.value = null;
+  regIntDraft.value = null;
   const cleaned = val.trim().replace(/^0x/i, "").replace(/[\s_]+/g, "");
   if (!cleaned) {
     regUint32.value = 0;
@@ -1160,7 +1199,14 @@ function onRegHexInput(val: string) {
 }
 
 function onRegUintInput(val: string) {
+  regUintDraft.value = val;
+  regHexDraft.value = null;
+  regIntDraft.value = null;
   const cleaned = val.trim();
+  if (!cleaned) {
+    regUint32.value = 0;
+    return;
+  }
   if (/^\d+$/.test(cleaned)) {
     const n = Number(cleaned);
     if (n >= 0 && n <= 0xffffffff) regUint32.value = n >>> 0;
@@ -1168,7 +1214,11 @@ function onRegUintInput(val: string) {
 }
 
 function onRegIntInput(val: string) {
+  regIntDraft.value = val;
+  regHexDraft.value = null;
+  regUintDraft.value = null;
   const cleaned = val.trim();
+  if (!cleaned || cleaned === "-") return;
   if (/^-?\d+$/.test(cleaned)) {
     const n = Number(cleaned);
     if (n >= -2147483648 && n <= 2147483647) regUint32.value = n >>> 0;
@@ -1212,17 +1262,17 @@ function applyHexToFloat32() {
 // ==================== 7. IP / CIDR ====================
 const cidrInput = ref("192.168.10.25/24");
 const splitTargetPrefix = ref(26);
-const cidrError = ref("");
 
-const cidrInfo = computed(() => {
-  cidrError.value = "";
+const cidrState = computed(() => {
   try {
-    return calculateCidr(cidrInput.value);
+    return { info: calculateCidr(cidrInput.value), error: "" };
   } catch (e) {
-    cidrError.value = e instanceof Error ? e.message : "CIDR 格式无效";
-    return null;
+    return { info: null, error: e instanceof Error ? e.message : "CIDR 格式无效" };
   }
 });
+
+const cidrInfo = computed(() => cidrState.value.info);
+const cidrError = computed(() => cidrState.value.error);
 
 const splitPrefixOptions = computed(() => {
   const base = cidrInfo.value?.prefix ?? 24;
@@ -1279,9 +1329,10 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
-  background: #f1f5f9;
+  background: #ffffff;
   color: #172632;
   overflow: hidden;
+  box-sizing: border-box;
 }
 
 .cl-backdrop {
@@ -1307,6 +1358,7 @@ onBeforeUnmount(() => {
   bottom: 0;
   left: 0;
   padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   transform: translateX(-100%);
   transition: transform 180ms ease;
 }
@@ -1425,6 +1477,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: #f1f5f9;
 }
 
 .cl-topbar {
@@ -1442,6 +1495,11 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1;
+}
+
+.cl-topbar-title {
+  min-width: 0;
 }
 
 .cl-topbar h2 {
@@ -1455,24 +1513,38 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   font-size: 12px;
   color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.cl-menu-btn {
-  width: 32px;
-  height: 32px;
-  display: grid;
+.cl-menu-btn,
+.cl-top-home-btn {
+  width: 34px;
+  height: 34px;
+  display: inline-grid;
   place-items: center;
+  flex: 0 0 auto;
   border: 1px solid #dbe4ee;
   border-radius: 7px;
   background: #f8fafc;
   color: #334155;
+  text-decoration: none;
   cursor: pointer;
+}
+
+.cl-menu-btn:hover,
+.cl-top-home-btn:hover {
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #1d4ed8;
+  background: #eff6ff;
 }
 
 .cl-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 18px 28px;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 18px calc(28px + env(safe-area-inset-bottom, 0px));
 }
 
 .cl-container {
@@ -1535,8 +1607,8 @@ onBeforeUnmount(() => {
 }
 
 .cl-pill-btn.is-active {
-  border-color: #17364b;
-  background: #17364b;
+  border-color: var(--ss-primary, #2563eb);
+  background: var(--ss-primary, #2563eb);
   color: #ffffff;
 }
 
@@ -1979,8 +2051,15 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 
+.cl-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .cl-table {
   width: 100%;
+  min-width: 480px;
   border-collapse: collapse;
   font-size: 12.5px;
 }
@@ -2005,6 +2084,14 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 900px) {
+  .cl-topbar {
+    padding: 9px 12px;
+  }
+
+  .cl-scroll {
+    padding: 12px 12px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+
   .cl-dual-grid,
   .cl-two-col,
   .cl-grid-2,
@@ -2018,6 +2105,53 @@ onBeforeUnmount(() => {
 
   .cl-result-label {
     min-width: 100px;
+  }
+}
+
+@media (max-width: 640px) {
+  .cl-menu-btn,
+  .cl-top-home-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .cl-pill-btn {
+    min-height: 36px;
+    padding: 6px 13px;
+  }
+
+  .cl-preset-chip {
+    min-height: 34px;
+    padding: 5px 11px;
+  }
+
+  .cl-link-btn {
+    min-height: 32px;
+    padding: 0 4px;
+  }
+
+  .cl-copy-mini {
+    width: 34px;
+    height: 34px;
+  }
+
+  .cl-bit-cell {
+    min-height: 38px;
+  }
+
+  .cl-result-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 4px 8px;
+  }
+
+  .cl-result-label {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .cl-result-val {
+    flex: 1 1 calc(100% - 44px);
   }
 }
 </style>

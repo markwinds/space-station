@@ -160,6 +160,9 @@
     <div class="fmt-main">
       <!-- Top Bar (44px, #f1f5f9) -->
       <header class="fmt-topbar">
+        <router-link to="/" class="fmt-top-icon-btn fmt-top-home-btn" title="返回工作台" aria-label="返回工作台">
+          <n-icon size="16"><ChevronBackOutline /></n-icon>
+        </router-link>
         <button
           v-if="!showSidebar"
           type="button"
@@ -225,7 +228,7 @@
             type="button"
             class="fmt-top-btn fmt-top-btn--primary"
             :disabled="!outputText"
-            title="复制结果 (Ctrl/Cmd + Shift + C)"
+            title="复制结果"
             @click="copyOutput"
           >
             复制结果
@@ -243,9 +246,13 @@
             type="button"
             class="fmt-top-btn fmt-top-btn--danger"
             :disabled="!sourceInput && !outputText"
-            @click="clearAll"
+            @click="confirmClearAll"
           >
             清空
+          </button>
+          <button type="button" class="ss-cmdp-trigger" title="快速搜索工具 (⌘K)" aria-label="快速搜索工具" @click="openCommandPalette">
+            <n-icon size="14"><SearchOutline /></n-icon>
+            <kbd>⌘K</kbd>
           </button>
         </div>
       </header>
@@ -355,9 +362,10 @@
 </template>
 
 <script setup lang="ts">
-import { useMessage } from "naive-ui";
+import { ChevronBackOutline, SearchOutline } from "@vicons/ionicons5";
+import { NIcon, useDialog, useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { RouterLink, useRouter } from "vue-router";
 import SidebarToggleIcon from "@/components/common/SidebarToggleIcon.vue";
 import MonacoCodeEditor from "@/components/tools/netdebug/MonacoCodeEditor.vue";
 import { writeClipboard } from "@/utils/clipboard";
@@ -382,6 +390,7 @@ const PREFS_KEY = "space-station:formatter:prefs:v1";
 
 const router = useRouter();
 const message = useMessage();
+const dialog = useDialog();
 
 function loadPrefs() {
   try {
@@ -406,9 +415,9 @@ const language = ref<FormatLanguage>(
   FORMAT_LANGUAGES.some((l) => l.id === saved?.language) ? (saved?.language as FormatLanguage) : "json",
 );
 const mode = ref<"pretty" | "minify">("pretty");
-const indentStyle = ref<IndentStyle>(
-  saved?.indentStyle === "4" || saved?.indentStyle === "tab" ? (saved.indentStyle as IndentStyle) : "2",
-);
+const initialIndent: IndentStyle =
+  saved?.indentStyle === "4" || saved?.indentStyle === "tab" ? (saved.indentStyle as IndentStyle) : "2";
+const indentStyle = ref<IndentStyle>(language.value === "yaml" && initialIndent === "tab" ? "2" : initialIndent);
 const sqlKeywordCase = ref<SqlKeywordCase>(
   saved?.sqlKeywordCase === "lower" || saved?.sqlKeywordCase === "preserve"
     ? (saved.sqlKeywordCase as SqlKeywordCase)
@@ -474,9 +483,12 @@ watch([language, indentStyle, sqlKeywordCase, sortJsonKeys, autoFormat, wordWrap
   }
 });
 
+let formatDebounceTimer = 0;
+
 watch(
   [sourceInput, language, mode, indentStyle, sqlKeywordCase, sortJsonKeys],
   () => {
+    window.clearTimeout(formatDebounceTimer);
     if (!sourceInput.value.trim()) {
       outputText.value = "";
       parseError.value = "";
@@ -486,7 +498,10 @@ watch(
       return;
     }
     if (autoFormat.value) {
-      runFormatNow();
+      formatDebounceTimer = window.setTimeout(() => {
+        formatDebounceTimer = 0;
+        runFormatNow();
+      }, 200);
     }
   },
 );
@@ -497,6 +512,10 @@ function languageLabel(id: FormatLanguage): string {
 
 function goHome() {
   router.push("/");
+}
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
 }
 
 function selectLanguage(id: FormatLanguage) {
@@ -517,6 +536,8 @@ function toggleSplitLayout() {
 }
 
 function runFormatNow() {
+  window.clearTimeout(formatDebounceTimer);
+  formatDebounceTimer = 0;
   outputLangOverride.value = null;
   outputActionLabel.value = "";
   const res = formatCode(language.value, sourceInput.value, mode.value, {
@@ -721,10 +742,28 @@ function downloadOutput() {
   a.href = url;
   a.download = `formatted-${Date.now()}.${meta.ext}`;
   a.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function confirmClearAll() {
+  if (sourceInput.value.length > 200) {
+    dialog.warning({
+      title: "清空内容",
+      content: `当前输入区包含 ${sourceInput.value.length} 个字符，确定要清空全部输入和输出吗？`,
+      positiveText: "清空",
+      negativeText: "取消",
+      onPositiveClick: () => {
+        clearAll();
+      },
+    });
+    return;
+  }
+  clearAll();
 }
 
 function clearAll() {
+  window.clearTimeout(formatDebounceTimer);
+  formatDebounceTimer = 0;
   sourceInput.value = "";
   outputText.value = "";
   parseError.value = "";
@@ -739,10 +778,13 @@ function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+let cleanupResizeListeners: (() => void) | null = null;
+
 function startResize(event: PointerEvent) {
   const container = splitRef.value;
   if (!container) return;
   event.preventDefault();
+  cleanupResizeListeners?.();
   resizing.value = true;
   const rect = container.getBoundingClientRect();
   const horizontal = splitLayout.value === "horizontal";
@@ -754,9 +796,13 @@ function startResize(event: PointerEvent) {
     resizing.value = false;
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
+    cleanupResizeListeners = null;
   };
+  cleanupResizeListeners = onUp;
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
 }
 
 let mobileMql: MediaQueryList | null = null;
@@ -769,11 +815,9 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   const isMod = e.metaKey || e.ctrlKey;
   if (!isMod) return;
   if (e.key === "Enter") {
+    if (document.querySelector(".n-modal-mask, .n-dialog, .cmdp-backdrop, .cmdp-modal")) return;
     e.preventDefault();
     runFormatNow();
-  } else if (e.shiftKey && e.key.toLowerCase() === "c" && outputText.value) {
-    e.preventDefault();
-    copyOutput();
   }
 }
 
@@ -786,6 +830,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.clearTimeout(formatDebounceTimer);
+  cleanupResizeListeners?.();
   mobileMql?.removeEventListener("change", onMobileChange);
   window.removeEventListener("keydown", handleGlobalKeydown);
 });
@@ -835,7 +881,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
   border-bottom: 1px solid rgba(48, 67, 86, 0.1);
 }
 
@@ -901,7 +947,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 10px 16px;
+  padding: 10px 10px calc(16px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1087,11 +1133,11 @@ onBeforeUnmount(() => {
 }
 
 .fmt-topbar {
-  height: 44px;
+  min-height: calc(44px + env(safe-area-inset-top, 0px));
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
+  padding: env(safe-area-inset-top, 0px) 10px 0;
   background: #f1f5f9;
   border-bottom: 1px solid rgba(48, 67, 86, 0.14);
   flex-shrink: 0;
@@ -1109,6 +1155,12 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  text-decoration: none;
+}
+
+.fmt-top-icon-btn:hover {
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #1d4ed8;
 }
 
 .fmt-mode-tabs {
@@ -1304,6 +1356,8 @@ onBeforeUnmount(() => {
 .fmt-split-area.is-stacked {
   flex-direction: column;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .fmt-split-area.is-resizing {
@@ -1411,5 +1465,93 @@ onBeforeUnmount(() => {
 .fmt-split-area.is-vertical > .fmt-splitter > .fmt-splitter-handle {
   width: 36px;
   height: 3px;
+}
+
+@media (max-width: 760px) {
+  .fmt-topbar {
+    min-height: calc(48px + env(safe-area-inset-top, 0px));
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .fmt-top-icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .fmt-mode-tabs {
+    height: auto;
+    align-items: center;
+  }
+
+  .fmt-mtab {
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 7px;
+    border: 1px solid rgba(48, 67, 86, 0.14);
+  }
+
+  .fmt-mtab.active::after {
+    display: none;
+  }
+
+  .fmt-top-controls {
+    width: 100%;
+    margin-left: 0;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .fmt-top-controls::-webkit-scrollbar {
+    display: none;
+  }
+
+  .fmt-top-btn {
+    height: 36px;
+    padding: 0 12px;
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+
+  .fmt-status-strip {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .fmt-pane {
+    padding: 8px;
+  }
+
+  .fmt-split-area.is-stacked .fmt-pane {
+    height: 44dvh;
+    min-height: 220px;
+  }
+
+  .fmt-pane-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .fmt-side-item {
+    min-height: 40px;
+    padding: 8px 10px;
+  }
+
+  .fmt-tool-btn {
+    height: 36px;
+    font-size: 12.5px;
+  }
+
+  .fmt-close-drawer {
+    width: 36px;
+    height: 36px;
+  }
+
+  .fmt-split-area.is-stacked .fmt-pane {
+    height: 42dvh;
+    min-height: 200px;
+  }
 }
 </style>

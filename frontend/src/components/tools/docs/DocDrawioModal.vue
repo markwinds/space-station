@@ -214,7 +214,7 @@ async function handleMessage(event: MessageEvent) {
   } else if (msg.event === "export" && typeof msg.data === "string") {
     await handleExportData(msg.data);
   } else if (msg.event === "exit") {
-    forceClose();
+    handleCloseRequest();
   }
 }
 
@@ -258,8 +258,22 @@ watch(
   },
 );
 
-onMounted(() => window.addEventListener("message", handleMessage));
-onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
+function handleKeydown(event: KeyboardEvent) {
+  if (!props.show || leaveConfirmOpen.value) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    handleCloseRequest();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("message", handleMessage);
+  window.addEventListener("keydown", handleKeydown);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("message", handleMessage);
+  window.removeEventListener("keydown", handleKeydown);
+});
 </script>
 
 <style scoped>
@@ -269,27 +283,25 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
   z-index: 1500;
   width: 100vw;
   height: 100dvh;
-  padding-top: calc(48px + env(safe-area-inset-top, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   background: #ffffff;
   color: #172632;
   box-sizing: border-box;
 }
 
 .drawio-workspace-header {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
+  position: relative;
   z-index: 1505;
-  height: calc(48px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) 14px 0;
+  flex: 0 0 auto;
+  min-height: calc(48px + env(safe-area-inset-top, 0px));
+  padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   border-bottom: 1px solid #dde5ec;
   background: #ffffff;
   box-shadow: 0 2px 10px rgba(24, 39, 51, 0.05);
@@ -367,9 +379,9 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
 
 .drawio-stage {
   position: relative;
+  flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  height: 100%;
   background: #f5f7f9;
 }
 
@@ -408,8 +420,35 @@ onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
 }
 
 @media (max-width: 760px) {
+  .drawio-workspace-header {
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px;
+    gap: 6px 8px;
+  }
+
+  .drawio-header-left {
+    flex: 1 1 auto;
+    gap: 6px;
+  }
+
+  .drawio-back-btn {
+    height: 34px;
+    padding: 0 8px;
+  }
+
+  .drawio-title {
+    font-size: 13px;
+  }
+
   .drawio-offline-tag {
     display: none;
+  }
+
+  .drawio-header-actions {
+    gap: 6px;
+  }
+
+  .drawio-header-actions :deep(.n-button) {
+    min-height: 34px;
   }
 }
 </style>

@@ -243,6 +243,10 @@
             title="显示/隐藏大纲"
             @click="toggleOutline"
           >大纲</button>
+          <button type="button" class="ss-cmdp-trigger" title="快速搜索工具 (⌘K)" aria-label="快速搜索工具" @click="openCommandPalette">
+            <n-icon size="14"><SearchOutline /></n-icon>
+            <kbd>⌘K</kbd>
+          </button>
         </div>
       </header>
 
@@ -362,9 +366,10 @@
 </template>
 
 <script setup lang="ts">
-import { NButton, NDropdown, NInput, NModal, NSelect, useDialog, useMessage } from "naive-ui";
+import { SearchOutline } from "@vicons/ionicons5";
+import { NButton, NDropdown, NIcon, NInput, NModal, NSelect, useDialog, useMessage } from "naive-ui";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import {
   createDoc,
   createDocFolder,
@@ -512,6 +517,7 @@ const searching = ref(false);
 const searchResults = ref<DocSearchResult[]>([]);
 let searchTimer: number | undefined;
 let autosaveTimer: number | undefined;
+let activeSavePromise: Promise<void> | null = null;
 
 const drawioModal = reactive<{
   show: boolean;
@@ -647,13 +653,19 @@ const folderSelectOptions = computed(() => {
   return options;
 });
 
-function goHome() {
-  if (saveState.value === "dirty") {
-    void saveCurrentDoc(false);
+async function goHome() {
+  if (currentDoc.value && saveState.value === "dirty") {
+    await saveCurrentDoc(false);
+  } else if (activeSavePromise) {
+    await activeSavePromise;
   }
   closeMobileDrawers();
   (document.activeElement as HTMLElement | null)?.blur?.();
-  void router.push("/");
+  await router.push("/");
+}
+
+function openCommandPalette() {
+  window.dispatchEvent(new CustomEvent("space-station:open-command-palette"));
 }
 
 async function refreshTree(preserveSelection = true) {
@@ -753,25 +765,33 @@ async function saveCurrentDoc(notify = false) {
   const title = draftTitle.value.trim() || "未命名文档";
   const content = editorRef.value ? editorRef.value.getMarkdown() : draftContent.value;
   saveState.value = "saving";
+  const run = (async () => {
+    try {
+      const updated = await updateDoc({ id: targetId, title, content });
+      if (currentDoc.value?.id === targetId) {
+        currentDoc.value = { ...currentDoc.value, title: updated.title, updatedAt: updated.updatedAt };
+        draftTitle.value = updated.title;
+        saveState.value = "saved";
+      }
+      const idx = docs.value.findIndex((d) => d.id === targetId);
+      if (idx >= 0) {
+        docs.value[idx] = {
+          ...docs.value[idx],
+          title: updated.title,
+          updatedAt: updated.updatedAt,
+        };
+      }
+      if (notify) message.success("文档已保存");
+    } catch (error) {
+      saveState.value = "dirty";
+      message.error(error instanceof Error ? error.message : "保存文档失败");
+    }
+  })();
+  activeSavePromise = run;
   try {
-    const updated = await updateDoc({ id: targetId, title, content });
-    if (currentDoc.value?.id === targetId) {
-      currentDoc.value = { ...currentDoc.value, title: updated.title, updatedAt: updated.updatedAt };
-      draftTitle.value = updated.title;
-      saveState.value = "saved";
-    }
-    const idx = docs.value.findIndex((d) => d.id === targetId);
-    if (idx >= 0) {
-      docs.value[idx] = {
-        ...docs.value[idx],
-        title: updated.title,
-        updatedAt: updated.updatedAt,
-      };
-    }
-    if (notify) message.success("文档已保存");
-  } catch (error) {
-    saveState.value = "dirty";
-    message.error(error instanceof Error ? error.message : "保存文档失败");
+    await run;
+  } finally {
+    if (activeSavePromise === run) activeSavePromise = null;
   }
 }
 
@@ -1051,17 +1071,35 @@ watch(
   },
 );
 
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (currentDoc.value && (saveState.value === "dirty" || saveState.value === "saving")) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+}
+
+onBeforeRouteLeave(async () => {
+  if (currentDoc.value && saveState.value === "dirty") {
+    await saveCurrentDoc(false);
+  } else if (activeSavePromise) {
+    await activeSavePromise;
+  }
+  return true;
+});
+
 onMounted(() => {
   mobileMediaQuery = window.matchMedia("(max-width: 860px)");
   isMobile.value = mobileMediaQuery.matches;
   mobileMediaQuery.addEventListener("change", handleMobileMediaChange);
   window.addEventListener("keydown", handleKeydown);
+  window.addEventListener("beforeunload", handleBeforeUnload);
   void refreshTree(false);
 });
 
 onBeforeUnmount(() => {
   mobileMediaQuery?.removeEventListener("change", handleMobileMediaChange);
   window.removeEventListener("keydown", handleKeydown);
+  window.removeEventListener("beforeunload", handleBeforeUnload);
   if (autosaveTimer !== undefined) window.clearTimeout(autosaveTimer);
   if (searchTimer !== undefined) window.clearTimeout(searchTimer);
   if (currentDoc.value && saveState.value === "dirty") {
@@ -1143,7 +1181,7 @@ onBeforeUnmount(() => {
 
 .docs-home-logo:hover {
   transform: scale(1.04);
-  box-shadow: 0 0 0 2px rgba(44, 122, 123, 0.35);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35);
 }
 
 .docs-home-logo img {
@@ -1245,7 +1283,7 @@ onBeforeUnmount(() => {
 .docs-clear-folder-btn {
   border: 0;
   background: transparent;
-  color: #2c7a7b;
+  color: var(--ss-primary, #2563eb);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -1284,12 +1322,12 @@ onBeforeUnmount(() => {
 }
 
 .docs-tree-row--folder.selected {
-  background: #e6f2f1;
+  background: #eff6ff;
 }
 
 .docs-tree-row--doc.active {
-  background: #dff0ee;
-  color: #145354;
+  background: #dbeafe;
+  color: #1d4ed8;
   font-weight: 600;
 }
 
@@ -1398,8 +1436,8 @@ onBeforeUnmount(() => {
 
 .docs-search-item:hover,
 .docs-search-item.active {
-  border-color: #2c7a7b;
-  background: #f2faf9;
+  border-color: var(--ss-primary, #2563eb);
+  background: #eff6ff;
 }
 
 .docs-search-title {
@@ -1467,9 +1505,9 @@ onBeforeUnmount(() => {
 }
 
 .docs-icon-btn.active {
-  border-color: #b7deda;
-  background: #e6f4f3;
-  color: #1c5b5c;
+  border-color: rgba(37, 99, 235, 0.35);
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .docs-title-input {
@@ -1740,7 +1778,7 @@ onBeforeUnmount(() => {
     left: 0;
     right: 0;
     z-index: 42;
-    height: calc(48px + env(safe-area-inset-top, 0px));
+    height: calc(52px + env(safe-area-inset-top, 0px));
     padding: env(safe-area-inset-top, 0px) 10px 0;
     gap: 8px;
     background: #ffffff;
@@ -1748,21 +1786,37 @@ onBeforeUnmount(() => {
   }
 
   .docs-body {
-    padding-top: calc(48px + env(safe-area-inset-top, 0px));
+    padding-top: calc(52px + env(safe-area-inset-top, 0px));
     box-sizing: border-box;
   }
 
   .docs-header-left {
-    gap: 8px;
+    gap: 6px;
   }
 
   .docs-header-right {
     gap: 6px;
   }
 
+  .docs-home-logo--compact {
+    width: 34px;
+    height: 34px;
+  }
+
   .docs-icon-btn {
-    height: 30px;
-    padding: 0 8px;
+    min-height: 34px;
+    height: 34px;
+    padding: 0 9px;
+  }
+
+  .docs-drawer-close,
+  .docs-row-more-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .docs-header-right :deep(.n-button) {
+    min-height: 34px;
   }
 
   .docs-title-input {
