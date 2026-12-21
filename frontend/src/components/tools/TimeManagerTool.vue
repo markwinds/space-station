@@ -1,5 +1,5 @@
 <template>
-  <div class="time-manager">
+  <div class="time-manager" :style="mobileViewportStyle">
     <section
       v-show="viewMode === 'map'"
       class="tm-canvas-shell"
@@ -244,7 +244,7 @@
         <template #icon><n-icon><CreateOutline /></n-icon></template>
         详情
       </n-button>
-      <n-button v-if="selectedTaskId" size="small" tertiary type="error" @click="confirmDeleteTask(selectedTaskId)">
+      <n-button v-if="selectedTaskId" size="small" tertiary type="error" @click="deleteTask(selectedTaskId)">
         <template #icon><n-icon><TrashOutline /></n-icon></template>
         删除
       </n-button>
@@ -259,7 +259,7 @@
           <template #icon><n-icon><CloseOutline /></n-icon></template>
         </n-button>
       </div>
-      <div class="tm-drawer-body">
+      <div class="tm-drawer-body" @focusin="handleDrawerFocusIn">
         <n-select
           v-model:value="activeFilterId"
           clearable
@@ -343,7 +343,7 @@
           <template #icon><n-icon><CloseOutline /></n-icon></template>
         </n-button>
       </div>
-      <div v-if="selectedTask" class="tm-drawer-body">
+      <div v-if="selectedTask" class="tm-drawer-body" @focusin="handleDrawerFocusIn">
         <div class="tm-task-title-row">
           <n-popover
             v-model:show="iconPickerOpen"
@@ -383,7 +383,7 @@
             ref="taskTitleInput"
             :value="selectedTask.title"
             placeholder="任务标题"
-            @update:value="updateTask(selectedTask.id, { title: $event })"
+            @update:value="updateTaskTitle(selectedTask.id, $event)"
           />
         </div>
         <button
@@ -430,7 +430,7 @@
             :value="selectedTask.notes"
             type="textarea"
             placeholder="备注"
-            @update:value="updateTask(selectedTask.id, { notes: $event })"
+            @update:value="updateTaskNotes(selectedTask.id, $event)"
           />
         </div>
       </div>
@@ -554,7 +554,7 @@ import {
   SettingsOutline,
   TrashOutline,
 } from "@vicons/ionicons5";
-import MindElixir, { RIGHT, type MindElixirData, type MindElixirInstance, type NodeObj } from "mind-elixir";
+import MindElixir, { RIGHT, type MindElixirData, type MindElixirInstance, type NodeObj, type Topic } from "mind-elixir";
 import "mind-elixir/style.css";
 import {
   NButton,
@@ -722,6 +722,7 @@ const dialog = useDialog();
 const suppressMindSync = ref(false);
 const skipNextMindRefresh = ref(false);
 const canvasPointerStart = ref<{ x: number; y: number } | null>(null);
+const mobileViewportStyle = ref<Record<string, string>>({});
 let loaded = false;
 let saving = false;
 let saveAgain = false;
@@ -731,6 +732,8 @@ let pendingFocusTaskId: string | null = null;
 let saveTimer = 0;
 let searchFocusTimer = 0;
 let initialScaleFrame = 0;
+let mobileViewportFrame = 0;
+let drawerFocusTimer = 0;
 let completionEffectId = 0;
 let completionEffectTimer = 0;
 
@@ -822,6 +825,10 @@ const calendarDays = computed(() => {
 
 onMounted(async () => {
   lockPageViewport();
+  updateMobileViewport();
+  window.addEventListener("resize", scheduleMobileViewportUpdate, { passive: true });
+  window.visualViewport?.addEventListener("resize", scheduleMobileViewportUpdate, { passive: true });
+  window.visualViewport?.addEventListener("scroll", scheduleMobileViewportUpdate, { passive: true });
   try {
     const remote = await fetchTimeManagerState();
     Object.assign(state, normalizeState(remote));
@@ -843,7 +850,12 @@ onBeforeUnmount(() => {
   mind.value?.destroy();
   window.clearTimeout(searchFocusTimer);
   window.clearTimeout(completionEffectTimer);
+  window.clearTimeout(drawerFocusTimer);
   window.cancelAnimationFrame(initialScaleFrame);
+  window.cancelAnimationFrame(mobileViewportFrame);
+  window.removeEventListener("resize", scheduleMobileViewportUpdate);
+  window.visualViewport?.removeEventListener("resize", scheduleMobileViewportUpdate);
+  window.visualViewport?.removeEventListener("scroll", scheduleMobileViewportUpdate);
   unlockPageViewport();
 });
 
@@ -959,6 +971,26 @@ function initMind() {
     const selected = nodes.at(-1);
     selectedTaskId.value = selected?.id === rootId.value ? null : selected?.id ?? null;
   });
+  const rawBeginEdit = mind.value.beginEdit?.bind(mind.value);
+  if (rawBeginEdit) {
+    mind.value.beginEdit = async (el?: Topic) => {
+      const targetEl = el ?? mind.value?.currentNode;
+      const nodeId = targetEl?.nodeObj?.id;
+      if (isMobileViewport() && nodeId) {
+        if (nodeId === rootId.value) {
+          boardMenuOpen.value = true;
+          startBoardRename(nodeId);
+          return;
+        }
+        selectedTaskId.value = nodeId;
+        openTaskEditor();
+        await nextTick();
+        focusTaskTitle();
+        return;
+      }
+      await rawBeginEdit(el);
+    };
+  }
   const rawUndo = mind.value.undo?.bind(mind.value);
   if (rawUndo) {
     mind.value.undo = () => {
@@ -1246,6 +1278,48 @@ function updateTask(id: string, patch: Partial<TimeManagerTask>) {
   Object.assign(task, patch, { updatedAt: new Date().toISOString() });
 }
 
+function updateTaskTitle(id: string, title: string) {
+  const task = state.tasks.find((item) => item.id === id);
+  if (!task) {
+    return;
+  }
+  if (!isFiltered.value && mind.value && viewMode.value === "map") {
+    const topic = findTopic(id);
+    if (topic?.nodeObj && topic.text) {
+      skipNextMindRefresh.value = true;
+      task.title = title;
+      task.updatedAt = new Date().toISOString();
+      topic.nodeObj.topic = title;
+      topic.text.textContent = title;
+      mind.value.linkDiv();
+      return;
+    }
+  }
+  updateTask(id, { title });
+}
+
+function updateTaskNotes(id: string, notes: string) {
+  const task = state.tasks.find((item) => item.id === id);
+  if (!task) {
+    return;
+  }
+  if (!isFiltered.value && mind.value && viewMode.value === "map") {
+    const topic = findTopic(id);
+    if (topic?.nodeObj) {
+      skipNextMindRefresh.value = true;
+      task.notes = notes;
+      task.updatedAt = new Date().toISOString();
+      topic.nodeObj.note = notes;
+      const meta = (topic.nodeObj as NodeObj<TaskNodeMeta>).metadata;
+      if (meta) {
+        meta.notes = notes;
+      }
+      return;
+    }
+  }
+  updateTask(id, { notes });
+}
+
 function chooseTaskIcon(icon: string) {
   if (!selectedTask.value) {
     return;
@@ -1294,22 +1368,6 @@ function playTaskCompletionEffect(taskId: string) {
   completionEffectTimer = window.setTimeout(() => {
     completionEffect.value = null;
   }, 720);
-}
-
-function confirmDeleteTask(id: string) {
-  const task = state.tasks.find((item) => item.id === id);
-  if (!task) return;
-  const subCount = descendantIds(id).length;
-  const label = task.title.trim() || "未命名任务";
-  dialog.warning({
-    title: "删除任务",
-    content: subCount > 0 ? `确定删除「${label}」及其 ${subCount} 个子任务吗？` : `确定删除任务「${label}」吗？`,
-    positiveText: "删除",
-    negativeText: "取消",
-    onPositiveClick: () => {
-      deleteTask(id);
-    },
-  });
 }
 
 function deleteTask(id: string) {
@@ -2217,6 +2275,63 @@ function findTopic(id: string) {
     return mind.value?.findEle(id);
   } catch {
     return null;
+  }
+}
+
+function isMobileViewport() {
+  return window.innerWidth <= 760 || window.matchMedia("(pointer: coarse)").matches;
+}
+
+function updateMobileViewport() {
+  mobileViewportFrame = 0;
+  const vv = window.visualViewport;
+  if (!vv || !isMobileViewport()) {
+    mobileViewportStyle.value = {};
+    return;
+  }
+  const layoutHeight = window.innerHeight || document.documentElement.clientHeight;
+  const keyboardInset = Math.max(0, Math.round(layoutHeight - (vv.height + vv.offsetTop)));
+  const keyboardOpen = keyboardInset > 40 || layoutHeight - vv.height > 120;
+  mobileViewportStyle.value = {
+    "--tm-vv-height": `${Math.max(1, Math.round(vv.height))}px`,
+    "--tm-keyboard-inset": `${keyboardInset}px`,
+    "--tm-drawer-safe-bottom": keyboardOpen ? "0px" : "env(safe-area-inset-bottom, 0px)",
+  };
+  if (keyboardOpen) {
+    ensureFocusedDrawerFieldVisible();
+  }
+}
+
+function scheduleMobileViewportUpdate() {
+  window.cancelAnimationFrame(mobileViewportFrame);
+  mobileViewportFrame = window.requestAnimationFrame(updateMobileViewport);
+}
+
+function ensureFocusedDrawerFieldVisible() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) {
+    return;
+  }
+  if (!active.closest(".tm-drawer-body")) {
+    return;
+  }
+  window.clearTimeout(drawerFocusTimer);
+  drawerFocusTimer = window.setTimeout(() => {
+    active.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, 80);
+}
+
+function handleDrawerFocusIn(event: FocusEvent) {
+  if (!isMobileViewport()) {
+    return;
+  }
+  const target = event.target;
+  if (target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+    scheduleMobileViewportUpdate();
+    window.clearTimeout(drawerFocusTimer);
+    drawerFocusTimer = window.setTimeout(() => {
+      target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }, 150);
   }
 }
 
@@ -3259,8 +3374,8 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
     left: 0;
     z-index: 44;
     width: auto;
-    max-height: min(76dvh, 640px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    max-height: min(76dvh, calc(var(--tm-vv-height, 100dvh) - 64px - env(safe-area-inset-top, 0px)), 640px);
+    padding-bottom: var(--tm-drawer-safe-bottom, env(safe-area-inset-bottom, 0px));
     border-right: 0;
     border-bottom: 0;
     border-left: 0;
@@ -3270,7 +3385,15 @@ const palette = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2
 
   .tm-drawer.open,
   .tm-drawer--right.open {
+    bottom: var(--tm-keyboard-inset, 0px);
     transform: translateY(0);
+  }
+
+  .time-manager :deep(input),
+  .time-manager :deep(textarea),
+  .time-manager :deep(.n-input__input-el),
+  .time-manager :deep(.n-input__textarea-el) {
+    font-size: 16px;
   }
 
   .tm-detail-toggle {

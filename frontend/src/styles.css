@@ -50,6 +50,19 @@ input {
   font: inherit;
 }
 
+/* Remove redundant same-color border overlay on solid Naive UI buttons so rounded corners
+   don't double-blend anti-aliased pixels into faceted corners on 1080p (1x DPR) displays. */
+:where(
+  .n-button--primary-type,
+  .n-button--info-type,
+  .n-button--success-type,
+  .n-button--warning-type,
+  .n-button--error-type
+):not(.n-button--ghost):not(.n-button--dashed)
+  > :where(.n-button__border, .n-button__state-border) {
+  border: none !important;
+}
+
 .app-shell {
   min-height: 100%;
   overflow-x: clip;
