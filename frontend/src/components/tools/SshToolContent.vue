@@ -25,22 +25,29 @@
 
     <main class="ssh-workspace" :class="{ 'is-composer-open': showMobileCommandPanel && terminalSettings.showCommandComposer }">
       <div class="ssh-tabs">
-        <div class="ssh-tab-list" @wheel="handleTabListWheel" @dragover.prevent="handleTabListDragOver">
-          <router-link class="ssh-collapsed-home" to="/" aria-label="返回首页" title="返回首页">
-            <img src="/pwa-icon-192.png" alt="Space Station" />
-          </router-link>
-          <n-button class="ssh-sidebar-expand" quaternary size="small" title="展开主机侧栏" @click="expandSidebar">
-            <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
-            主机
-          </n-button>
-          <n-button class="ssh-mobile-hosts" quaternary size="small" @click="openMobileHostList">
-            <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
-            主机
-          </n-button>
+        <router-link class="ssh-collapsed-home" to="/" aria-label="返回首页" title="返回首页">
+          <img src="/pwa-icon-192.png" alt="Space Station" />
+        </router-link>
+        <n-button class="ssh-sidebar-expand" quaternary size="small" title="展开主机侧栏" @click="expandSidebar">
+          <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
+          主机
+        </n-button>
+        <n-button class="ssh-mobile-hosts" quaternary size="small" @click="openMobileHostList">
+          <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
+          主机
+        </n-button>
+        <terminal-tab-bar-scroll
+          :items="sshTabPickerItems"
+          :active-id="activeTabId"
+          list-class="ssh-tab-list"
+          @select="activateTab"
+          @close="closeTab"
+        >
           <button
             v-for="tab in tabs"
             :key="tab.id"
             type="button"
+            :data-tab-id="tab.id"
             class="ssh-tab"
             :class="{
               active: tab.id === activeTabId,
@@ -50,8 +57,10 @@
             }"
             :style="terminalSplit.tabStyle(tab.id)"
             draggable="true"
-            :title="`${tabTitle(tab)} · 双击重命名，右键查看更多操作`"
+            :title="`${tabTitle(tab)} · 双击重命名，中键关闭，右键查看更多操作`"
             @click="activateTab(tab.id)"
+            @mousedown.middle.prevent
+            @auxclick.middle.prevent="closeTab(tab.id)"
             @dblclick.prevent="openRenameTab(tab)"
             @contextmenu.prevent="openTabContextMenu($event, tab.id)"
             @dragstart="handleTabDragStart($event, tab.id)"
@@ -75,7 +84,7 @@
               <n-icon size="14"><CloseOutline /></n-icon>
             </span>
           </button>
-        </div>
+        </terminal-tab-bar-scroll>
         <div class="ssh-tab-actions">
           <button
             type="button"
@@ -521,6 +530,7 @@ import TerminalSettingsModal from "../terminal/TerminalSettingsModal.vue";
 import TerminalSnippetsModal from "../terminal/TerminalSnippetsModal.vue";
 import TerminalSpecialKeyBar from "../terminal/TerminalSpecialKeyBar.vue";
 import TerminalSplitButton from "../terminal/TerminalSplitButton.vue";
+import TerminalTabBarScroll, { type TerminalTabPickerItem } from "../terminal/TerminalTabBarScroll.vue";
 import WebTerminal from "../terminal/WebTerminal.vue";
 import { attachTerminalClipboard } from "../terminal/terminalClipboard";
 import {
@@ -599,6 +609,15 @@ const credentials = ref<SshCredentialProfile[]>([]);
 const proxies = ref<SshProxyProfile[]>([]);
 const tabs = ref<TerminalTab[]>([]);
 const activeTabId = ref("");
+const sshTabPickerItems = computed<TerminalTabPickerItem[]>(() =>
+  tabs.value.map((tab) => ({
+    id: tab.id,
+    title: tabTitle(tab),
+    subtitle: tab.host.host ? `${tab.host.username ? `${tab.host.username}@` : ""}${tab.host.host}:${tab.host.port}` : "",
+    status: tab.status,
+    pinned: tab.pinned,
+  })),
+);
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId.value));
 const activePane = ref<"terminal" | "sftp" | "monitor">("terminal");
 const sideBySidePane = ref(localStorage.getItem("space-station:ssh-side-by-side") !== "false");
@@ -1772,21 +1791,6 @@ function handleTabDragStart(event: DragEvent, id: string) {
   }
 }
 
-function handleTabListWheel(event: WheelEvent) {
-  const element = event.currentTarget as HTMLElement;
-  if (element.scrollWidth <= element.clientWidth || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-  event.preventDefault();
-  element.scrollLeft += event.deltaY;
-}
-
-function handleTabListDragOver(event: DragEvent) {
-  const element = event.currentTarget as HTMLElement;
-  const bounds = element.getBoundingClientRect();
-  const edgeSize = Math.min(48, bounds.width / 4);
-  if (event.clientX < bounds.left + edgeSize) element.scrollLeft -= 18;
-  else if (event.clientX > bounds.right - edgeSize) element.scrollLeft += 18;
-}
-
 function handleTabDrop(event: DragEvent, targetId: string) {
   const sourceId = draggedTabId.value || event.dataTransfer?.getData("text/plain") || "";
   if (!sourceId || sourceId === targetId) return;
@@ -2281,7 +2285,7 @@ function disposeTab(tab: TerminalTab) {
 .ssh-app--sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
 .ssh-app--sidebar-collapsed :deep(.ssh-sidebar) { display: none; }
 .ssh-workspace { position: relative; min-width: 0; min-height: 0; display: grid; grid-template-rows: 42px minmax(0, 1fr); }
-.ssh-tabs { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; border-bottom: 1px solid #27313a; background: #151a1f; overflow: hidden; }
+.ssh-tabs { min-width: 0; display: flex; align-items: stretch; border-bottom: 1px solid #27313a; background: #151a1f; overflow: hidden; }
 .ssh-tabs :deep(.n-button--secondary) { color: #e4edf2; background: #34434e; border-color: #536570; }
 .ssh-tabs :deep(.n-button--secondary:not(.n-button--disabled):hover) { color: #101418; background: #9bc7c4; border-color: #9bc7c4; }
 .ssh-tabs :deep(.n-button--secondary:not(.n-button--disabled):focus) { color: #ffffff; background: #3a4b55; border-color: #78909d; }
@@ -2291,12 +2295,13 @@ function disposeTab(tab: TerminalTab) {
 .ssh-tabs :deep(.terminal-split-button) { width: 30px; min-width: 30px; height: 30px; padding: 0; }
 .ssh-tab-list { min-width: 0; display: flex; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .ssh-tab-list::-webkit-scrollbar, .ssh-tab-actions::-webkit-scrollbar { display: none; }
-.ssh-tab-actions { max-width: 70vw; padding: 0 4px; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; background: #151a1f; box-shadow: -8px 0 12px #101418aa; }
+.ssh-tab-actions { flex: 0 0 auto; max-width: 70vw; padding: 0 4px; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; background: #151a1f; box-shadow: -8px 0 12px #101418aa; }
 .ssh-mobile-hosts { display: none; }
 .ssh-collapsed-home {
   display: none;
   width: 28px;
   height: 28px;
+  margin-left: 6px;
   margin-right: 4px;
   align-self: center;
   flex: 0 0 auto;
@@ -2427,9 +2432,9 @@ function disposeTab(tab: TerminalTab) {
   .ssh-workspace { box-sizing: border-box; width: 100%; height: 100%; grid-template-rows: calc(42px + env(safe-area-inset-top, 0px)) minmax(0, 1fr); padding-bottom: env(safe-area-inset-bottom, 0px); }
   .ssh-workspace.is-composer-open { padding-bottom: 0; }
   .ssh-search-bar { top: calc(47px + env(safe-area-inset-top, 0px)); }
-  .ssh-tabs { grid-template-columns: minmax(0, 1fr) auto; padding-top: env(safe-area-inset-top, 0px); background: #151a1f; box-sizing: border-box; }
-  .ssh-tab-list .ssh-tab:not(.active) { display: none; }
-  .ssh-tab-list .ssh-tab.active { min-width: 0; max-width: none; flex: 1; }
+  .ssh-tabs { padding-top: env(safe-area-inset-top, 0px); background: #151a1f; box-sizing: border-box; }
+  .ssh-tabs .ssh-tab:not(.active) { display: none; }
+  .ssh-tabs .ssh-tab.active { min-width: 0; max-width: none; flex: 1; }
   .ssh-tab-close { min-width: 30px; min-height: 30px; }
   .ssh-tab-actions { max-width: none; padding-right: max(4px, env(safe-area-inset-right, 0px)); box-shadow: none; }
   .ssh-mobile-hosts {

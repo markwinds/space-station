@@ -166,48 +166,71 @@ function escapeForLog(text) {
 }
 
 function parseChallengeLine(line, allowShort) {
-  const challenge = line.replace(/^#?[ \t]*/, "").trim();
-  if (challenge.length < 20 || challenge.length > 2048 || /\s/.test(challenge)) return "";
-  if (allowShort) {
+  const trimmed = line.replace(/^#?[ \t]*/, "").trim();
+  if (trimmed.length < 20) return "";
+  if (allowShort && !/\s/.test(trimmed)) {
     // 旧设备使用固定 20 字符挑战串；兼容旧提示符在固定长度挑战串后附带的单个分隔字符。
-    if (challenge.length === 20) return challenge;
-    if (challenge.length === 21) return challenge.slice(0, 20);
+    if (trimmed.length === 20) return trimmed;
+    if (trimmed.length === 21) return trimmed.slice(0, 20);
   }
   const minBase64Length = allowShort ? 24 : 64;
   if (
-    challenge.length >= minBase64Length &&
-    challenge.length % 4 === 0 &&
-    /^[A-Za-z0-9+/]+={0,2}$/.test(challenge)
+    trimmed.length >= minBase64Length &&
+    trimmed.length <= 2048 &&
+    trimmed.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)
   ) {
-    return challenge;
+    return trimmed;
+  }
+  // 兼容同行前面粘了提示符或未换行日志，从行尾提取高置信度长 Base64 挑战串。
+  const tailMatch = trimmed.match(/(?:^|[\s:#>\]])([A-Za-z0-9+/]{64,2048}={0,2})$/);
+  if (tailMatch && tailMatch[1].length % 4 === 0) {
+    return tailMatch[1];
   }
   return "";
 }
 
+function findPromptIndex(cleaned) {
+  // 优先匹配末尾独立的 Password(:) 提示符；也兼容 Password: 后紧跟异步设备日志的场景。
+  const endMatch = cleaned.match(/(?:^|\r?\n|\r)Password:?\s*$/);
+  if (endMatch && typeof endMatch.index === "number") return endMatch.index;
+
+  const regex = /(?:^|\r?\n|\r)Password:[ \t]*/g;
+  let lastIndex = -1;
+  let match;
+  while ((match = regex.exec(cleaned)) !== null) {
+    lastIndex = match.index;
+  }
+  // 仅当 Password: 出现在缓冲区尾部较近位置时才触发，避免回扫陈旧历史。
+  if (lastIndex >= 0 && cleaned.length - lastIndex <= 1024) {
+    return lastIndex;
+  }
+  return -1;
+}
+
 function detectChallenge(buffer) {
   const cleaned = stripTerminalControl(buffer);
-  const promptMatch = cleaned.match(/(?:^|\n)Password:?\s*$/);
-  if (!promptMatch) return "";
+  const promptIndex = findPromptIndex(cleaned);
+  if (promptIndex < 0) return "";
 
-  const beforePrompt = cleaned.slice(0, promptMatch.index);
+  const beforePrompt = cleaned.slice(0, promptIndex);
   if (!beforePrompt) return "";
-  const lines = beforePrompt.split(/\r*\n/);
+  const lines = beforePrompt.split(/\r\n|\n|\r/);
 
-  // 忽略 Password 前可能出现的空行，先检查紧邻的非空行（兼容旧设备 20/21 字符挑战串）。
+  // 忽略 Password 前可能出现的空行。
   let idx = lines.length - 1;
   while (idx >= 0 && !lines[idx].trim()) idx -= 1;
   if (idx < 0) return "";
 
-  const adjacent = parseChallengeLine(lines[idx], true);
-  if (adjacent) return adjacent;
-
-  // 若设备在挑战串与 Password: 之间异步插队打印了日志，向前最多回溯 8 行查找长 Base64 挑战串。
+  // 优先在最近 9 行中匹配高置信度长 Base64 挑战串，避免紧邻的短日志抢先命中旧 20/21 字符规则。
   const lowerBound = Math.max(0, idx - 8);
-  for (let i = idx - 1; i >= lowerBound; i -= 1) {
-    const candidate = parseChallengeLine(lines[i], false);
-    if (candidate) return candidate;
+  for (let i = idx; i >= lowerBound; i -= 1) {
+    const longCandidate = parseChallengeLine(lines[i], false);
+    if (longCandidate) return longCandidate;
   }
-  return "";
+
+  // 未找到长 Base64 挑战串时，回退检查紧邻非空行是否符合旧设备 20/21 字符挑战串。
+  return parseChallengeLine(lines[idx], true);
 }
 
 async function loadLoginPage() {
@@ -365,14 +388,22 @@ async function onTerminalData(event) {
   const cleanedBuffer = stripTerminalControl(state.buffered);
   const challenge = detectChallenge(cleanedBuffer);
   if (!challenge || state.inFlight) {
-    if (!challenge && !state.inFlight && /(?:^|\n)Password:?\s*$/i.test(cleanedBuffer)) {
-      const now = Date.now();
-      if (now - state.lastMissLogAt >= 3000) {
-        state.lastMissLogAt = now;
-        space.log(
-          "warn",
-          `检测到 Password 提示符但未匹配到挑战串: tail=${escapeForLog(state.buffered.slice(-240))}`,
-        );
+    if (!challenge && !state.inFlight) {
+      const promptIndex = findPromptIndex(cleanedBuffer);
+      if (promptIndex >= 0) {
+        const now = Date.now();
+        if (now - state.lastMissLogAt >= 3000) {
+          state.lastMissLogAt = now;
+          const prevLines = cleanedBuffer
+            .slice(0, promptIndex)
+            .split(/\r\n|\n|\r/)
+            .filter((line) => line.trim());
+          const prevLine = prevLines.length ? prevLines[prevLines.length - 1] : "";
+          space.log(
+            "warn",
+            `检测到 Password 提示符但未匹配到挑战串: prevLen=${prevLine.length} prevHead=${escapeForLog(prevLine.slice(0, 80))} tail=${escapeForLog(state.buffered.slice(-240))}`,
+          );
+        }
       }
     }
     sessions.set(event.sessionId, state);

@@ -56,11 +56,18 @@
           <template #icon><n-icon><SidebarToggleIcon collapsed /></n-icon></template>
           串口
         </n-button>
-        <div class="serial-tab-list">
+        <terminal-tab-bar-scroll
+          :items="serialTabPickerItems"
+          :active-id="activeViewId"
+          list-class="serial-tab-list"
+          @select="activateView"
+          @close="closeView"
+        >
           <button
             v-for="view in views"
             :key="view.id"
             type="button"
+            :data-tab-id="view.id"
             class="serial-tab"
             :class="{
               active: view.id === activeViewId,
@@ -69,7 +76,10 @@
             }"
             :style="terminalSplit.tabStyle(view.id)"
             draggable="true"
+            :title="`${view.title} · 中键关闭`"
             @click="activateView(view.id)"
+            @mousedown.middle.prevent
+            @auxclick.middle.prevent="closeView(view.id)"
             @dragstart="handleViewDragStart($event, view.id)"
             @dragend="finishViewDrag"
           >
@@ -88,7 +98,7 @@
               <n-icon :size="14"><CloseOutline /></n-icon>
             </span>
           </button>
-        </div>
+        </terminal-tab-bar-scroll>
         <button
           type="button"
           class="ss-cmdp-trigger ss-cmdp-trigger--dark serial-cmdp-trigger serial-desktop-actions"
@@ -399,6 +409,7 @@ import TerminalSettingsModal from "../terminal/TerminalSettingsModal.vue";
 import TerminalSnippetsModal from "../terminal/TerminalSnippetsModal.vue";
 import TerminalSpecialKeyBar from "../terminal/TerminalSpecialKeyBar.vue";
 import TerminalSplitButton from "../terminal/TerminalSplitButton.vue";
+import TerminalTabBarScroll, { type TerminalTabPickerItem } from "../terminal/TerminalTabBarScroll.vue";
 import WebTerminal from "../terminal/WebTerminal.vue";
 import { attachTerminalClipboard } from "../terminal/terminalClipboard";
 import {
@@ -492,6 +503,17 @@ const tcpDraft = reactive<TcpTargetDraft>({ name: "", host: "", port: 8899, note
 const sessions = reactive(new Map<string, SerialSession>());
 const views = reactive<SerialView[]>([]);
 const activeViewId = ref("");
+const serialTabPickerItems = computed<TerminalTabPickerItem[]>(() =>
+  views.map((view) => {
+    const session = sessionFor(view);
+    return {
+      id: view.id,
+      title: view.title,
+      subtitle: session ? locationText(session.location) : "",
+      status: session?.status || "closed",
+    };
+  }),
+);
 const activeView = computed(() => views.find((view) => view.id === activeViewId.value));
 const activeSession = computed(() => activeView.value ? sessions.get(activeView.value.sessionKey) : undefined);
 
@@ -2240,8 +2262,8 @@ onBeforeUnmount(() => {
   }
   .serial-mobile-menu:focus-visible { outline: 2px solid #b9d9d7; outline-offset: 1px; }
   .serial-tabs { padding-top: env(safe-area-inset-top); min-height: calc(46px + env(safe-area-inset-top)); }
-  .serial-tab-list .serial-tab:not(.active) { display: none; }
-  .serial-tab-list .serial-tab.active { min-width: 0; max-width: none; flex: 1; }
+  .serial-tabs .serial-tab:not(.active) { display: none; }
+  .serial-tabs .serial-tab.active { min-width: 0; max-width: none; flex: 1; }
   .serial-tab-close { min-width: 30px; min-height: 30px; }
   .serial-cmdp-trigger { display: none !important; }
   .serial-tab-actions .serial-location, .serial-tab-actions > button:not(.serial-mobile-more), .serial-desktop-actions, .serial-status-label, .serial-renderer { display: none; }
