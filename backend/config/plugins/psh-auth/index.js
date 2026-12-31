@@ -165,18 +165,49 @@ function escapeForLog(text) {
   });
 }
 
+function parseChallengeLine(line, allowShort) {
+  const challenge = line.replace(/^#?[ \t]*/, "").trim();
+  if (challenge.length < 20 || challenge.length > 2048 || /\s/.test(challenge)) return "";
+  if (allowShort) {
+    // 旧设备使用固定 20 字符挑战串；兼容旧提示符在固定长度挑战串后附带的单个分隔字符。
+    if (challenge.length === 20) return challenge;
+    if (challenge.length === 21) return challenge.slice(0, 20);
+  }
+  const minBase64Length = allowShort ? 24 : 64;
+  if (
+    challenge.length >= minBase64Length &&
+    challenge.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(challenge)
+  ) {
+    return challenge;
+  }
+  return "";
+}
+
 function detectChallenge(buffer) {
   const cleaned = stripTerminalControl(buffer);
-  const match = cleaned.match(/(?:^|\n)#?[ \t]*([^\r\n]{20,2048})\r*\nPassword:?\s*$/);
-  if (!match) return "";
+  const promptMatch = cleaned.match(/(?:^|\n)Password:?\s*$/);
+  if (!promptMatch) return "";
 
-  const challenge = match[1].trim();
-  // 旧设备使用固定 20 字符挑战串；新设备发送较长的 Base64 二进制载荷。
-  if (challenge.length === 20) return challenge;
-  // 兼容旧提示符在固定长度挑战串后附带的单个分隔字符。
-  if (challenge.length === 21) return challenge.slice(0, 20);
-  if (challenge.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(challenge)) return "";
-  return challenge;
+  const beforePrompt = cleaned.slice(0, promptMatch.index);
+  if (!beforePrompt) return "";
+  const lines = beforePrompt.split(/\r*\n/);
+
+  // 忽略 Password 前可能出现的空行，先检查紧邻的非空行（兼容旧设备 20/21 字符挑战串）。
+  let idx = lines.length - 1;
+  while (idx >= 0 && !lines[idx].trim()) idx -= 1;
+  if (idx < 0) return "";
+
+  const adjacent = parseChallengeLine(lines[idx], true);
+  if (adjacent) return adjacent;
+
+  // 若设备在挑战串与 Password: 之间异步插队打印了日志，向前最多回溯 8 行查找长 Base64 挑战串。
+  const lowerBound = Math.max(0, idx - 8);
+  for (let i = idx - 1; i >= lowerBound; i -= 1) {
+    const candidate = parseChallengeLine(lines[i], false);
+    if (candidate) return candidate;
+  }
+  return "";
 }
 
 async function loadLoginPage() {
@@ -354,6 +385,7 @@ async function onTerminalData(event) {
     return;
   }
   state.inFlight = true;
+  state.buffered = "";
   state.lastChallenge = challenge;
   state.lastAttemptAt = now;
   sessions.set(event.sessionId, state);
