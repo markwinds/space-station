@@ -385,6 +385,10 @@ async function onTerminalData(event) {
     lastMissLogAt: 0,
   };
   state.buffered = (state.buffered + event.data).slice(-4096);
+  if (!state.buffered.includes("Password")) {
+    sessions.set(event.sessionId, state);
+    return;
+  }
   const cleanedBuffer = stripTerminalControl(state.buffered);
   const challenge = detectChallenge(cleanedBuffer);
   if (!challenge || state.inFlight) {

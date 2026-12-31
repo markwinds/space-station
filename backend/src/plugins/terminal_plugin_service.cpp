@@ -111,8 +111,9 @@ struct PluginEvent
     std::shared_ptr<std::promise<void>> completion;
 };
 
-constexpr std::size_t kMaximumQueuedOutputEvents = 512;
+constexpr std::size_t kMaximumQueuedOutputEvents = 2048;
 constexpr std::size_t kMaximumQueuedOutputBytes = 4 * 1024 * 1024;
+constexpr std::size_t kMaximumCoalescedOutputBytes = 64 * 1024;
 
 struct EventQueue
 {
@@ -121,6 +122,8 @@ struct EventQueue
     std::deque<PluginEvent> events;
     std::size_t queued_output_events = 0;
     std::size_t queued_output_bytes = 0;
+    std::size_t dropped_output_events = 0;
+    std::chrono::steady_clock::time_point last_drop_log_at{};
     bool accepting = true;
 };
 
@@ -854,6 +857,12 @@ class TerminalPluginService::Impl
             queue = queue_;
         }
         if (!queue) return false;
+        bool should_log_drop = false;
+        std::size_t dropped_now = 0;
+        std::size_t dropped_bytes_now = 0;
+        std::size_t total_dropped_events = 0;
+        std::size_t queued_events_snapshot = 0;
+        std::size_t queued_bytes_snapshot = 0;
         {
             std::lock_guard lock(queue->mutex);
             if (!queue->accepting) return false;
@@ -864,21 +873,69 @@ class TerminalPluginService::Impl
             else if (event.type == PluginEvent::Type::Output)
             {
                 const auto incoming_bytes = event.data.size();
-                while (queue->queued_output_events >= kMaximumQueuedOutputEvents ||
-                       (queue->queued_output_bytes > 0 &&
-                        queue->queued_output_bytes + incoming_bytes > kMaximumQueuedOutputBytes))
+                while (queue->queued_output_bytes > 0 &&
+                       queue->queued_output_bytes + incoming_bytes > kMaximumQueuedOutputBytes)
                 {
                     auto oldest = std::find_if(queue->events.begin(), queue->events.end(), [](const PluginEvent& item) {
                         return item.type == PluginEvent::Type::Output;
                     });
                     if (oldest == queue->events.end()) break;
+                    dropped_bytes_now += oldest->data.size();
+                    ++dropped_now;
                     queue->queued_output_bytes -= oldest->data.size();
                     --queue->queued_output_events;
                     queue->events.erase(oldest);
                 }
-                queue->queued_output_bytes += incoming_bytes;
-                ++queue->queued_output_events;
-                queue->events.push_back(std::move(event));
+
+                // 合并同一会话尚未消费的尾部 Output 分片，避免串口高频小包打爆事件队列并减少 UTF-8 跨分片截断。
+                bool coalesced = false;
+                for (auto it = queue->events.rbegin(); it != queue->events.rend(); ++it)
+                {
+                    if (it->type == PluginEvent::Type::Reload) break;
+                    if (it->session.id != event.session.id) continue;
+                    if (it->type == PluginEvent::Type::Output &&
+                        it->data.size() + incoming_bytes <= kMaximumCoalescedOutputBytes)
+                    {
+                        it->data.append(event.data);
+                        queue->queued_output_bytes += incoming_bytes;
+                        coalesced = true;
+                    }
+                    break;
+                }
+
+                if (!coalesced)
+                {
+                    while (queue->queued_output_events >= kMaximumQueuedOutputEvents)
+                    {
+                        auto oldest = std::find_if(queue->events.begin(), queue->events.end(), [](const PluginEvent& item) {
+                            return item.type == PluginEvent::Type::Output;
+                        });
+                        if (oldest == queue->events.end()) break;
+                        dropped_bytes_now += oldest->data.size();
+                        ++dropped_now;
+                        queue->queued_output_bytes -= oldest->data.size();
+                        --queue->queued_output_events;
+                        queue->events.erase(oldest);
+                    }
+                    queue->queued_output_bytes += incoming_bytes;
+                    ++queue->queued_output_events;
+                    queue->events.push_back(std::move(event));
+                }
+
+                if (dropped_now > 0)
+                {
+                    queue->dropped_output_events += dropped_now;
+                    const auto now = std::chrono::steady_clock::now();
+                    if (queue->last_drop_log_at == std::chrono::steady_clock::time_point{} ||
+                        now - queue->last_drop_log_at >= std::chrono::seconds(5))
+                    {
+                        queue->last_drop_log_at = now;
+                        should_log_drop = true;
+                        total_dropped_events = queue->dropped_output_events;
+                        queued_events_snapshot = queue->queued_output_events;
+                        queued_bytes_snapshot = queue->queued_output_bytes;
+                    }
+                }
             }
             else
             {
@@ -886,6 +943,16 @@ class TerminalPluginService::Impl
             }
         }
         queue->condition.notify_one();
+        if (should_log_drop)
+        {
+            const auto warning =
+                "Terminal plugin output queue overflow: dropped_events=" + std::to_string(dropped_now) +
+                " dropped_bytes=" + std::to_string(dropped_bytes_now) +
+                " total_dropped_events=" + std::to_string(total_dropped_events) +
+                " queued_events=" + std::to_string(queued_events_snapshot) +
+                " queued_bytes=" + std::to_string(queued_bytes_snapshot);
+            logW(warning.c_str());
+        }
         return true;
     }
 

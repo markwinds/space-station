@@ -158,6 +158,38 @@ Aud3/R/DsOR1gzjlTQIDAQAB
         });
         assert(completed);
     }
+
+    // 验证高频小分片（超过旧 512 队列上限）会合并而不丢失中间字节。
+    service.SavePlugin("split-marker", manifest, R"(
+      const buffers = new Map();
+      function onTerminalData(event) {
+        const next = (buffers.get(event.sessionId) || "") + event.data;
+        buffers.set(event.sessionId, next);
+        if (next.endsWith("END")) {
+          space.terminal.write(`LEN:${next.length}\n`);
+          buffers.set(event.sessionId, "");
+        }
+      }
+    )");
+    std::string burst_written;
+    service.RegisterSession("session-burst", "serial", "/dev/ttyUSB0", [&](std::string data) {
+        {
+            std::lock_guard lock(mutex);
+            burst_written += data;
+        }
+        condition.notify_all();
+    });
+    const std::string burst_payload = std::string(3000, 'A') + "END";
+    for (std::size_t i = 0; i < burst_payload.size(); ++i)
+    {
+        service.OnOutput("session-burst", burst_payload.substr(i, 1));
+    }
+    {
+        std::unique_lock lock(mutex);
+        const auto completed = condition.wait_for(lock, 5s, [&] { return burst_written == "LEN:3003\n"; });
+        assert(completed);
+    }
+    service.UnregisterSession("session-burst");
     service.UnregisterSession("session-ssh");
     service.UnregisterSession("session-browser");
     service.UnregisterSession("session-1");
