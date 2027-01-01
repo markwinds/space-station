@@ -77,10 +77,23 @@ PY_EOF
     ;;
   *)
     cat <<'EOF'
-ESP32-C3 红外固件快捷工具：
-  esp-flash              编译并烧录固件到已连接的 ESP32-C3（自动识别串口）
-  esp-mon                打开 115200 交互式串口终端（可输入 help/show/set 等）
-  esp-cmd "<命令>"       单次发送一条串口命令并打印回显（如 esp-cmd "show"）
+ESP32-C3 红外固件快捷工具（v1.2.0，自动识别 /dev/cu.usbmodem*）：
+  esp-help               显示本帮助信息
+  esp-flash              编译并烧录固件到已连接的 ESP32-C3
+  esp-mon                打开 115200 交互式串口终端（Ctrl-C 退出）
+  esp-cmd "<命令>"       单次发送一条串口命令并打印回显
+
+常用串口命令（配合 esp-cmd 或在 esp-mon 内输入）：
+  help                                    查看 ESP32 内置串口帮助
+  show                                    查看 Wi-Fi/服务器/在线状态/心跳/证书
+  set wifi <ssid> <password>              设置 Wi-Fi 并重连
+  set ssid <ssid> / set pass <password>   分别设置（支持含空格的名称/密码）
+  set server <host> [port] [path]         修改远程服务器地址
+  set device <id> [name]                  修改设备 ID 与网页显示名称
+  set heartbeat <interval_s> [timeout_s]  修改心跳间隔与超时（建议 <=20s）
+  set cert / set key                      在 esp-mon 中多行粘贴新 PEM 证书/私钥
+  test gree [heat|cool|off] [temp] [yap0f|yaw1f|ybofb]  本地测试格力红外发射
+  reconnect / reset / reboot              重连 / 恢复默认 / 重启
 EOF
     ;;
 esac
