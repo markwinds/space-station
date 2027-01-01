@@ -4042,8 +4042,9 @@ void HttpServer::RegisterRoutes()
                 callback(JsonResponse({
                     {"ok", true},
                     {"devices", ir_device_websocket_controller_ ? ir_device_websocket_controller_->ListDevices()
-                                                                : nlohmann::json::array()},
-                    {"remotes", ir_service_.ListRemotes()},
+                                                                : ir_service_.ListSavedDevices()},
+                    {"templates", ir_service_.ListTemplates()},
+                    {"bindings", ir_service_.ListBindings()},
                     {"logs", ir_service_.ListLogs(limit)},
                 }));
             }
@@ -4054,15 +4055,16 @@ void HttpServer::RegisterRoutes()
         },
         {drogon::Get});
 
+    // --- Shared Remote Templates ---
     drogon::app().registerHandler(
-        "/api/tools/ir/remotes",
+        "/api/tools/ir/templates",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback)) return;
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback)) return;
             try
             {
-                callback(JsonResponse({{"ok", true}, {"remote", ir_service_.CreateRemote(body)}}));
+                callback(JsonResponse({{"ok", true}, {"template", ir_service_.CreateTemplate(body)}}));
             }
             catch (const std::invalid_argument& error)
             {
@@ -4076,7 +4078,7 @@ void HttpServer::RegisterRoutes()
         {drogon::Post});
 
     drogon::app().registerHandler(
-        "/api/tools/ir/remotes/{1}",
+        "/api/tools/ir/templates/{1}",
         [this](const drogon::HttpRequestPtr& req,
                std::function<void(const drogon::HttpResponsePtr&)>&& callback,
                const std::string& id) {
@@ -4085,7 +4087,7 @@ void HttpServer::RegisterRoutes()
             {
                 try
                 {
-                    ir_service_.DeleteRemote(id);
+                    ir_service_.DeleteTemplate(id);
                     callback(JsonResponse({{"ok", true}}));
                 }
                 catch (const std::exception& error)
@@ -4098,7 +4100,7 @@ void HttpServer::RegisterRoutes()
             if (!ParseJsonBody(req, body, callback)) return;
             try
             {
-                callback(JsonResponse({{"ok", true}, {"remote", ir_service_.UpdateRemote(id, body)}}));
+                callback(JsonResponse({{"ok", true}, {"template", ir_service_.UpdateTemplate(id, body)}}));
             }
             catch (const std::invalid_argument& error)
             {
@@ -4112,7 +4114,7 @@ void HttpServer::RegisterRoutes()
         {drogon::Put, drogon::Delete});
 
     drogon::app().registerHandler(
-        "/api/tools/ir/remotes/{1}/buttons",
+        "/api/tools/ir/templates/{1}/buttons",
         [this](const drogon::HttpRequestPtr& req,
                std::function<void(const drogon::HttpResponsePtr&)>&& callback,
                const std::string& id) {
@@ -4121,7 +4123,7 @@ void HttpServer::RegisterRoutes()
             if (!ParseJsonBody(req, body, callback)) return;
             try
             {
-                callback(JsonResponse({{"ok", true}, {"remote", ir_service_.AddCustomButton(id, body)}}));
+                callback(JsonResponse({{"ok", true}, {"template", ir_service_.AddTemplateButton(id, body)}}));
             }
             catch (const std::invalid_argument& error)
             {
@@ -4135,15 +4137,15 @@ void HttpServer::RegisterRoutes()
         {drogon::Post});
 
     drogon::app().registerHandler(
-        "/api/tools/ir/remotes/{1}/buttons/{2}",
+        "/api/tools/ir/templates/{1}/buttons/{2}",
         [this](const drogon::HttpRequestPtr& req,
                std::function<void(const drogon::HttpResponsePtr&)>&& callback,
-               const std::string& remote_id,
+               const std::string& template_id,
                const std::string& button_id) {
             if (!RequireSecureRequest(req, callback)) return;
             try
             {
-                callback(JsonResponse({{"ok", true}, {"remote", ir_service_.DeleteCustomButton(remote_id, button_id)}}));
+                callback(JsonResponse({{"ok", true}, {"template", ir_service_.DeleteTemplateButton(template_id, button_id)}}));
             }
             catch (const std::invalid_argument& error)
             {
@@ -4156,6 +4158,104 @@ void HttpServer::RegisterRoutes()
         },
         {drogon::Delete});
 
+    // --- Device <-> Template Many-to-Many Bindings ---
+    drogon::app().registerHandler(
+        "/api/tools/ir/bindings",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                auto binding = ir_service_.BindTemplateToDevice(
+                    body.value("deviceMac", std::string{}),
+                    body.value("templateId", std::string{}),
+                    body.value("customName", std::string{}));
+                callback(JsonResponse({{"ok", true}, {"binding", std::move(binding)}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/bindings/copy-state",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto src_id = body.value("sourceBindingId", std::string{});
+                const auto dst_id = body.value("targetBindingId", std::string{});
+                const bool also_send = body.value("send", false);
+                auto updated = ir_service_.CopyBindingState(src_id, dst_id);
+                nlohmann::json send_res;
+                if (also_send && ir_device_websocket_controller_)
+                {
+                    send_res = ir_device_websocket_controller_->SendCommand(
+                        updated.value("deviceMac", std::string{}),
+                        {
+                            {"type", "ac"},
+                            {"protocol", updated.value("protocol", std::string{"gree"})},
+                            {"state", updated["state"]},
+                        });
+                }
+                callback(JsonResponse({{"ok", true}, {"binding", std::move(updated)}, {"sendResult", std::move(send_res)}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/bindings/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            if (req->method() == drogon::Delete)
+            {
+                try
+                {
+                    ir_service_.DeleteBinding(id);
+                    callback(JsonResponse({{"ok", true}}));
+                }
+                catch (const std::exception& error)
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+                }
+                return;
+            }
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"binding", ir_service_.UpdateBinding(id, body)}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Put, drogon::Delete});
+
     drogon::app().registerHandler(
         "/api/tools/ir/send",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
@@ -4165,30 +4265,27 @@ void HttpServer::RegisterRoutes()
             try
             {
                 std::string device_id = body.value("deviceId", std::string{});
-                const std::string remote_id = body.value("remoteId", std::string{});
+                const std::string binding_id = body.value("bindingId", std::string{});
                 const std::string cmd_type = body.value("type", std::string{});
 
-                nlohmann::json updated_remote;
+                nlohmann::json updated_binding;
                 nlohmann::json wire_cmd = body;
-                wire_cmd.erase("remoteId");
+                wire_cmd.erase("bindingId");
                 wire_cmd.erase("deviceId");
 
-                if (!remote_id.empty())
+                if (!binding_id.empty())
                 {
-                    auto remote = ir_service_.GetRemote(remote_id);
-                    if (!remote.is_null())
+                    auto binding = ir_service_.GetBinding(binding_id);
+                    if (!binding.is_null())
                     {
-                        if (device_id.empty())
-                        {
-                            device_id = remote.value("deviceId", std::string{});
-                        }
+                        if (device_id.empty()) device_id = binding.value("deviceMac", std::string{});
                         if (cmd_type == "ac" && body.contains("state") && body["state"].is_object())
                         {
-                            updated_remote = ir_service_.UpdateAcState(remote_id, body["state"]);
+                            updated_binding = ir_service_.UpdateBindingAcState(binding_id, body["state"]);
                             wire_cmd = {
                                 {"type", "ac"},
-                                {"protocol", updated_remote.value("protocol", std::string{"gree"})},
-                                {"state", updated_remote["state"]},
+                                {"protocol", updated_binding.value("protocol", std::string{"gree"})},
+                                {"state", updated_binding["state"]},
                             };
                         }
                     }
@@ -4197,10 +4294,7 @@ void HttpServer::RegisterRoutes()
                 auto send_result = ir_device_websocket_controller_
                                        ? ir_device_websocket_controller_->SendCommand(device_id, wire_cmd)
                                        : nlohmann::json{{"ok", false}, {"message", "IR WebSocket 未初始化"}};
-                if (!updated_remote.is_null())
-                {
-                    send_result["remote"] = updated_remote;
-                }
+                if (!updated_binding.is_null()) send_result["binding"] = updated_binding;
                 const auto status = send_result.value("ok", false) ? drogon::k200OK : drogon::k503ServiceUnavailable;
                 callback(JsonResponse(send_result, status));
             }
@@ -4274,6 +4368,20 @@ void HttpServer::RegisterRoutes()
                std::function<void(const drogon::HttpResponsePtr&)>&& callback,
                const std::string& device_id) {
             if (!RequireSecureRequest(req, callback)) return;
+            if (req->method() == drogon::Delete)
+            {
+                try
+                {
+                    if (ir_device_websocket_controller_) ir_device_websocket_controller_->DeleteDevice(device_id);
+                    else ir_service_.DeleteDevice(device_id);
+                    callback(JsonResponse({{"ok", true}}));
+                }
+                catch (const std::exception& error)
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+                }
+                return;
+            }
             nlohmann::json body;
             if (!ParseJsonBody(req, body, callback)) return;
             try
@@ -4293,7 +4401,7 @@ void HttpServer::RegisterRoutes()
                 callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
             }
         },
-        {drogon::Put});
+        {drogon::Put, drogon::Delete});
 
     drogon::app().registerHandler(
         "/api/tools/ir/logs",

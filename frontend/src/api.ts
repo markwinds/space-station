@@ -2801,7 +2801,7 @@ export async function sendWatchdogTestAlert(
   }
 }
 
-// --- Generic IR Remote ---
+// --- Generic IR Remote (v2 Many-to-Many) ---
 
 export type IrAcMode = "auto" | "cool" | "dry" | "fan" | "heat";
 export type IrAcFan = "auto" | "low" | "mid" | "high" | "1" | "2" | "3" | "4" | "5";
@@ -2831,12 +2831,29 @@ export interface IrCustomButton {
   timings?: number[];
 }
 
-export interface IrRemoteProfile {
+export interface IrRemoteTemplate {
   id: string;
   name: string;
   kind: "ac" | "custom";
   protocol: string;
-  deviceId: string;
+  model: string;
+  buttons: IrCustomButton[];
+  isBuiltin: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IrDeviceBinding {
+  id: string;
+  deviceMac: string;
+  templateId: string;
+  customName: string;
+  name: string;
+  templateName: string;
+  kind: "ac" | "custom";
+  protocol: string;
+  model: string;
   state: IrAcState;
   buttons: IrCustomButton[];
   sortOrder: number;
@@ -2851,12 +2868,13 @@ export interface IrDeviceInfo {
   firmware: string;
   ip: string;
   rssi: number;
-  irTxPin: number;
-  irRxPin: number;
+  irTxPin?: number;
+  irRxPin?: number;
   hasRx: boolean;
   learnMode: boolean;
   online: boolean;
-  connectedAt: string;
+  sortOrder?: number;
+  connectedAt?: string;
   lastSeenAt: string;
 }
 
@@ -2871,17 +2889,21 @@ export interface IrLogEntry {
 
 export interface IrCapturePayload {
   protocol: string;
+  kind?: "ac" | "key" | "raw";
   code?: string;
   bits?: number;
   freqKhz?: number;
   timings?: number[];
   description?: string;
+  decodedBy?: string;
+  acState?: IrAcState;
 }
 
 export async function fetchIrState(limit = 80): Promise<{
   ok: boolean;
   devices: IrDeviceInfo[];
-  remotes: IrRemoteProfile[];
+  templates: IrRemoteTemplate[];
+  bindings: IrDeviceBinding[];
   logs: IrLogEntry[];
 }> {
   try {
@@ -2892,63 +2914,101 @@ export async function fetchIrState(limit = 80): Promise<{
   }
 }
 
-export async function createIrRemote(payload: {
+export async function createIrTemplate(payload: {
   name: string;
   kind: "ac" | "custom";
   protocol: string;
-  deviceId?: string;
-}): Promise<{ ok: boolean; remote: IrRemoteProfile }> {
+  model?: string;
+}): Promise<{ ok: boolean; template: IrRemoteTemplate }> {
   try {
-    const { data } = await axios.post("/api/tools/ir/remotes", payload);
+    const { data } = await axios.post("/api/tools/ir/templates", payload);
     return data;
   } catch (error) {
-    throw new Error(extractAxiosErrorMessage(error, "创建遥控器失败"));
+    throw new Error(extractAxiosErrorMessage(error, "创建遥控器模板失败"));
   }
 }
 
-export async function updateIrRemote(
+export async function updateIrTemplate(
   id: string,
-  payload: Partial<Pick<IrRemoteProfile, "name" | "protocol" | "deviceId" | "state" | "buttons">>,
-): Promise<{ ok: boolean; remote: IrRemoteProfile }> {
+  payload: Partial<Pick<IrRemoteTemplate, "name" | "protocol" | "model" | "buttons">>,
+): Promise<{ ok: boolean; template: IrRemoteTemplate }> {
   try {
-    const { data } = await axios.put(`/api/tools/ir/remotes/${encodeURIComponent(id)}`, payload);
+    const { data } = await axios.put(`/api/tools/ir/templates/${encodeURIComponent(id)}`, payload);
     return data;
   } catch (error) {
-    throw new Error(extractAxiosErrorMessage(error, "更新遥控器失败"));
+    throw new Error(extractAxiosErrorMessage(error, "更新遥控器模板失败"));
   }
 }
 
-export async function deleteIrRemote(id: string): Promise<void> {
+export async function deleteIrTemplate(id: string): Promise<void> {
   try {
-    await axios.delete(`/api/tools/ir/remotes/${encodeURIComponent(id)}`);
+    await axios.delete(`/api/tools/ir/templates/${encodeURIComponent(id)}`);
   } catch (error) {
-    throw new Error(extractAxiosErrorMessage(error, "删除遥控器失败"));
+    throw new Error(extractAxiosErrorMessage(error, "删除遥控器模板失败"));
   }
 }
 
-export async function addIrCustomButton(
-  remoteId: string,
+export async function addIrTemplateButton(
+  templateId: string,
   button: Omit<IrCustomButton, "id">,
-): Promise<{ ok: boolean; remote: IrRemoteProfile }> {
+): Promise<{ ok: boolean; template: IrRemoteTemplate }> {
   try {
-    const { data } = await axios.post(`/api/tools/ir/remotes/${encodeURIComponent(remoteId)}/buttons`, button);
+    const { data } = await axios.post(`/api/tools/ir/templates/${encodeURIComponent(templateId)}/buttons`, button);
     return data;
   } catch (error) {
     throw new Error(extractAxiosErrorMessage(error, "添加按键失败"));
   }
 }
 
-export async function deleteIrCustomButton(
-  remoteId: string,
+export async function deleteIrTemplateButton(
+  templateId: string,
   buttonId: string,
-): Promise<{ ok: boolean; remote: IrRemoteProfile }> {
+): Promise<{ ok: boolean; template: IrRemoteTemplate }> {
   try {
     const { data } = await axios.delete(
-      `/api/tools/ir/remotes/${encodeURIComponent(remoteId)}/buttons/${encodeURIComponent(buttonId)}`,
+      `/api/tools/ir/templates/${encodeURIComponent(templateId)}/buttons/${encodeURIComponent(buttonId)}`,
     );
     return data;
   } catch (error) {
     throw new Error(extractAxiosErrorMessage(error, "删除按键失败"));
+  }
+}
+
+export async function bindIrTemplate(
+  deviceMac: string,
+  templateId: string,
+  customName = "",
+): Promise<{ ok: boolean; binding: IrDeviceBinding }> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/bindings", { deviceMac, templateId, customName });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "绑定遥控器失败"));
+  }
+}
+
+export async function deleteIrBinding(bindingId: string): Promise<void> {
+  try {
+    await axios.delete(`/api/tools/ir/bindings/${encodeURIComponent(bindingId)}`);
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "解绑遥控器失败"));
+  }
+}
+
+export async function copyIrBindingState(
+  sourceBindingId: string,
+  targetBindingId: string,
+  send = false,
+): Promise<{ ok: boolean; binding: IrDeviceBinding }> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/bindings/copy-state", {
+      sourceBindingId,
+      targetBindingId,
+      send,
+    });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "复制状态失败"));
   }
 }
 
@@ -2957,7 +3017,7 @@ export async function sendIrCommand(payload: Record<string, unknown>): Promise<{
   deviceId?: string;
   requestId?: string;
   message?: string;
-  remote?: IrRemoteProfile;
+  binding?: IrDeviceBinding;
 }> {
   try {
     const { data } = await axios.post("/api/tools/ir/send", payload);
@@ -2988,6 +3048,14 @@ export async function renameIrDevice(
     return data;
   } catch (error) {
     throw new Error(extractAxiosErrorMessage(error, "修改设备别名失败"));
+  }
+}
+
+export async function deleteIrDevice(deviceId: string): Promise<void> {
+  try {
+    await axios.delete(`/api/tools/ir/devices/${encodeURIComponent(deviceId)}`);
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除设备失败"));
   }
 }
 

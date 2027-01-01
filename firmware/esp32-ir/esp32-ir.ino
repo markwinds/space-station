@@ -40,7 +40,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.4.1";
+static const char* kFirmwareVersion = "1.5.0";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -921,6 +921,7 @@ void printHelp() {
   Serial.println("  set heartbeat <interval_s> [timeout_s] Set heartbeat interval (3-300s) & timeout (server timeout is 45s)");
   Serial.println("  set cert                              Paste multi-line mTLS client certificate PEM");
   Serial.println("  set key                               Paste multi-line mTLS client private key PEM");
+  Serial.println("  learn <on|off>                        Toggle local IR capture (offline prints decoded info to Serial)");
   Serial.println("  test gree [heat|cool|off] [temp] [model] Send Gree AC test frame locally (no Wi-Fi needed)");
   Serial.println("  reconnect                             Reconnect Wi-Fi & WSS with current config");
   Serial.println("  reset                                 Clear NVS and revert to compiled secrets.h defaults");
@@ -978,6 +979,13 @@ void handleCliCommand(String line) {
     printConfig();
     return;
   }
+  if (line.startsWith("learn ")) {
+    String arg = line.substring(6);
+    arg.trim();
+    applyLearnMode(arg.equalsIgnoreCase("on") || arg == "1");
+    return;
+  }
+
   if (line.startsWith("test gree")) {
     String args = line.substring(9);
     args.trim();
@@ -1227,30 +1235,40 @@ void pollSerialCli() {
 #if ENABLE_IR_RX
 void pollIrReceiver() {
   if (!irrecv.decode(&rxResults)) return;
-  if (learnMode && wsConnected && !rxResults.overflow) {
-    JsonDocument doc;
-    doc["type"] = "rx_capture";
-    doc["deviceId"] = getHardwareMac();
-    doc["protocol"] = typeToString(rxResults.decode_type);
-    doc["bits"] = rxResults.bits;
-    doc["freqKhz"] = 38;
-    if (rxResults.bits > 0 && rxResults.bits <= 64) {
-      char hexBuf[24];
-      snprintf(hexBuf, sizeof(hexBuf), "0x%llX", static_cast<unsigned long long>(rxResults.value));
-      doc["code"] = hexBuf;
-    }
-    doc["description"] = IRAcUtils::resultAcToString(&rxResults);
-    JsonArray timings = doc["timings"].to<JsonArray>();
+  if (learnMode && !rxResults.overflow) {
     uint16_t* raw = resultToRawArray(&rxResults);
     uint16_t rawLen = getCorrectedRawLength(&rxResults);
-    for (uint16_t i = 0; i < rawLen && i < 400; ++i) {
-      timings.add(raw[i]);
-    }
-    delete[] raw;
 
-    String out;
-    serializeJson(doc, out);
-    wsSendText(out);
+    if (wsConnected) {
+      // Online: send raw microsecond timings straight to dd for unified cloud decoding
+      JsonDocument doc;
+      doc["type"] = "rx_raw";
+      doc["deviceId"] = getHardwareMac();
+      doc["freqKhz"] = 38;
+      JsonArray timings = doc["timings"].to<JsonArray>();
+      for (uint16_t i = 0; i < rawLen && i < 450; ++i) {
+        timings.add(raw[i]);
+      }
+      String out;
+      serializeJson(doc, out);
+      wsSendText(out);
+      Serial.printf("[IR RX] Uploaded %u raw timings to dd cloud decoder\n", rawLen);
+    } else {
+      // Offline fallback: decode locally and print to Serial
+      Serial.printf("[IR RX Offline] Protocol=%s Bits=%u RawLen=%u\n",
+                    typeToString(rxResults.decode_type).c_str(),
+                    rxResults.bits,
+                    rawLen);
+      if (rxResults.bits > 0 && rxResults.bits <= 64) {
+        Serial.printf("  Code: 0x%llX\n", static_cast<unsigned long long>(rxResults.value));
+      }
+      String acDesc = IRAcUtils::resultAcToString(&rxResults);
+      if (acDesc.length() > 0) {
+        Serial.println("  AC: " + acDesc);
+      }
+    }
+
+    delete[] raw;
     blinkLed(1, 40, 0);
   }
   irrecv.resume();

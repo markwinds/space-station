@@ -25,26 +25,40 @@ class IrService
 
     void SetEventCallback(EventCallback callback);
 
-    nlohmann::json ListRemotes() const;
-    nlohmann::json GetRemote(const std::string& id) const;
-    nlohmann::json CreateRemote(const nlohmann::json& payload);
-    nlohmann::json UpdateRemote(const std::string& id, const nlohmann::json& payload);
-    void DeleteRemote(const std::string& id);
+    // --- Remote Templates (Shared Remote Pool) ---
+    nlohmann::json ListTemplates() const;
+    nlohmann::json GetTemplate(const std::string& id) const;
+    nlohmann::json CreateTemplate(const nlohmann::json& payload);
+    nlohmann::json UpdateTemplate(const std::string& id, const nlohmann::json& payload);
+    void DeleteTemplate(const std::string& id);
+    nlohmann::json AddTemplateButton(const std::string& template_id, const nlohmann::json& button);
+    nlohmann::json DeleteTemplateButton(const std::string& template_id, const std::string& button_id);
 
+    // --- Device <-> Template Many-to-Many Bindings (Per-Device State) ---
+    nlohmann::json ListBindings(const std::string& device_mac = {}) const;
+    nlohmann::json GetBinding(const std::string& binding_id) const;
+    nlohmann::json BindTemplateToDevice(const std::string& device_mac,
+                                        const std::string& template_id,
+                                        const std::string& custom_name = {});
+    nlohmann::json UpdateBinding(const std::string& binding_id, const nlohmann::json& payload);
+    nlohmann::json UpdateBindingAcState(const std::string& binding_id, const nlohmann::json& state);
+    nlohmann::json CopyBindingState(const std::string& source_binding_id, const std::string& target_binding_id);
+    void DeleteBinding(const std::string& binding_id);
+    void EnsureDeviceHasDefaultBinding(const std::string& mac);
+
+    // --- Devices (MAC Primary Key) ---
+    nlohmann::json ListSavedDevices() const;
     void UpsertDeviceMetadata(const std::string& mac,
                               const std::string& default_name,
                               const std::string& ip,
                               const std::string& firmware);
-    void EnsureDeviceHasRemote(const std::string& mac);
     std::string GetDeviceAlias(const std::string& mac) const;
     nlohmann::json SetDeviceAlias(const std::string& mac, const std::string& alias);
+    void DeleteDevice(const std::string& mac);
     std::unordered_map<std::string, int> GetDeviceSortOrders() const;
     nlohmann::json ReorderDevices(const std::vector<std::string>& ordered_macs);
 
-    nlohmann::json UpdateAcState(const std::string& id, const nlohmann::json& state);
-    nlohmann::json AddCustomButton(const std::string& remote_id, const nlohmann::json& button);
-    nlohmann::json DeleteCustomButton(const std::string& remote_id, const std::string& button_id);
-
+    // --- Logs ---
     nlohmann::json ListLogs(int limit = 80) const;
     nlohmann::json RecordLog(const std::string& device_id,
                              const std::string& direction,
@@ -54,9 +68,10 @@ class IrService
 
   private:
     void OpenAndMigrateLocked();
-    void SeedDefaultRemoteLocked();
+    void SeedBuiltinTemplatesLocked();
     void EmitEvent(const nlohmann::json& event) const;
-    nlohmann::json RowToRemoteJson(sqlite3_stmt* stmt) const;
+    nlohmann::json RowToTemplateJson(sqlite3_stmt* stmt) const;
+    nlohmann::json RowToBindingJson(sqlite3_stmt* stmt) const;
 
     std::filesystem::path db_path_;
     mutable std::mutex mutex_;

@@ -10,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace spacestation::ir
 {
@@ -52,6 +53,7 @@ class IrDeviceWebSocketController
     nlohmann::json SetLearnMode(const std::string& requested_device_id, bool enabled);
     nlohmann::json RenameDevice(const std::string& device_id, const std::string& alias);
     nlohmann::json ReorderDevices(const std::vector<std::string>& ordered_macs);
+    void DeleteDevice(const std::string& device_id);
     void EvictStaleDevices();
     void StopAll();
 
@@ -77,8 +79,8 @@ class IrDeviceWebSocketController
         std::string ip;
         int rssi{0};
         int ir_tx_pin{4};
-        int ir_rx_pin{-1};
-        bool has_rx{false};
+        int ir_rx_pin{5};
+        bool has_rx{true};
         bool learn_mode{false};
         std::string connected_at;
         std::string last_seen_at;
@@ -86,7 +88,6 @@ class IrDeviceWebSocketController
     };
 
     nlohmann::json BuildDevicesJsonLocked() const;
-    void BroadcastDevicesLocked();
 
     IrService& ir_service_;
     std::shared_ptr<IrClientWebSocketController> client_ws_;

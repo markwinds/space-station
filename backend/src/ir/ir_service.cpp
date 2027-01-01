@@ -12,6 +12,8 @@ namespace spacestation::ir
 {
 namespace
 {
+constexpr int kSchemaVersion = 2;
+
 std::string FormatUtcNow()
 {
     const auto now = std::chrono::system_clock::now();
@@ -63,7 +65,7 @@ nlohmann::json ParseJsonOrDefault(const std::string& text, nlohmann::json fallba
     }
 }
 
-nlohmann::json NormalizeAcState(const nlohmann::json& input)
+nlohmann::json NormalizeAcState(const nlohmann::json& input, const std::string& default_model = "yap0f")
 {
     nlohmann::json state = {
         {"power", false},
@@ -76,7 +78,7 @@ nlohmann::json NormalizeAcState(const nlohmann::json& input)
         {"light", true},
         {"sleep", false},
         {"quiet", false},
-        {"model", "yap0f"},
+        {"model", default_model},
     };
     if (!input.is_object()) return state;
 
@@ -119,20 +121,12 @@ nlohmann::json NormalizeAcState(const nlohmann::json& input)
 
 nlohmann::json NormalizeButton(const nlohmann::json& input)
 {
-    if (!input.is_object())
-    {
-        throw std::invalid_argument("按键数据必须是 JSON 对象");
-    }
+    if (!input.is_object()) throw std::invalid_argument("按键数据必须是 JSON 对象");
     const auto label = Trim(input.value("label", std::string{}));
-    if (label.empty())
-    {
-        throw std::invalid_argument("按键名称不能为空");
-    }
+    if (label.empty()) throw std::invalid_argument("按键名称不能为空");
+
     const auto type = Trim(input.value("type", std::string{"key"}));
-    if (type != "key" && type != "raw")
-    {
-        throw std::invalid_argument("按键类型仅支持 key 或 raw");
-    }
+    if (type != "key" && type != "raw") throw std::invalid_argument("按键类型仅支持 key 或 raw");
 
     nlohmann::json btn = {
         {"id", Trim(input.value("id", std::string{}))},
@@ -140,17 +134,12 @@ nlohmann::json NormalizeButton(const nlohmann::json& input)
         {"type", type},
         {"protocol", Trim(input.value("protocol", std::string{type == "raw" ? "raw" : "nec"}))},
     };
-    if (btn["id"].get<std::string>().empty())
-    {
-        btn["id"] = GenerateId("btn");
-    }
+    if (btn["id"].get<std::string>().empty()) btn["id"] = GenerateId("btn");
+
     if (type == "key")
     {
         const auto code = Trim(input.value("code", std::string{}));
-        if (code.empty())
-        {
-            throw std::invalid_argument("标准协议按键缺少 code");
-        }
+        if (code.empty()) throw std::invalid_argument("标准协议按键缺少 code");
         btn["code"] = code;
         btn["bits"] = std::clamp(input.value("bits", 32), 1, 256);
     }
@@ -169,10 +158,7 @@ nlohmann::json NormalizeButton(const nlohmann::json& input)
                 if (val > 0 && val <= 65535) timings.push_back(val);
             }
         }
-        if (timings.empty())
-        {
-            throw std::invalid_argument("timings 数组没有有效的微秒值");
-        }
+        if (timings.empty()) throw std::invalid_argument("timings 数组没有有效的微秒值");
         btn["freqKhz"] = std::clamp(input.value("freqKhz", 38), 20, 60);
         btn["timings"] = std::move(timings);
     }
@@ -189,13 +175,25 @@ void ExecSql(sqlite3* db, const char* sql)
         throw std::runtime_error("SQLite error: " + msg);
     }
 }
+
+int QueryUserVersion(sqlite3* db)
+{
+    sqlite3_stmt* stmt = nullptr;
+    int version = 0;
+    if (sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        if (sqlite3_step(stmt) == SQLITE_ROW) version = sqlite3_column_int(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+    return version;
+}
 } // namespace
 
 IrService::IrService(std::filesystem::path db_path) : db_path_(std::move(db_path))
 {
     std::lock_guard lock(mutex_);
     OpenAndMigrateLocked();
-    SeedDefaultRemoteLocked();
+    SeedBuiltinTemplatesLocked();
 }
 
 IrService::~IrService()
@@ -221,10 +219,7 @@ void IrService::EmitEvent(const nlohmann::json& event) const
         std::lock_guard lock(mutex_);
         cb = event_callback_;
     }
-    if (cb)
-    {
-        cb(event);
-    }
+    if (cb) cb(event);
 }
 
 void IrService::OpenAndMigrateLocked()
@@ -246,27 +241,22 @@ void IrService::OpenAndMigrateLocked()
     }
     sqlite3_busy_timeout(db_, 5000);
     ExecSql(db_, "PRAGMA journal_mode=WAL;");
+    ExecSql(db_, "PRAGMA foreign_keys=ON;");
+
+    const int current_version = QueryUserVersion(db_);
+    if (current_version < kSchemaVersion)
+    {
+        // Clean v2 rebuild (no legacy compatibility needed)
+        ExecSql(db_, R"SQL(
+            DROP TABLE IF EXISTS ir_device_remotes;
+            DROP TABLE IF EXISTS ir_remote_templates;
+            DROP TABLE IF EXISTS ir_remotes;
+            DROP TABLE IF EXISTS ir_devices;
+            DROP TABLE IF EXISTS ir_logs;
+        )SQL");
+    }
+
     ExecSql(db_, R"SQL(
-        CREATE TABLE IF NOT EXISTS ir_remotes (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            protocol TEXT NOT NULL,
-            device_id TEXT NOT NULL DEFAULT '',
-            state_json TEXT NOT NULL DEFAULT '{}',
-            buttons_json TEXT NOT NULL DEFAULT '[]',
-            sort_order INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS ir_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            device_id TEXT NOT NULL,
-            direction TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            payload_json TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        );
         CREATE TABLE IF NOT EXISTS ir_devices (
             mac TEXT PRIMARY KEY,
             alias TEXT NOT NULL DEFAULT '',
@@ -276,149 +266,205 @@ void IrService::OpenAndMigrateLocked()
             updated_at TEXT NOT NULL DEFAULT '',
             sort_order INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS ir_remote_templates (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            protocol TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '',
+            buttons_json TEXT NOT NULL DEFAULT '[]',
+            is_builtin INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ir_device_remotes (
+            id TEXT PRIMARY KEY,
+            device_mac TEXT NOT NULL,
+            template_id TEXT NOT NULL,
+            custom_name TEXT NOT NULL DEFAULT '',
+            state_json TEXT NOT NULL DEFAULT '{}',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (template_id) REFERENCES ir_remote_templates(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS ir_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            direction TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        PRAGMA user_version = 2;
     )SQL");
-    // Safe migration for existing DBs created before sort_order existed
-    sqlite3_exec(db_, "ALTER TABLE ir_devices ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
 }
 
-void IrService::SeedDefaultRemoteLocked()
+void IrService::SeedBuiltinTemplatesLocked()
 {
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM ir_remotes;", -1, &stmt, nullptr) != SQLITE_OK)
+    struct BuiltinTpl
     {
-        return;
-    }
-    int count = 0;
-    if (sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        count = sqlite3_column_int(stmt, 0);
-    }
-    sqlite3_finalize(stmt);
-    if (count > 0) return;
+        const char* id;
+        const char* name;
+        const char* kind;
+        const char* protocol;
+        const char* model;
+        int sort_order;
+    };
+
+    static const BuiltinTpl kBuiltins[] = {
+        {"tpl_gree_yap0f", "格力空调 (YAP0F20 128位)", "ac", "gree", "yap0f", 0},
+        {"tpl_gree_std", "格力空调 (通用 64位)", "ac", "gree", "yaw1f", 1},
+        {"tpl_midea_ac", "美的空调", "ac", "midea", "", 2},
+        {"tpl_daikin_ac", "大金空调", "ac", "daikin", "", 3},
+        {"tpl_haier_ac", "海尔空调", "ac", "haier", "", 4},
+        {"tpl_panasonic_ac", "松下空调", "ac", "panasonic", "", 5},
+        {"tpl_tcl_ac", "TCL 空调", "ac", "tcl", "", 6},
+        {"tpl_tv_nec", "通用电视 (NEC/学习)", "custom", "nec", "", 7},
+        {"tpl_fan_nec", "通用电风扇 (学习)", "custom", "nec", "", 8},
+    };
 
     const auto now = FormatUtcNow();
-    const auto state_str = NormalizeAcState(nlohmann::json::object()).dump();
     const char* sql = R"SQL(
-        INSERT INTO ir_remotes (id, name, kind, protocol, device_id, state_json, buttons_json, sort_order, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9);
+        INSERT OR IGNORE INTO ir_remote_templates
+        (id, name, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, '[]', 1, ?6, ?7, ?8);
     )SQL";
-    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+    for (const auto& item : kBuiltins)
     {
-        sqlite3_bind_text(stmt, 1, "rem_gree_default", -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 2, "格力空调", -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 3, "ac", -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 4, "gree", -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 5, "", -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 6, state_str.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 7, "[]", -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 8, now.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 9, now.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, item.id, -1, SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 2, item.name, -1, SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 3, item.kind, -1, SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 4, item.protocol, -1, SQLITE_STATIC);
+            sqlite3_bind_text(stmt, 5, item.model, -1, SQLITE_STATIC);
+            sqlite3_bind_int(stmt, 6, item.sort_order);
+            sqlite3_bind_text(stmt, 7, now.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 8, now.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
     }
 }
 
-nlohmann::json IrService::RowToRemoteJson(sqlite3_stmt* stmt) const
+nlohmann::json IrService::RowToTemplateJson(sqlite3_stmt* stmt) const
 {
-    const auto kind = SafeColumnText(stmt, 2);
-    auto state = ParseJsonOrDefault(SafeColumnText(stmt, 5), nlohmann::json::object());
-    if (kind == "ac")
-    {
-        state = NormalizeAcState(state);
-    }
-    auto buttons = ParseJsonOrDefault(SafeColumnText(stmt, 6), nlohmann::json::array());
+    auto buttons = ParseJsonOrDefault(SafeColumnText(stmt, 5), nlohmann::json::array());
     if (!buttons.is_array()) buttons = nlohmann::json::array();
-
     return {
         {"id", SafeColumnText(stmt, 0)},
         {"name", SafeColumnText(stmt, 1)},
-        {"kind", kind},
+        {"kind", SafeColumnText(stmt, 2)},
         {"protocol", SafeColumnText(stmt, 3)},
-        {"deviceId", SafeColumnText(stmt, 4)},
-        {"state", std::move(state)},
+        {"model", SafeColumnText(stmt, 4)},
         {"buttons", std::move(buttons)},
+        {"isBuiltin", sqlite3_column_int(stmt, 6) != 0},
         {"sortOrder", sqlite3_column_int(stmt, 7)},
         {"createdAt", SafeColumnText(stmt, 8)},
         {"updatedAt", SafeColumnText(stmt, 9)},
     };
 }
 
-nlohmann::json IrService::ListRemotes() const
+nlohmann::json IrService::RowToBindingJson(sqlite3_stmt* stmt) const
+{
+    const auto kind = SafeColumnText(stmt, 9);
+    const auto model = SafeColumnText(stmt, 11);
+    auto state = ParseJsonOrDefault(SafeColumnText(stmt, 4), nlohmann::json::object());
+    if (kind == "ac")
+    {
+        state = NormalizeAcState(state, model.empty() ? "yap0f" : model);
+    }
+    auto buttons = ParseJsonOrDefault(SafeColumnText(stmt, 12), nlohmann::json::array());
+    if (!buttons.is_array()) buttons = nlohmann::json::array();
+
+    const auto custom_name = SafeColumnText(stmt, 3);
+    const auto tpl_name = SafeColumnText(stmt, 8);
+    return {
+        {"id", SafeColumnText(stmt, 0)},
+        {"deviceMac", SafeColumnText(stmt, 1)},
+        {"templateId", SafeColumnText(stmt, 2)},
+        {"customName", custom_name},
+        {"name", custom_name.empty() ? tpl_name : custom_name},
+        {"templateName", tpl_name},
+        {"kind", kind},
+        {"protocol", SafeColumnText(stmt, 10)},
+        {"model", model},
+        {"state", std::move(state)},
+        {"buttons", std::move(buttons)},
+        {"sortOrder", sqlite3_column_int(stmt, 5)},
+        {"createdAt", SafeColumnText(stmt, 6)},
+        {"updatedAt", SafeColumnText(stmt, 7)},
+    };
+}
+
+// --- Templates ---
+
+nlohmann::json IrService::ListTemplates() const
 {
     std::lock_guard lock(mutex_);
     nlohmann::json items = nlohmann::json::array();
     const char* sql =
-        "SELECT id, name, kind, protocol, device_id, state_json, buttons_json, sort_order, created_at, updated_at "
-        "FROM ir_remotes ORDER BY sort_order ASC, created_at ASC;";
+        "SELECT id, name, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at "
+        "FROM ir_remote_templates ORDER BY sort_order ASC, created_at ASC;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
     {
         throw std::runtime_error(sqlite3_errmsg(db_));
     }
-    while (sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        items.push_back(RowToRemoteJson(stmt));
-    }
+    while (sqlite3_step(stmt) == SQLITE_ROW) items.push_back(RowToTemplateJson(stmt));
     sqlite3_finalize(stmt);
     return items;
 }
 
-nlohmann::json IrService::GetRemote(const std::string& id) const
+nlohmann::json IrService::GetTemplate(const std::string& id) const
 {
     std::lock_guard lock(mutex_);
     const char* sql =
-        "SELECT id, name, kind, protocol, device_id, state_json, buttons_json, sort_order, created_at, updated_at "
-        "FROM ir_remotes WHERE id = ?1;";
+        "SELECT id, name, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at "
+        "FROM ir_remote_templates WHERE id = ?1;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
     {
         throw std::runtime_error(sqlite3_errmsg(db_));
     }
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-    nlohmann::json result;
-    if (sqlite3_step(stmt) == SQLITE_ROW)
-    {
-        result = RowToRemoteJson(stmt);
-    }
+    nlohmann::json res;
+    if (sqlite3_step(stmt) == SQLITE_ROW) res = RowToTemplateJson(stmt);
     sqlite3_finalize(stmt);
-    return result;
+    return res;
 }
 
-nlohmann::json IrService::CreateRemote(const nlohmann::json& payload)
+nlohmann::json IrService::CreateTemplate(const nlohmann::json& payload)
 {
     if (!payload.is_object()) throw std::invalid_argument("请求体必须是 JSON 对象");
     const auto name = Trim(payload.value("name", std::string{}));
-    if (name.empty()) throw std::invalid_argument("遥控器名称不能为空");
+    if (name.empty()) throw std::invalid_argument("遥控器模板名称不能为空");
 
-    const auto kind = Trim(payload.value("kind", std::string{"ac"}));
-    if (kind != "ac" && kind != "custom")
-    {
-        throw std::invalid_argument("遥控器类型仅支持 ac 或 custom");
-    }
+    const auto kind = Trim(payload.value("kind", std::string{"custom"}));
+    if (kind != "ac" && kind != "custom") throw std::invalid_argument("类型仅支持 ac 或 custom");
+
     const auto protocol = Trim(payload.value("protocol", std::string{kind == "ac" ? "gree" : "nec"}));
-    const auto device_id = Trim(payload.value("deviceId", std::string{}));
-    const auto id = GenerateId("rem");
-    const auto now = FormatUtcNow();
+    const auto model = Trim(payload.value("model", std::string{protocol == "gree" ? "yap0f" : ""}));
 
-    const auto state = kind == "ac" ? NormalizeAcState(payload.value("state", nlohmann::json::object()))
-                                    : nlohmann::json::object();
     nlohmann::json buttons = nlohmann::json::array();
-    if (kind == "custom" && payload.contains("buttons") && payload["buttons"].is_array())
+    if (payload.contains("buttons") && payload["buttons"].is_array())
     {
-        for (const auto& btn : payload["buttons"])
-        {
-            buttons.push_back(NormalizeButton(btn));
-        }
+        for (const auto& btn : payload["buttons"]) buttons.push_back(NormalizeButton(btn));
     }
 
-    const auto state_str = state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    const auto id = GenerateId("tpl");
+    const auto now = FormatUtcNow();
     const auto buttons_str = buttons.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
     {
         std::lock_guard lock(mutex_);
         const char* sql = R"SQL(
-            INSERT INTO ir_remotes (id, name, kind, protocol, device_id, state_json, buttons_json, sort_order, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_remotes), ?8, ?9);
+            INSERT INTO ir_remote_templates
+            (id, name, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_remote_templates), ?7, ?8);
         )SQL";
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -429,65 +475,46 @@ nlohmann::json IrService::CreateRemote(const nlohmann::json& payload)
         sqlite3_bind_text(stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 3, kind.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 4, protocol.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 5, device_id.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 6, state_str.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 7, buttons_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, model.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 6, buttons_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 7, now.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 8, now.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 9, now.c_str(), -1, SQLITE_TRANSIENT);
         const int rc = sqlite3_step(stmt);
         sqlite3_finalize(stmt);
-        if (rc != SQLITE_DONE)
-        {
-            throw std::runtime_error(sqlite3_errmsg(db_));
-        }
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
     }
 
-    auto created = GetRemote(id);
-    EmitEvent({{"type", "remotes_changed"}, {"remotes", ListRemotes()}});
+    auto created = GetTemplate(id);
+    EmitEvent({{"type", "templates_changed"}, {"templates", ListTemplates()}, {"bindings", ListBindings()}});
     return created;
 }
 
-nlohmann::json IrService::UpdateRemote(const std::string& id, const nlohmann::json& payload)
+nlohmann::json IrService::UpdateTemplate(const std::string& id, const nlohmann::json& payload)
 {
-    auto existing = GetRemote(id);
-    if (existing.is_null()) throw std::invalid_argument("找不到指定的遥控器: " + id);
+    auto existing = GetTemplate(id);
+    if (existing.is_null()) throw std::invalid_argument("找不到遥控器模板: " + id);
     if (!payload.is_object()) throw std::invalid_argument("请求体必须是 JSON 对象");
 
     const auto name = payload.contains("name") ? Trim(payload.value("name", std::string{})) : existing["name"].get<std::string>();
-    if (name.empty()) throw std::invalid_argument("遥控器名称不能为空");
-
-    const auto kind = existing["kind"].get<std::string>();
-    const auto protocol = payload.contains("protocol") ? Trim(payload.value("protocol", std::string{}))
-                                                       : existing["protocol"].get<std::string>();
-    const auto device_id = payload.contains("deviceId") ? Trim(payload.value("deviceId", std::string{}))
-                                                        : existing["deviceId"].get<std::string>();
-
-    nlohmann::json state = existing["state"];
-    if (payload.contains("state") && kind == "ac")
-    {
-        state = NormalizeAcState(payload["state"]);
-    }
+    if (name.empty()) throw std::invalid_argument("遥控器模板名称不能为空");
+    const auto protocol = payload.contains("protocol") ? Trim(payload.value("protocol", std::string{})) : existing["protocol"].get<std::string>();
+    const auto model = payload.contains("model") ? Trim(payload.value("model", std::string{})) : existing["model"].get<std::string>();
 
     nlohmann::json buttons = existing["buttons"];
-    if (payload.contains("buttons") && payload["buttons"].is_array() && kind == "custom")
+    if (payload.contains("buttons") && payload["buttons"].is_array())
     {
         buttons = nlohmann::json::array();
-        for (const auto& btn : payload["buttons"])
-        {
-            buttons.push_back(NormalizeButton(btn));
-        }
+        for (const auto& btn : payload["buttons"]) buttons.push_back(NormalizeButton(btn));
     }
 
     const auto now = FormatUtcNow();
-    const auto state_str = state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     const auto buttons_str = buttons.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-
     {
         std::lock_guard lock(mutex_);
         const char* sql = R"SQL(
-            UPDATE ir_remotes
-            SET name = ?1, protocol = ?2, device_id = ?3, state_json = ?4, buttons_json = ?5, updated_at = ?6
-            WHERE id = ?7;
+            UPDATE ir_remote_templates
+            SET name = ?1, protocol = ?2, model = ?3, buttons_json = ?4, updated_at = ?5
+            WHERE id = ?6;
         )SQL";
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -496,31 +523,26 @@ nlohmann::json IrService::UpdateRemote(const std::string& id, const nlohmann::js
         }
         sqlite3_bind_text(stmt, 1, name.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 2, protocol.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 3, device_id.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 4, state_str.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 5, buttons_str.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 6, now.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 7, id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, model.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, buttons_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 6, id.c_str(), -1, SQLITE_TRANSIENT);
         const int rc = sqlite3_step(stmt);
         sqlite3_finalize(stmt);
-        if (rc != SQLITE_DONE)
-        {
-            throw std::runtime_error(sqlite3_errmsg(db_));
-        }
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
     }
 
-    auto updated = GetRemote(id);
-    EmitEvent({{"type", "remotes_changed"}, {"remotes", ListRemotes()}});
+    auto updated = GetTemplate(id);
+    EmitEvent({{"type", "templates_changed"}, {"templates", ListTemplates()}, {"bindings", ListBindings()}});
     return updated;
 }
 
-void IrService::DeleteRemote(const std::string& id)
+void IrService::DeleteTemplate(const std::string& id)
 {
     {
         std::lock_guard lock(mutex_);
-        const char* sql = "DELETE FROM ir_remotes WHERE id = ?1;";
         sqlite3_stmt* stmt = nullptr;
-        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        if (sqlite3_prepare_v2(db_, "DELETE FROM ir_remote_templates WHERE id = ?1;", -1, &stmt, nullptr) != SQLITE_OK)
         {
             throw std::runtime_error(sqlite3_errmsg(db_));
         }
@@ -528,44 +550,416 @@ void IrService::DeleteRemote(const std::string& id)
         sqlite3_step(stmt);
         sqlite3_finalize(stmt);
     }
-    EmitEvent({{"type", "remotes_changed"}, {"remotes", ListRemotes()}});
+    EmitEvent({{"type", "templates_changed"}, {"templates", ListTemplates()}, {"bindings", ListBindings()}});
 }
 
-nlohmann::json IrService::UpdateAcState(const std::string& id, const nlohmann::json& state)
+nlohmann::json IrService::AddTemplateButton(const std::string& template_id, const nlohmann::json& button)
 {
-    return UpdateRemote(id, {{"state", state}});
-}
-
-nlohmann::json IrService::AddCustomButton(const std::string& remote_id, const nlohmann::json& button)
-{
-    auto existing = GetRemote(remote_id);
-    if (existing.is_null()) throw std::invalid_argument("找不到指定的遥控器: " + remote_id);
-    if (existing["kind"] != "custom") throw std::invalid_argument("仅自定义遥控器支持添加按键");
-
+    auto existing = GetTemplate(template_id);
+    if (existing.is_null()) throw std::invalid_argument("找不到遥控器模板: " + template_id);
     auto normalized = NormalizeButton(button);
     auto buttons = existing["buttons"];
     if (!buttons.is_array()) buttons = nlohmann::json::array();
     buttons.push_back(normalized);
-    return UpdateRemote(remote_id, {{"buttons", buttons}});
+    return UpdateTemplate(template_id, {{"buttons", buttons}});
 }
 
-nlohmann::json IrService::DeleteCustomButton(const std::string& remote_id, const std::string& button_id)
+nlohmann::json IrService::DeleteTemplateButton(const std::string& template_id, const std::string& button_id)
 {
-    auto existing = GetRemote(remote_id);
-    if (existing.is_null()) throw std::invalid_argument("找不到指定的遥控器: " + remote_id);
+    auto existing = GetTemplate(template_id);
+    if (existing.is_null()) throw std::invalid_argument("找不到遥控器模板: " + template_id);
     nlohmann::json filtered = nlohmann::json::array();
     if (existing["buttons"].is_array())
     {
         for (const auto& btn : existing["buttons"])
         {
-            if (btn.value("id", "") != button_id)
-            {
-                filtered.push_back(btn);
-            }
+            if (btn.value("id", "") != button_id) filtered.push_back(btn);
         }
     }
-    return UpdateRemote(remote_id, {{"buttons", filtered}});
+    return UpdateTemplate(template_id, {{"buttons", filtered}});
 }
+
+// --- Bindings (Many-to-Many Device <-> Template with Per-Device State) ---
+
+nlohmann::json IrService::ListBindings(const std::string& device_mac) const
+{
+    std::lock_guard lock(mutex_);
+    nlohmann::json items = nlohmann::json::array();
+    const bool filter = !device_mac.empty();
+    const char* sql = filter
+        ? "SELECT b.id, b.device_mac, b.template_id, b.custom_name, b.state_json, b.sort_order, b.created_at, b.updated_at, "
+          "t.name, t.kind, t.protocol, t.model, t.buttons_json "
+          "FROM ir_device_remotes b JOIN ir_remote_templates t ON b.template_id = t.id "
+          "WHERE b.device_mac = ?1 ORDER BY b.sort_order ASC, b.created_at ASC;"
+        : "SELECT b.id, b.device_mac, b.template_id, b.custom_name, b.state_json, b.sort_order, b.created_at, b.updated_at, "
+          "t.name, t.kind, t.protocol, t.model, t.buttons_json "
+          "FROM ir_device_remotes b JOIN ir_remote_templates t ON b.template_id = t.id "
+          "ORDER BY b.device_mac ASC, b.sort_order ASC, b.created_at ASC;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        throw std::runtime_error(sqlite3_errmsg(db_));
+    }
+    if (filter) sqlite3_bind_text(stmt, 1, device_mac.c_str(), -1, SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW) items.push_back(RowToBindingJson(stmt));
+    sqlite3_finalize(stmt);
+    return items;
+}
+
+nlohmann::json IrService::GetBinding(const std::string& binding_id) const
+{
+    std::lock_guard lock(mutex_);
+    const char* sql =
+        "SELECT b.id, b.device_mac, b.template_id, b.custom_name, b.state_json, b.sort_order, b.created_at, b.updated_at, "
+        "t.name, t.kind, t.protocol, t.model, t.buttons_json "
+        "FROM ir_device_remotes b JOIN ir_remote_templates t ON b.template_id = t.id "
+        "WHERE b.id = ?1;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        throw std::runtime_error(sqlite3_errmsg(db_));
+    }
+    sqlite3_bind_text(stmt, 1, binding_id.c_str(), -1, SQLITE_TRANSIENT);
+    nlohmann::json res;
+    if (sqlite3_step(stmt) == SQLITE_ROW) res = RowToBindingJson(stmt);
+    sqlite3_finalize(stmt);
+    return res;
+}
+
+nlohmann::json IrService::BindTemplateToDevice(const std::string& device_mac,
+                                               const std::string& template_id,
+                                               const std::string& custom_name)
+{
+    const auto mac = Trim(device_mac);
+    if (mac.empty()) throw std::invalid_argument("设备 MAC 不能为空");
+    auto tpl = GetTemplate(template_id);
+    if (tpl.is_null()) throw std::invalid_argument("找不到遥控器模板: " + template_id);
+
+    const auto id = GenerateId("bnd");
+    const auto now = FormatUtcNow();
+    const auto clean_name = Trim(custom_name);
+    const auto state = tpl["kind"] == "ac"
+                           ? NormalizeAcState(nlohmann::json::object(), tpl.value("model", std::string{"yap0f"}))
+                           : nlohmann::json::object();
+    const auto state_str = state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql = R"SQL(
+            INSERT INTO ir_device_remotes (id, device_mac, template_id, custom_name, state_json, sort_order, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_device_remotes WHERE device_mac = ?2), ?6, ?7);
+        )SQL";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            throw std::runtime_error(sqlite3_errmsg(db_));
+        }
+        sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, mac.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, template_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, clean_name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, state_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 6, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 7, now.c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
+    }
+
+    auto created = GetBinding(id);
+    EmitEvent({{"type", "bindings_changed"}, {"bindings", ListBindings()}});
+    return created;
+}
+
+nlohmann::json IrService::UpdateBinding(const std::string& binding_id, const nlohmann::json& payload)
+{
+    auto existing = GetBinding(binding_id);
+    if (existing.is_null()) throw std::invalid_argument("找不到设备遥控器绑定: " + binding_id);
+    if (!payload.is_object()) throw std::invalid_argument("请求体必须是 JSON 对象");
+
+    const auto custom_name = payload.contains("customName") ? Trim(payload.value("customName", std::string{}))
+                                                            : existing["customName"].get<std::string>();
+    nlohmann::json state = existing["state"];
+    if (payload.contains("state") && existing["kind"] == "ac")
+    {
+        state = NormalizeAcState(payload["state"], existing.value("model", std::string{"yap0f"}));
+    }
+    const auto now = FormatUtcNow();
+    const auto state_str = state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql = "UPDATE ir_device_remotes SET custom_name = ?1, state_json = ?2, updated_at = ?3 WHERE id = ?4;";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            throw std::runtime_error(sqlite3_errmsg(db_));
+        }
+        sqlite3_bind_text(stmt, 1, custom_name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, state_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, binding_id.c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
+    }
+
+    auto updated = GetBinding(binding_id);
+    EmitEvent({{"type", "bindings_changed"}, {"bindings", ListBindings()}});
+    return updated;
+}
+
+nlohmann::json IrService::UpdateBindingAcState(const std::string& binding_id, const nlohmann::json& state)
+{
+    return UpdateBinding(binding_id, {{"state", state}});
+}
+
+nlohmann::json IrService::CopyBindingState(const std::string& source_binding_id, const std::string& target_binding_id)
+{
+    auto src = GetBinding(source_binding_id);
+    if (src.is_null()) throw std::invalid_argument("找不到源遥控器绑定: " + source_binding_id);
+    auto dst = GetBinding(target_binding_id);
+    if (dst.is_null()) throw std::invalid_argument("找不到目标遥控器绑定: " + target_binding_id);
+    if (src["kind"] != "ac" || dst["kind"] != "ac")
+    {
+        throw std::invalid_argument("仅空调遥控器支持状态复制");
+    }
+    auto state = src["state"];
+    // Keep target's protocol model if target uses a different model
+    const auto dst_model = dst.value("model", std::string{});
+    if (!dst_model.empty()) state["model"] = dst_model;
+    return UpdateBindingAcState(target_binding_id, state);
+}
+
+void IrService::DeleteBinding(const std::string& binding_id)
+{
+    {
+        std::lock_guard lock(mutex_);
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM ir_device_remotes WHERE id = ?1;", -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            throw std::runtime_error(sqlite3_errmsg(db_));
+        }
+        sqlite3_bind_text(stmt, 1, binding_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+    EmitEvent({{"type", "bindings_changed"}, {"bindings", ListBindings()}});
+}
+
+void IrService::EnsureDeviceHasDefaultBinding(const std::string& mac)
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) return;
+
+    int count = 0;
+    {
+        std::lock_guard lock(mutex_);
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM ir_device_remotes WHERE device_mac = ?1;", -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) == SQLITE_ROW) count = sqlite3_column_int(stmt, 0);
+            sqlite3_finalize(stmt);
+        }
+    }
+    if (count == 0 && !GetTemplate("tpl_gree_yap0f").is_null())
+    {
+        BindTemplateToDevice(clean_mac, "tpl_gree_yap0f", "格力空调");
+    }
+}
+
+// --- Devices ---
+
+nlohmann::json IrService::ListSavedDevices() const
+{
+    std::lock_guard lock(mutex_);
+    nlohmann::json items = nlohmann::json::array();
+    const char* sql =
+        "SELECT mac, alias, last_ip, firmware, last_seen_at, sort_order "
+        "FROM ir_devices ORDER BY sort_order ASC, mac ASC;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+        {
+            const auto mac = SafeColumnText(stmt, 0);
+            const auto alias = SafeColumnText(stmt, 1);
+            items.push_back({
+                {"deviceId", mac},
+                {"mac", mac},
+                {"name", alias.empty() ? mac : alias},
+                {"ip", SafeColumnText(stmt, 2)},
+                {"firmware", SafeColumnText(stmt, 3)},
+                {"lastSeenAt", SafeColumnText(stmt, 4)},
+                {"sortOrder", sqlite3_column_int(stmt, 5)},
+                {"online", false},
+                {"rssi", 0},
+                {"hasRx", true},
+                {"learnMode", false},
+            });
+        }
+        sqlite3_finalize(stmt);
+    }
+    return items;
+}
+
+void IrService::UpsertDeviceMetadata(const std::string& mac,
+                                     const std::string& default_name,
+                                     const std::string& ip,
+                                     const std::string& firmware)
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) return;
+    const auto now = FormatUtcNow();
+    std::lock_guard lock(mutex_);
+    const char* sql = R"SQL(
+        INSERT INTO ir_devices (mac, alias, last_ip, firmware, last_seen_at, updated_at, sort_order)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?5, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_devices))
+        ON CONFLICT(mac) DO UPDATE SET
+            last_ip = excluded.last_ip,
+            firmware = excluded.firmware,
+            last_seen_at = excluded.last_seen_at;
+    )SQL";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, default_name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, ip.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, firmware.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+std::string IrService::GetDeviceAlias(const std::string& mac) const
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) return {};
+    std::lock_guard lock(mutex_);
+    sqlite3_stmt* stmt = nullptr;
+    std::string alias;
+    if (sqlite3_prepare_v2(db_, "SELECT alias FROM ir_devices WHERE mac = ?1;", -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW) alias = SafeColumnText(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+    return alias;
+}
+
+nlohmann::json IrService::SetDeviceAlias(const std::string& mac, const std::string& alias)
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) throw std::invalid_argument("设备 MAC 不能为空");
+    const auto clean_alias = Trim(alias);
+    if (clean_alias.empty()) throw std::invalid_argument("设备别名不能为空");
+    const auto now = FormatUtcNow();
+
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql = R"SQL(
+            INSERT INTO ir_devices (mac, alias, updated_at, sort_order)
+            VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_devices))
+            ON CONFLICT(mac) DO UPDATE SET
+                alias = excluded.alias,
+                updated_at = excluded.updated_at;
+        )SQL";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            throw std::runtime_error(sqlite3_errmsg(db_));
+        }
+        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, clean_alias.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, now.c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
+    }
+    return {{"ok", true}, {"mac", clean_mac}, {"alias", clean_alias}};
+}
+
+void IrService::DeleteDevice(const std::string& mac)
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) return;
+    {
+        std::lock_guard lock(mutex_);
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM ir_device_remotes WHERE device_mac = ?1;", -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+        if (sqlite3_prepare_v2(db_, "DELETE FROM ir_devices WHERE mac = ?1;", -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+    }
+    EmitEvent({{"type", "bindings_changed"}, {"bindings", ListBindings()}});
+}
+
+std::unordered_map<std::string, int> IrService::GetDeviceSortOrders() const
+{
+    std::unordered_map<std::string, int> orders;
+    std::lock_guard lock(mutex_);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "SELECT mac, sort_order FROM ir_devices;", -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        while (sqlite3_step(stmt) == SQLITE_ROW) orders[SafeColumnText(stmt, 0)] = sqlite3_column_int(stmt, 1);
+        sqlite3_finalize(stmt);
+    }
+    return orders;
+}
+
+nlohmann::json IrService::ReorderDevices(const std::vector<std::string>& ordered_macs)
+{
+    const auto now = FormatUtcNow();
+    std::lock_guard lock(mutex_);
+    ExecSql(db_, "BEGIN IMMEDIATE;");
+    try
+    {
+        const char* sql = R"SQL(
+            INSERT INTO ir_devices (mac, alias, sort_order, updated_at)
+            VALUES (?1, '', ?2, ?3)
+            ON CONFLICT(mac) DO UPDATE SET
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at;
+        )SQL";
+        int idx = 0;
+        for (const auto& raw_mac : ordered_macs)
+        {
+            const auto mac = Trim(raw_mac);
+            if (mac.empty()) continue;
+            sqlite3_stmt* stmt = nullptr;
+            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+            {
+                throw std::runtime_error(sqlite3_errmsg(db_));
+            }
+            sqlite3_bind_text(stmt, 1, mac.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int(stmt, 2, idx++);
+            sqlite3_bind_text(stmt, 3, now.c_str(), -1, SQLITE_TRANSIENT);
+            const int rc = sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+            if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
+        }
+        ExecSql(db_, "COMMIT;");
+    }
+    catch (...)
+    {
+        sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+        throw;
+    }
+    return {{"ok", true}};
+}
+
+// --- Logs ---
 
 nlohmann::json IrService::ListLogs(int limit) const
 {
@@ -619,13 +1013,9 @@ nlohmann::json IrService::RecordLog(const std::string& device_id,
             sqlite3_bind_text(stmt, 3, summary.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(stmt, 4, payload_str.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(stmt, 5, now.c_str(), -1, SQLITE_TRANSIENT);
-            if (sqlite3_step(stmt) == SQLITE_DONE)
-            {
-                row_id = sqlite3_last_insert_rowid(db_);
-            }
+            if (sqlite3_step(stmt) == SQLITE_DONE) row_id = sqlite3_last_insert_rowid(db_);
             sqlite3_finalize(stmt);
         }
-        // Prune to keep latest 200 entries
         ExecSql(db_, "DELETE FROM ir_logs WHERE id NOT IN (SELECT id FROM ir_logs ORDER BY id DESC LIMIT 200);");
     }
 
@@ -648,220 +1038,5 @@ void IrService::ClearLogs()
         ExecSql(db_, "DELETE FROM ir_logs;");
     }
     EmitEvent({{"type", "logs_cleared"}});
-}
-
-void IrService::UpsertDeviceMetadata(const std::string& mac,
-                                     const std::string& default_name,
-                                     const std::string& ip,
-                                     const std::string& firmware)
-{
-    const auto clean_mac = Trim(mac);
-    if (clean_mac.empty()) return;
-    const auto now = FormatUtcNow();
-    std::lock_guard lock(mutex_);
-    const char* sql = R"SQL(
-        INSERT INTO ir_devices (mac, alias, last_ip, firmware, last_seen_at, updated_at, sort_order)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?5, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_devices))
-        ON CONFLICT(mac) DO UPDATE SET
-            last_ip = excluded.last_ip,
-            firmware = excluded.firmware,
-            last_seen_at = excluded.last_seen_at;
-    )SQL";
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
-    {
-        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 2, default_name.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 3, ip.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 4, firmware.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 5, now.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-    }
-}
-
-void IrService::EnsureDeviceHasRemote(const std::string& mac)
-{
-    const auto clean_mac = Trim(mac);
-    if (clean_mac.empty()) return;
-
-    bool changed = false;
-    {
-        std::lock_guard lock(mutex_);
-        // 1. Check if this device already has at least one remote bound
-        sqlite3_stmt* stmt = nullptr;
-        int count = 0;
-        if (sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM ir_remotes WHERE device_id = ?1;", -1, &stmt, nullptr) == SQLITE_OK)
-        {
-            sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
-            if (sqlite3_step(stmt) == SQLITE_ROW) count = sqlite3_column_int(stmt, 0);
-            sqlite3_finalize(stmt);
-        }
-        if (count > 0) return;
-
-        // 2. If there is a legacy unbound default remote, claim it for this device
-        const auto now = FormatUtcNow();
-        if (sqlite3_prepare_v2(db_,
-                               "UPDATE ir_remotes SET device_id = ?1, updated_at = ?2 WHERE device_id = '';",
-                               -1,
-                               &stmt,
-                               nullptr) == SQLITE_OK)
-        {
-            sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(stmt, 2, now.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_step(stmt);
-            const int changes = sqlite3_changes(db_);
-            sqlite3_finalize(stmt);
-            if (changes > 0)
-            {
-                changed = true;
-            }
-        }
-
-        // 3. Otherwise create a fresh independent Gree AC remote for this device
-        if (!changed)
-        {
-            const auto id = GenerateId("rem");
-            const auto state_str = NormalizeAcState(nlohmann::json::object()).dump();
-            const char* insert_sql = R"SQL(
-                INSERT INTO ir_remotes (id, name, kind, protocol, device_id, state_json, buttons_json, sort_order, created_at, updated_at)
-                VALUES (?1, ?2, 'ac', 'gree', ?3, ?4, '[]', (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_remotes), ?5, ?6);
-            )SQL";
-            if (sqlite3_prepare_v2(db_, insert_sql, -1, &stmt, nullptr) == SQLITE_OK)
-            {
-                sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 2, "格力空调", -1, SQLITE_STATIC);
-                sqlite3_bind_text(stmt, 3, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 4, state_str.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 5, now.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(stmt, 6, now.c_str(), -1, SQLITE_TRANSIENT);
-                if (sqlite3_step(stmt) == SQLITE_DONE)
-                {
-                    changed = true;
-                }
-                sqlite3_finalize(stmt);
-            }
-        }
-    }
-
-    if (changed)
-    {
-        EmitEvent({{"type", "remotes_changed"}, {"remotes", ListRemotes()}});
-    }
-}
-
-std::string IrService::GetDeviceAlias(const std::string& mac) const
-{
-    const auto clean_mac = Trim(mac);
-    if (clean_mac.empty()) return {};
-    std::lock_guard lock(mutex_);
-    const char* sql = "SELECT alias FROM ir_devices WHERE mac = ?1;";
-    sqlite3_stmt* stmt = nullptr;
-    std::string alias;
-    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
-    {
-        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
-        if (sqlite3_step(stmt) == SQLITE_ROW)
-        {
-            alias = SafeColumnText(stmt, 0);
-        }
-        sqlite3_finalize(stmt);
-    }
-    return alias;
-}
-
-nlohmann::json IrService::SetDeviceAlias(const std::string& mac, const std::string& alias)
-{
-    const auto clean_mac = Trim(mac);
-    if (clean_mac.empty()) throw std::invalid_argument("设备 MAC/ID 不能为空");
-    const auto clean_alias = Trim(alias);
-    if (clean_alias.empty()) throw std::invalid_argument("设备别名不能为空");
-    const auto now = FormatUtcNow();
-
-    {
-        std::lock_guard lock(mutex_);
-        const char* sql = R"SQL(
-            INSERT INTO ir_devices (mac, alias, updated_at)
-            VALUES (?1, ?2, ?3)
-            ON CONFLICT(mac) DO UPDATE SET
-                alias = excluded.alias,
-                updated_at = excluded.updated_at;
-        )SQL";
-        sqlite3_stmt* stmt = nullptr;
-        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
-        {
-            throw std::runtime_error(sqlite3_errmsg(db_));
-        }
-        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 2, clean_alias.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 3, now.c_str(), -1, SQLITE_TRANSIENT);
-        const int rc = sqlite3_step(stmt);
-        sqlite3_finalize(stmt);
-        if (rc != SQLITE_DONE)
-        {
-            throw std::runtime_error(sqlite3_errmsg(db_));
-        }
-    }
-    return {{"ok", true}, {"mac", clean_mac}, {"alias", clean_alias}};
-}
-
-std::unordered_map<std::string, int> IrService::GetDeviceSortOrders() const
-{
-    std::unordered_map<std::string, int> orders;
-    std::lock_guard lock(mutex_);
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db_, "SELECT mac, sort_order FROM ir_devices;", -1, &stmt, nullptr) == SQLITE_OK)
-    {
-        while (sqlite3_step(stmt) == SQLITE_ROW)
-        {
-            orders[SafeColumnText(stmt, 0)] = sqlite3_column_int(stmt, 1);
-        }
-        sqlite3_finalize(stmt);
-    }
-    return orders;
-}
-
-nlohmann::json IrService::ReorderDevices(const std::vector<std::string>& ordered_macs)
-{
-    const auto now = FormatUtcNow();
-    std::lock_guard lock(mutex_);
-    ExecSql(db_, "BEGIN IMMEDIATE;");
-    try
-    {
-        const char* sql = R"SQL(
-            INSERT INTO ir_devices (mac, alias, sort_order, updated_at)
-            VALUES (?1, '', ?2, ?3)
-            ON CONFLICT(mac) DO UPDATE SET
-                sort_order = excluded.sort_order,
-                updated_at = excluded.updated_at;
-        )SQL";
-        int idx = 0;
-        for (const auto& raw_mac : ordered_macs)
-        {
-            const auto mac = Trim(raw_mac);
-            if (mac.empty()) continue;
-            sqlite3_stmt* stmt = nullptr;
-            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
-            {
-                throw std::runtime_error(sqlite3_errmsg(db_));
-            }
-            sqlite3_bind_text(stmt, 1, mac.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int(stmt, 2, idx++);
-            sqlite3_bind_text(stmt, 3, now.c_str(), -1, SQLITE_TRANSIENT);
-            const int rc = sqlite3_step(stmt);
-            sqlite3_finalize(stmt);
-            if (rc != SQLITE_DONE)
-            {
-                throw std::runtime_error(sqlite3_errmsg(db_));
-            }
-        }
-        ExecSql(db_, "COMMIT;");
-    }
-    catch (...)
-    {
-        sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
-        throw;
-    }
-    return {{"ok", true}};
 }
 } // namespace spacestation::ir

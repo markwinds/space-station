@@ -1,5 +1,6 @@
 #include "ir/ir_websocket.hpp"
 
+#include "ir/ir_decoder.hpp"
 #include "logging/logger.hpp"
 
 #include <algorithm>
@@ -33,8 +34,7 @@ std::string FormatUtcNow()
 std::string NextRequestId()
 {
     static std::atomic<std::uint64_t> counter{1};
-    const auto id = counter.fetch_add(1, std::memory_order_relaxed);
-    return "req_" + std::to_string(id);
+    return "req_" + std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
 }
 
 std::string DumpJsonSafe(const nlohmann::json& value)
@@ -55,10 +55,7 @@ void IrClientWebSocketController::BroadcastEvent(const nlohmann::json& event)
     }
     for (const auto& conn : targets)
     {
-        if (conn && conn->connected())
-        {
-            conn->send(text);
-        }
+        if (conn && conn->connected()) conn->send(text);
     }
 }
 
@@ -72,10 +69,7 @@ void IrClientWebSocketController::StopAll()
     }
     for (const auto& conn : targets)
     {
-        if (conn && conn->connected())
-        {
-            conn->shutdown();
-        }
+        if (conn && conn->connected()) conn->shutdown();
     }
 }
 
@@ -117,52 +111,57 @@ IrDeviceWebSocketController::IrDeviceWebSocketController(IrService& ir_service,
 
 nlohmann::json IrDeviceWebSocketController::BuildDevicesJsonLocked() const
 {
-    const auto sort_orders = ir_service_.GetDeviceSortOrders();
-    std::vector<std::pair<int, nlohmann::json>> rows;
-    rows.reserve(devices_by_id_.size());
+    const auto saved = ir_service_.ListSavedDevices();
+    std::unordered_map<std::string, nlohmann::json> merged;
+    if (saved.is_array())
+    {
+        for (const auto& item : saved)
+        {
+            const auto mac = item.value("deviceId", std::string{});
+            if (!mac.empty()) merged[mac] = item;
+        }
+    }
+
     for (const auto& [id, session] : devices_by_id_)
     {
-        const auto it = sort_orders.find(session.device_id);
-        const int order = (it != sort_orders.end()) ? it->second : 1000000;
-        rows.push_back({order,
-                        {
-                            {"deviceId", session.device_id},
-                            {"mac", session.mac.empty() ? session.device_id : session.mac},
-                            {"name", session.name},
-                            {"firmware", session.firmware},
-                            {"ip", session.ip},
-                            {"rssi", session.rssi},
-                            {"irTxPin", session.ir_tx_pin},
-                            {"irRxPin", session.ir_rx_pin},
-                            {"hasRx", session.has_rx},
-                            {"learnMode", session.learn_mode},
-                            {"online", session.connection && session.connection->connected()},
-                            {"sortOrder", order},
-                            {"connectedAt", session.connected_at},
-                            {"lastSeenAt", session.last_seen_at},
-                        }});
+        const bool is_online = session.connection && session.connection->connected();
+        int sort_order = 1000000;
+        if (const auto it = merged.find(id); it != merged.end())
+        {
+            sort_order = it->second.value("sortOrder", 1000000);
+        }
+        merged[id] = {
+            {"deviceId", session.device_id},
+            {"mac", session.mac.empty() ? session.device_id : session.mac},
+            {"name", session.name},
+            {"firmware", session.firmware},
+            {"ip", session.ip},
+            {"rssi", session.rssi},
+            {"irTxPin", session.ir_tx_pin},
+            {"irRxPin", session.ir_rx_pin},
+            {"hasRx", session.has_rx},
+            {"learnMode", session.learn_mode},
+            {"online", is_online},
+            {"sortOrder", sort_order},
+            {"connectedAt", session.connected_at},
+            {"lastSeenAt", session.last_seen_at},
+        };
     }
-    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
-        if (a.first != b.first) return a.first < b.first;
-        return a.second.value("deviceId", std::string{}) < b.second.value("deviceId", std::string{});
+
+    std::vector<nlohmann::json> rows;
+    rows.reserve(merged.size());
+    for (auto& [_, val] : merged) rows.push_back(std::move(val));
+
+    std::sort(rows.begin(), rows.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
+        const int oa = a.value("sortOrder", 1000000);
+        const int ob = b.value("sortOrder", 1000000);
+        if (oa != ob) return oa < ob;
+        return a.value("deviceId", std::string{}) < b.value("deviceId", std::string{});
     });
 
     nlohmann::json list = nlohmann::json::array();
-    for (auto& [_, item] : rows)
-    {
-        list.push_back(std::move(item));
-    }
+    for (auto& item : rows) list.push_back(std::move(item));
     return list;
-}
-
-void IrDeviceWebSocketController::BroadcastDevicesLocked()
-{
-    if (!client_ws_) return;
-    const auto event = nlohmann::json{
-        {"type", "devices"},
-        {"devices", BuildDevicesJsonLocked()},
-    };
-    client_ws_->BroadcastEvent(event);
 }
 
 void IrDeviceWebSocketController::EvictStaleDevices()
@@ -183,10 +182,7 @@ void IrDeviceWebSocketController::EvictStaleDevices()
                 if (it->second.connection)
                 {
                     conn_to_device_id_.erase(it->second.connection);
-                    if (it->second.connection->connected())
-                    {
-                        stale_conns.push_back(it->second.connection);
-                    }
+                    if (it->second.connection->connected()) stale_conns.push_back(it->second.connection);
                 }
                 evicted_ids.push_back(it->first);
                 it = devices_by_id_.erase(it);
@@ -196,26 +192,17 @@ void IrDeviceWebSocketController::EvictStaleDevices()
                 ++it;
             }
         }
-        if (!evicted_ids.empty())
-        {
-            devices_snapshot = BuildDevicesJsonLocked();
-        }
+        if (!evicted_ids.empty()) devices_snapshot = BuildDevicesJsonLocked();
     }
 
-    for (const auto& conn : stale_conns)
-    {
-        conn->shutdown();
-    }
+    for (const auto& conn : stale_conns) conn->shutdown();
     if (!evicted_ids.empty())
     {
         for (const auto& id : evicted_ids)
         {
             ir_service_.RecordLog(id, "sys", "设备心跳超时离线", {{"deviceId", id}});
         }
-        if (client_ws_)
-        {
-            client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
-        }
+        if (client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
     }
 }
 
@@ -270,10 +257,7 @@ nlohmann::json IrDeviceWebSocketController::SendCommand(const std::string& reque
     const auto request_id = NextRequestId();
     nlohmann::json wire = command;
     wire["requestId"] = request_id;
-    if (!wire.contains("cmd"))
-    {
-        wire["cmd"] = "send";
-    }
+    if (!wire.contains("cmd")) wire["cmd"] = "send";
 
     target_conn->send(DumpJsonSafe(wire));
 
@@ -283,12 +267,7 @@ nlohmann::json IrDeviceWebSocketController::SendCommand(const std::string& reque
     if (!protocol.empty()) summary += " (" + protocol + ")";
     ir_service_.RecordLog(resolved_device_id, "tx", summary, wire);
 
-    return {
-        {"ok", true},
-        {"deviceId", resolved_device_id},
-        {"requestId", request_id},
-        {"message", "指令已发送至设备"},
-    };
+    return {{"ok", true}, {"deviceId", resolved_device_id}, {"requestId", request_id}, {"message", "指令已发送至设备"}};
 }
 
 nlohmann::json IrDeviceWebSocketController::SetLearnMode(const std::string& requested_device_id, bool enabled)
@@ -310,22 +289,12 @@ nlohmann::json IrDeviceWebSocketController::SetLearnMode(const std::string& requ
         }
     }
 
-    if (!target_conn)
-    {
-        return {{"ok", false}, {"message", "没有在线的 ESP32 红外设备"}};
-    }
+    if (!target_conn) return {{"ok", false}, {"message", "没有在线的 ESP32 红外设备"}};
 
-    const nlohmann::json msg = {
-        {"cmd", "set_learn_mode"},
-        {"enabled", enabled},
-        {"requestId", NextRequestId()},
-    };
+    const nlohmann::json msg = {{"cmd", "set_learn_mode"}, {"enabled", enabled}, {"requestId", NextRequestId()}};
     target_conn->send(DumpJsonSafe(msg));
-    ir_service_.RecordLog(resolved_device_id, "sys", enabled ? "开启红外学习/调试模式" : "关闭红外学习/调试模式", msg);
-    if (client_ws_)
-    {
-        client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
-    }
+    ir_service_.RecordLog(resolved_device_id, "sys", enabled ? "开启红外学习/抓包模式" : "关闭红外学习/抓包模式", msg);
+    if (client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
     return {{"ok", true}, {"deviceId", resolved_device_id}, {"learnMode", enabled}};
 }
 
@@ -336,16 +305,10 @@ nlohmann::json IrDeviceWebSocketController::RenameDevice(const std::string& devi
     {
         std::lock_guard lock(mutex_);
         auto it = devices_by_id_.find(device_id);
-        if (it != devices_by_id_.end())
-        {
-            it->second.name = res["alias"].get<std::string>();
-        }
+        if (it != devices_by_id_.end()) it->second.name = res["alias"].get<std::string>();
         devices_snapshot = BuildDevicesJsonLocked();
     }
-    if (client_ws_)
-    {
-        client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
-    }
+    if (client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
     res["devices"] = devices_snapshot;
     return res;
 }
@@ -358,12 +321,29 @@ nlohmann::json IrDeviceWebSocketController::ReorderDevices(const std::vector<std
         std::lock_guard lock(mutex_);
         devices_snapshot = BuildDevicesJsonLocked();
     }
-    if (client_ws_)
-    {
-        client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
-    }
+    if (client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
     res["devices"] = devices_snapshot;
     return res;
+}
+
+void IrDeviceWebSocketController::DeleteDevice(const std::string& device_id)
+{
+    drogon::WebSocketConnectionPtr conn_to_close;
+    nlohmann::json devices_snapshot;
+    ir_service_.DeleteDevice(device_id);
+    {
+        std::lock_guard lock(mutex_);
+        auto it = devices_by_id_.find(device_id);
+        if (it != devices_by_id_.end())
+        {
+            conn_to_close = it->second.connection;
+            if (conn_to_close) conn_to_device_id_.erase(conn_to_close);
+            devices_by_id_.erase(it);
+        }
+        devices_snapshot = BuildDevicesJsonLocked();
+    }
+    if (conn_to_close && conn_to_close->connected()) conn_to_close->shutdown();
+    if (client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
 }
 
 void IrDeviceWebSocketController::StopAll()
@@ -380,15 +360,12 @@ void IrDeviceWebSocketController::StopAll()
     }
     for (const auto& conn : targets)
     {
-        if (conn && conn->connected())
-        {
-            conn->shutdown();
-        }
+        if (conn && conn->connected()) conn->shutdown();
     }
 }
 
 void IrDeviceWebSocketController::handleNewConnection(const drogon::HttpRequestPtr& request,
-                                                      const drogon::WebSocketConnectionPtr& connection)
+                                                      const drogon::WebSocketConnectionPtr& /*connection*/)
 {
     const auto peer = request ? request->peerAddr().toIp() : std::string{};
     const auto msg = "IR device WebSocket connected from " + peer;
@@ -416,10 +393,7 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
         return;
     }
 
-    if (type != drogon::WebSocketMessageType::Text)
-    {
-        return;
-    }
+    if (type != drogon::WebSocketMessageType::Text) return;
 
     nlohmann::json payload;
     try
@@ -442,11 +416,11 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
         std::string device_id = !mac.empty() ? mac : payload.value("deviceId", std::string{"esp32-ir-1"});
         if (device_id.empty()) device_id = "esp32-ir-1";
 
-        const auto reported_name = payload.value("name", device_id);
+        const auto reported_name = payload.value("name", std::string{"新设备"});
         const auto ip = payload.value("ip", std::string{});
         const auto firmware = payload.value("firmware", std::string{"1.0.0"});
         ir_service_.UpsertDeviceMetadata(device_id, reported_name, ip, firmware);
-        ir_service_.EnsureDeviceHasRemote(device_id);
+        ir_service_.EnsureDeviceHasDefaultBinding(device_id);
         const auto saved_alias = ir_service_.GetDeviceAlias(device_id);
         const auto display_name = !saved_alias.empty() ? saved_alias : reported_name;
 
@@ -471,8 +445,8 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
             session.ip = ip;
             session.rssi = payload.value("rssi", 0);
             session.ir_tx_pin = payload.value("irTxPin", 4);
-            session.ir_rx_pin = payload.value("irRxPin", -1);
-            session.has_rx = payload.value("hasRx", false);
+            session.ir_rx_pin = payload.value("irRxPin", 5);
+            session.has_rx = payload.value("hasRx", true);
             session.learn_mode = learn_mode;
             session.connected_at = now_iso;
             session.last_seen_at = now_iso;
@@ -481,10 +455,7 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
             conn_to_device_id_[connection] = device_id;
             devices_snapshot = BuildDevicesJsonLocked();
         }
-        if (old_conn && old_conn->connected())
-        {
-            old_conn->shutdown();
-        }
+        if (old_conn && old_conn->connected()) old_conn->shutdown();
 
         const nlohmann::json welcome = {
             {"type", "welcome"},
@@ -495,10 +466,7 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
         };
         connection->send(DumpJsonSafe(welcome));
         ir_service_.RecordLog(device_id, "sys", "设备已上线 (" + display_name + ")", payload);
-        if (client_ws_)
-        {
-            client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
-        }
+        if (client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
         return;
     }
 
@@ -526,10 +494,7 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
             }
         }
         connection->send(DumpJsonSafe({{"type", "pong"}, {"serverTime", now_iso}}));
-        if (updated && client_ws_)
-        {
-            client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
-        }
+        if (updated && client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
         return;
     }
 
@@ -554,21 +519,34 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
         const bool ok = payload.value("ok", true);
         const auto msg = payload.value("message", ok ? std::string{"红外发射成功"} : std::string{"红外发射失败"});
         ir_service_.RecordLog(device_id, "sys", msg, payload);
-        if (client_ws_)
-        {
-            client_ws_->BroadcastEvent({{"type", "tx_ack"}, {"deviceId", device_id}, {"payload", payload}});
-        }
+        if (client_ws_) client_ws_->BroadcastEvent({{"type", "tx_ack"}, {"deviceId", device_id}, {"payload", payload}});
         return;
     }
 
-    if (msg_type == "rx_capture")
+    if (msg_type == "rx_raw" || msg_type == "rx_capture")
     {
-        const auto protocol = payload.value("protocol", std::string{"UNKNOWN"});
-        const auto summary = "捕获红外信号: " + protocol;
-        ir_service_.RecordLog(device_id, "rx", summary, payload);
+        std::vector<uint16_t> timings;
+        if (payload.contains("timings") && payload["timings"].is_array())
+        {
+            timings.reserve(payload["timings"].size());
+            for (const auto& item : payload["timings"])
+            {
+                if (item.is_number_integer())
+                {
+                    const int v = item.get<int>();
+                    if (v > 0 && v <= 65535) timings.push_back(static_cast<uint16_t>(v));
+                }
+            }
+        }
+
+        const int freq_khz = payload.value("freqKhz", 38);
+        nlohmann::json capture = !timings.empty() ? IrDecoder::Decode(timings, freq_khz).ToJson() : payload;
+        const auto protocol = capture.value("protocol", std::string{"UNKNOWN"});
+        const auto summary = "云端识别红外信号: " + protocol + " (" + std::to_string(timings.size()) + "段)";
+        ir_service_.RecordLog(device_id, "rx", summary, capture);
         if (client_ws_)
         {
-            client_ws_->BroadcastEvent({{"type", "rx_capture"}, {"deviceId", device_id}, {"capture", payload}});
+            client_ws_->BroadcastEvent({{"type", "rx_capture"}, {"deviceId", device_id}, {"capture", capture}});
         }
         return;
     }
@@ -597,10 +575,7 @@ void IrDeviceWebSocketController::handleConnectionClosed(const drogon::WebSocket
     if (!disconnected_id.empty())
     {
         ir_service_.RecordLog(disconnected_id, "sys", "设备已断开连接", {{"deviceId", disconnected_id}});
-        if (client_ws_)
-        {
-            client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
-        }
+        if (client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
     }
 }
 } // namespace spacestation::ir
