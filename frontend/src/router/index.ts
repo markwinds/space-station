@@ -40,6 +40,7 @@ const WebhookMockTool = lazyTool(() => import("@/components/tools/WebhookMockToo
 const WatchdogTool = lazyTool(() => import("@/components/tools/WatchdogTool.vue"));
 const SshTool = lazyTool(() => import("@/components/tools/SshTool.vue"));
 const SerialTool = lazyTool(() => import("@/components/tools/SerialTool.vue"));
+const IrRemoteTool = lazyTool(() => import("@/components/tools/IrRemoteTool.vue"));
 const AuthenticatorTool = lazyTool(() => import("@/components/tools/AuthenticatorTool.vue"));
 const TerminalPluginTool = lazyTool(() => import("@/components/tools/TerminalPluginTool.vue"));
 const TextCompareTool = lazyTool(() => import("@/components/tools/TextCompareTool.vue"));
@@ -259,6 +260,15 @@ const router = createRouter({
         tool: findTool("serial"),
         component: SerialTool,
         hideHeader: true,
+      },
+    },
+    {
+      path: "/tools/ir-remote",
+      name: "ir-remote",
+      component: ToolView,
+      props: {
+        tool: findTool("irRemote"),
+        component: IrRemoteTool,
       },
     },
     {

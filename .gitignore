@@ -9,3 +9,6 @@ Thumbs.db
 .idea/
 .vscode/
 backend/skills/system/run-workflow/SKILL.md
+firmware/esp32-ir/certs/
+firmware/esp32-ir/secrets.h
+

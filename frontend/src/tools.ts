@@ -20,9 +20,10 @@ import {
   PulseOutline,
   RadioOutline,
   ScanOutline,
+  WifiOutline,
 } from "@vicons/ionicons5";
 
-export type ToolId = "docs" | "clipboard" | "jsonFormatter" | "codecLab" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "vehicleLab" | "transfer" | "networkScan" | "netDebug" | "webhookMock" | "watchdog" | "ssh" | "serial" | "terminalPlugins" | "runtime";
+export type ToolId = "docs" | "clipboard" | "jsonFormatter" | "codecLab" | "textCompare" | "screenshot" | "fileManager" | "certificate" | "authenticator" | "timeManager" | "habits" | "vehicleLab" | "transfer" | "networkScan" | "netDebug" | "webhookMock" | "watchdog" | "ssh" | "serial" | "irRemote" | "terminalPlugins" | "runtime";
 
 export interface ToolDefinition {
   id: ToolId;
@@ -186,6 +187,14 @@ export const tools: ToolDefinition[] = [
     category: "Device",
     icon: HardwareChipOutline,
     path: "/tools/serial",
+  },
+  {
+    id: "irRemote",
+    title: "红外遥控",
+    description: "通过 ESP32 长连接远程控制格力等空调与通用红外家电，支持红外抓包学习",
+    category: "Device",
+    icon: WifiOutline,
+    path: "/tools/ir-remote",
   },
   {
     id: "terminalPlugins",

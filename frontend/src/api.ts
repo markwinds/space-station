@@ -2800,3 +2800,188 @@ export async function sendWatchdogTestAlert(
     throw new Error(extractAxiosErrorMessage(error, "发送测试告警失败"));
   }
 }
+
+// --- Generic IR Remote ---
+
+export type IrAcMode = "auto" | "cool" | "dry" | "fan" | "heat";
+export type IrAcFan = "auto" | "low" | "mid" | "high";
+
+export interface IrAcState {
+  power: boolean;
+  mode: IrAcMode;
+  temp: number;
+  fan: IrAcFan;
+  swingV: boolean;
+  swingH: boolean;
+  turbo: boolean;
+  light: boolean;
+  sleep: boolean;
+  quiet: boolean;
+  model: string;
+}
+
+export interface IrCustomButton {
+  id: string;
+  label: string;
+  type: "key" | "raw";
+  protocol: string;
+  code?: string;
+  bits?: number;
+  freqKhz?: number;
+  timings?: number[];
+}
+
+export interface IrRemoteProfile {
+  id: string;
+  name: string;
+  kind: "ac" | "custom";
+  protocol: string;
+  deviceId: string;
+  state: IrAcState;
+  buttons: IrCustomButton[];
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IrDeviceInfo {
+  deviceId: string;
+  name: string;
+  firmware: string;
+  ip: string;
+  rssi: number;
+  irTxPin: number;
+  irRxPin: number;
+  hasRx: boolean;
+  learnMode: boolean;
+  online: boolean;
+  connectedAt: string;
+  lastSeenAt: string;
+}
+
+export interface IrLogEntry {
+  id: number;
+  deviceId: string;
+  direction: "tx" | "rx" | "sys";
+  summary: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface IrCapturePayload {
+  protocol: string;
+  code?: string;
+  bits?: number;
+  freqKhz?: number;
+  timings?: number[];
+  description?: string;
+}
+
+export async function fetchIrState(limit = 80): Promise<{
+  ok: boolean;
+  devices: IrDeviceInfo[];
+  remotes: IrRemoteProfile[];
+  logs: IrLogEntry[];
+}> {
+  try {
+    const { data } = await axios.get("/api/tools/ir/state", { params: { limit } });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "加载红外遥控状态失败"));
+  }
+}
+
+export async function createIrRemote(payload: {
+  name: string;
+  kind: "ac" | "custom";
+  protocol: string;
+  deviceId?: string;
+}): Promise<{ ok: boolean; remote: IrRemoteProfile }> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/remotes", payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "创建遥控器失败"));
+  }
+}
+
+export async function updateIrRemote(
+  id: string,
+  payload: Partial<Pick<IrRemoteProfile, "name" | "protocol" | "deviceId" | "state" | "buttons">>,
+): Promise<{ ok: boolean; remote: IrRemoteProfile }> {
+  try {
+    const { data } = await axios.put(`/api/tools/ir/remotes/${encodeURIComponent(id)}`, payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "更新遥控器失败"));
+  }
+}
+
+export async function deleteIrRemote(id: string): Promise<void> {
+  try {
+    await axios.delete(`/api/tools/ir/remotes/${encodeURIComponent(id)}`);
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除遥控器失败"));
+  }
+}
+
+export async function addIrCustomButton(
+  remoteId: string,
+  button: Omit<IrCustomButton, "id">,
+): Promise<{ ok: boolean; remote: IrRemoteProfile }> {
+  try {
+    const { data } = await axios.post(`/api/tools/ir/remotes/${encodeURIComponent(remoteId)}/buttons`, button);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "添加按键失败"));
+  }
+}
+
+export async function deleteIrCustomButton(
+  remoteId: string,
+  buttonId: string,
+): Promise<{ ok: boolean; remote: IrRemoteProfile }> {
+  try {
+    const { data } = await axios.delete(
+      `/api/tools/ir/remotes/${encodeURIComponent(remoteId)}/buttons/${encodeURIComponent(buttonId)}`,
+    );
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除按键失败"));
+  }
+}
+
+export async function sendIrCommand(payload: Record<string, unknown>): Promise<{
+  ok: boolean;
+  deviceId?: string;
+  requestId?: string;
+  message?: string;
+  remote?: IrRemoteProfile;
+}> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/send", payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "发送红外指令失败"));
+  }
+}
+
+export async function setIrLearnMode(
+  deviceId: string,
+  enabled: boolean,
+): Promise<{ ok: boolean; deviceId?: string; learnMode?: boolean }> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/learn", { deviceId, enabled });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "切换红外学习模式失败"));
+  }
+}
+
+export async function clearIrLogs(): Promise<void> {
+  try {
+    await axios.delete("/api/tools/ir/logs");
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "清空日志失败"));
+  }
+}

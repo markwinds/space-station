@@ -8,6 +8,8 @@
 #include "config/config_store.hpp"
 #include "docs/docs_service.hpp"
 #include "files/file_manager_service.hpp"
+#include "ir/ir_service.hpp"
+#include "ir/ir_websocket.hpp"
 #include "netdebug/http_debug_service.hpp"
 #include "netdebug/net_debug_websocket.hpp"
 #include "network/network_scan_websocket.hpp"
@@ -86,6 +88,7 @@ class HttpServer
     clipboard::ClipboardService clipboard_service_;
     webhook::WebhookService webhook_service_;
     watchdog::WatchdogService watchdog_service_;
+    ir::IrService ir_service_;
     std::shared_ptr<serial::SerialWebSocketController> serial_websocket_controller_;
     std::shared_ptr<serial::BrowserSerialShareWebSocketController> browser_serial_share_websocket_controller_;
     std::shared_ptr<ssh::SshWebSocketController> ssh_websocket_controller_;
@@ -95,6 +98,8 @@ class HttpServer
     std::shared_ptr<clipboard::ClipboardWebSocketController> clipboard_websocket_controller_;
     std::shared_ptr<webhook::WebhookWebSocketController> webhook_websocket_controller_;
     std::shared_ptr<watchdog::WatchdogWebSocketController> watchdog_websocket_controller_;
+    std::shared_ptr<ir::IrClientWebSocketController> ir_client_websocket_controller_;
+    std::shared_ptr<ir::IrDeviceWebSocketController> ir_device_websocket_controller_;
     std::thread server_thread_;
     std::atomic<bool> started_{false};
 };

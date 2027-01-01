@@ -88,6 +88,8 @@ add_executable(space-station
         src/files/file_manager_service.cpp
         src/http/http_server.cpp
         src/http/static_asset_utils.cpp
+        src/ir/ir_service.cpp
+        src/ir/ir_websocket.cpp
         src/logging/logger.cpp
         src/netdebug/http_debug_service.cpp
         src/netdebug/net_debug_websocket.cpp

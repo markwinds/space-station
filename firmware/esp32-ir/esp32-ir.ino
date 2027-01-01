@@ -1,0 +1,590 @@
+// Space Station Generic IR Remote Firmware for ESP32-C3 SuperMini
+// Supports:
+// - Wi-Fi + mTLS WebSocket Secure (WSS) persistent connection to Space Station
+// - 15s heartbeat + 45s dead-connection detection + auto reconnect
+// - Generic IR TX via IRremoteESP8266: Gree AC (IRGreeAC), multi-brand AC (IRac),
+//   standard key protocols (NEC/Sony/Samsung/LG/RC5/RC6/Panasonic), and Raw timings
+// - Optional IR RX learning/debug mode (set ENABLE_IR_RX to 1 when receiver is wired)
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+
+#include <IRremoteESP8266.h>
+#include <IRsend.h>
+#include <IRac.h>
+#include <IRutils.h>
+#include <ir_Gree.h>
+
+#include "secrets.h"
+
+// ================= Hardware Pins (ESP32-C3 SuperMini) =================
+#define LED_PIN        8   // Onboard blue LED (active LOW)
+#define IR_TX_PIN      4   // IR transmitter module DAT/S pin
+#define IR_RX_PIN      5   // IR receiver module OUT pin (optional)
+#define ENABLE_IR_RX   0   // Change to 1 after wiring IR receiver to GPIO 5
+
+#if ENABLE_IR_RX
+#include <IRrecv.h>
+static const uint16_t kCaptureBufferSize = 1024;
+static const uint8_t kTimeoutMs = 50;
+IRrecv irrecv(IR_RX_PIN, kCaptureBufferSize, kTimeoutMs, true);
+decode_results rxResults;
+#endif
+
+// ================= Constants =================
+static const char* kFirmwareVersion = "1.0.0";
+static const uint32_t kHeartbeatIntervalMs = 15000;
+static const uint32_t kHeartbeatTimeoutMs  = 45000;
+static const uint32_t kWifiRetryMs         = 5000;
+
+IRsend irsend(IR_TX_PIN);
+IRGreeAC greeAc(IR_TX_PIN);
+IRac universalAc(IR_TX_PIN);
+
+WiFiClientSecure tlsClient;
+
+bool wsConnected = false;
+bool learnMode = false;
+uint32_t lastPingSentMs = 0;
+uint32_t lastPongRecvMs = 0;
+uint32_t nextReconnectMs = 0;
+uint32_t reconnectBackoffMs = 2000;
+
+// ================= Helpers =================
+
+void blinkLed(int count, int onMs = 80, int offMs = 80) {
+  for (int i = 0; i < count; ++i) {
+    digitalWrite(LED_PIN, LOW);   // Active LOW: ON
+    delay(onMs);
+    digitalWrite(LED_PIN, HIGH);  // OFF
+    if (i + 1 < count) delay(offMs);
+  }
+}
+
+bool readExact(uint8_t* buf, size_t len, uint32_t timeoutMs = 3000) {
+  size_t got = 0;
+  uint32_t start = millis();
+  while (got < len) {
+    if (!tlsClient.connected()) return false;
+    int avail = tlsClient.available();
+    if (avail > 0) {
+      int n = tlsClient.read(buf + got, len - got);
+      if (n > 0) got += static_cast<size_t>(n);
+    } else {
+      if (millis() - start > timeoutMs) return false;
+      delay(2);
+    }
+  }
+  return true;
+}
+
+bool wsSendFrame(uint8_t opcode, const uint8_t* data, size_t len) {
+  if (!wsConnected || !tlsClient.connected()) return false;
+
+  uint8_t header[14];
+  size_t hlen = 0;
+  header[hlen++] = 0x80 | (opcode & 0x0F);  // FIN=1
+
+  if (len < 126) {
+    header[hlen++] = 0x80 | static_cast<uint8_t>(len);  // MASK=1
+  } else if (len <= 0xFFFF) {
+    header[hlen++] = 0x80 | 126;
+    header[hlen++] = (len >> 8) & 0xFF;
+    header[hlen++] = len & 0xFF;
+  } else {
+    return false;  // Payload too large for embedded
+  }
+
+  uint8_t mask[4];
+  uint32_t r = esp_random();
+  mask[0] = (r >> 24) & 0xFF;
+  mask[1] = (r >> 16) & 0xFF;
+  mask[2] = (r >> 8) & 0xFF;
+  mask[3] = r & 0xFF;
+  memcpy(header + hlen, mask, 4);
+  hlen += 4;
+
+  if (tlsClient.write(header, hlen) != hlen) return false;
+
+  uint8_t chunk[256];
+  size_t sent = 0;
+  while (sent < len) {
+    size_t n = min(sizeof(chunk), len - sent);
+    for (size_t i = 0; i < n; ++i) {
+      chunk[i] = data[sent + i] ^ mask[(sent + i) & 3];
+    }
+    if (tlsClient.write(chunk, n) != n) return false;
+    sent += n;
+  }
+  return true;
+}
+
+bool wsSendText(const String& text) {
+  return wsSendFrame(0x1, reinterpret_cast<const uint8_t*>(text.c_str()), text.length());
+}
+
+void wsDisconnect(const char* reason) {
+  if (wsConnected) {
+    Serial.printf("[WS] Disconnecting: %s\n", reason);
+  }
+  wsConnected = false;
+  tlsClient.stop();
+  nextReconnectMs = millis() + reconnectBackoffMs;
+  reconnectBackoffMs = min<uint32_t>(reconnectBackoffMs * 2, 30000);
+}
+
+void sendHello() {
+  JsonDocument doc;
+  doc["type"] = "hello";
+  doc["deviceId"] = DEVICE_ID;
+  doc["name"] = DEVICE_NAME;
+  doc["firmware"] = kFirmwareVersion;
+  doc["ip"] = WiFi.localIP().toString();
+  doc["rssi"] = WiFi.RSSI();
+  doc["irTxPin"] = IR_TX_PIN;
+  doc["irRxPin"] = ENABLE_IR_RX ? IR_RX_PIN : -1;
+  doc["hasRx"] = (ENABLE_IR_RX == 1);
+
+  String out;
+  serializeJson(doc, out);
+  wsSendText(out);
+}
+
+void sendTxAck(const String& requestId, bool ok, const String& msg) {
+  JsonDocument doc;
+  doc["type"] = "tx_ack";
+  doc["deviceId"] = DEVICE_ID;
+  doc["requestId"] = requestId;
+  doc["ok"] = ok;
+  doc["message"] = msg;
+  String out;
+  serializeJson(doc, out);
+  wsSendText(out);
+}
+
+bool wsConnect() {
+  Serial.printf("[WS] Connecting to wss://%s:%d%s ...\n", SERVER_HOST, SERVER_PORT, SERVER_WS_PATH);
+
+  tlsClient.stop();
+  tlsClient.setInsecure();  // Skip server CA clock/rotation dependency; mTLS client cert is still presented
+  tlsClient.setCertificate(CLIENT_CERT_PEM);
+  tlsClient.setPrivateKey(CLIENT_KEY_PEM);
+  tlsClient.setTimeout(5000);
+
+  if (!tlsClient.connect(SERVER_HOST, SERVER_PORT)) {
+    Serial.println("[WS] TLS connect failed");
+    return false;
+  }
+
+  // Send RFC 6455 Upgrade request
+  String req = String("GET ") + SERVER_WS_PATH + " HTTP/1.1\r\n" +
+               "Host: " + SERVER_HOST + "\r\n" +
+               "Upgrade: websocket\r\n" +
+               "Connection: Upgrade\r\n" +
+               "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+               "Sec-WebSocket-Version: 13\r\n\r\n";
+  tlsClient.print(req);
+
+  // Read HTTP response headers
+  String statusLine = tlsClient.readStringUntil('\n');
+  statusLine.trim();
+  if (!statusLine.startsWith("HTTP/1.1 101")) {
+    Serial.printf("[WS] Handshake failed: %s\n", statusLine.c_str());
+    tlsClient.stop();
+    return false;
+  }
+  while (tlsClient.connected()) {
+    String line = tlsClient.readStringUntil('\n');
+    if (line == "\r" || line.length() == 0) break;
+  }
+
+  wsConnected = true;
+  reconnectBackoffMs = 2000;
+  lastPingSentMs = millis();
+  lastPongRecvMs = millis();
+  Serial.println("[WS] Connected (mTLS WSS)!");
+  sendHello();
+  blinkLed(2, 60, 60);
+  return true;
+}
+
+// ================= IR Execution =================
+
+gree_ac_remote_model_t parseGreeModel(const String& m) {
+  if (m.equalsIgnoreCase("yaa1fb"))  return gree_ac_remote_model_t::YAA1FB;
+  if (m.equalsIgnoreCase("ybofb"))   return gree_ac_remote_model_t::YBOFB;
+  if (m.equalsIgnoreCase("yx1fsf"))  return gree_ac_remote_model_t::YX1FSF;
+  if (m.equalsIgnoreCase("yac1fb9")) return gree_ac_remote_model_t::YAC1FB9;
+  return gree_ac_remote_model_t::YAN1F1;
+}
+
+bool executeGreeAc(JsonObject state, String& outMsg) {
+  bool power  = state["power"]  | false;
+  String mode = state["mode"]   | "cool";
+  uint8_t temp = state["temp"]  | 26;
+  String fan  = state["fan"]    | "auto";
+  bool swingV = state["swingV"] | true;
+  bool swingH = state["swingH"] | false;
+  bool turbo  = state["turbo"]  | false;
+  bool light  = state["light"]  | true;
+  bool sleep  = state["sleep"]  | false;
+  bool quiet  = state["quiet"]  | false;
+  String model = state["model"] | "yan1f1";
+
+  greeAc.setModel(parseGreeModel(model));
+  greeAc.setPower(power);
+
+  if (mode == "auto")      greeAc.setMode(kGreeAuto);
+  else if (mode == "dry")  greeAc.setMode(kGreeDry);
+  else if (mode == "fan")  greeAc.setMode(kGreeFan);
+  else if (mode == "heat") greeAc.setMode(kGreeHeat);
+  else                     greeAc.setMode(kGreeCool);
+
+  greeAc.setTemp(constrain(temp, 16, 30));
+
+  if (fan == "low")       greeAc.setFan(kGreeFanMin);
+  else if (fan == "mid")  greeAc.setFan(kGreeFanMed);
+  else if (fan == "high") greeAc.setFan(kGreeFanMax);
+  else                    greeAc.setFan(kGreeFanAuto);
+
+  greeAc.setSwingVertical(swingV, swingV ? kGreeSwingAuto : kGreeSwingMiddle);
+  greeAc.setSwingHorizontal(swingH ? kGreeSwingHAuto : kGreeSwingHOff);
+  greeAc.setTurbo(turbo);
+  greeAc.setLight(light);
+  greeAc.setSleep(sleep);
+  greeAc.setXFan(false);
+  (void)quiet;
+
+  greeAc.send();
+  outMsg = String("Gree(") + model + ") " + (power ? "ON" : "OFF") + " " + mode + " " + String(temp) + "C";
+  Serial.println("[IR TX] " + outMsg);
+  return true;
+}
+
+bool executeUniversalAc(const String& proto, JsonObject state, String& outMsg) {
+  decode_type_t dt = decode_type_t::UNKNOWN;
+  if (proto.equalsIgnoreCase("midea"))          dt = decode_type_t::MIDEA;
+  else if (proto.equalsIgnoreCase("daikin"))    dt = decode_type_t::DAIKIN;
+  else if (proto.equalsIgnoreCase("haier"))     dt = decode_type_t::HAIER_AC;
+  else if (proto.equalsIgnoreCase("panasonic")) dt = decode_type_t::PANASONIC_AC;
+  else if (proto.equalsIgnoreCase("tcl"))       dt = decode_type_t::TCL112AC;
+
+  if (dt == decode_type_t::UNKNOWN) {
+    outMsg = "Unsupported AC protocol: " + proto;
+    return false;
+  }
+
+  bool power  = state["power"] | false;
+  String mode = state["mode"]  | "cool";
+  float temp  = state["temp"]  | 26;
+  String fan  = state["fan"]   | "auto";
+
+  universalAc.next.protocol = dt;
+  universalAc.next.power = power;
+  universalAc.next.degrees = temp;
+  universalAc.next.celsius = true;
+
+  if (mode == "auto")      universalAc.next.mode = stdAc::opmode_t::kAuto;
+  else if (mode == "dry")  universalAc.next.mode = stdAc::opmode_t::kDry;
+  else if (mode == "fan")  universalAc.next.mode = stdAc::opmode_t::kFan;
+  else if (mode == "heat") universalAc.next.mode = stdAc::opmode_t::kHeat;
+  else                     universalAc.next.mode = stdAc::opmode_t::kCool;
+
+  if (fan == "low")       universalAc.next.fanspeed = stdAc::fanspeed_t::kLow;
+  else if (fan == "mid")  universalAc.next.fanspeed = stdAc::fanspeed_t::kMedium;
+  else if (fan == "high") universalAc.next.fanspeed = stdAc::fanspeed_t::kHigh;
+  else                    universalAc.next.fanspeed = stdAc::fanspeed_t::kAuto;
+
+  universalAc.next.swingv = (state["swingV"] | true) ? stdAc::swingv_t::kAuto : stdAc::swingv_t::kOff;
+  universalAc.next.swingh = (state["swingH"] | false) ? stdAc::swingh_t::kAuto : stdAc::swingh_t::kOff;
+  universalAc.next.turbo  = state["turbo"] | false;
+  universalAc.next.light  = state["light"] | true;
+  universalAc.next.quiet  = state["quiet"] | false;
+  universalAc.next.sleep  = (state["sleep"] | false) ? 0 : -1;
+
+  universalAc.sendAc();
+  outMsg = proto + " AC " + (power ? "ON" : "OFF") + " " + mode + " " + String(static_cast<int>(temp)) + "C";
+  Serial.println("[IR TX] " + outMsg);
+  return true;
+}
+
+bool executeKey(const String& proto, const String& codeStr, uint16_t bits, String& outMsg) {
+  uint64_t code = strtoull(codeStr.c_str(), nullptr, 0);
+  if (proto.equalsIgnoreCase("nec"))            irsend.sendNEC(code, bits);
+  else if (proto.equalsIgnoreCase("sony"))      irsend.sendSony(code, bits);
+  else if (proto.equalsIgnoreCase("samsung"))   irsend.sendSAMSUNG(code, bits);
+  else if (proto.equalsIgnoreCase("lg"))        irsend.sendLG(code, bits);
+  else if (proto.equalsIgnoreCase("rc5"))       irsend.sendRC5(code, bits);
+  else if (proto.equalsIgnoreCase("rc6"))       irsend.sendRC6(code, bits);
+  else if (proto.equalsIgnoreCase("panasonic")) irsend.sendPanasonic64(code, bits);
+  else {
+    outMsg = "Unsupported key protocol: " + proto;
+    return false;
+  }
+  outMsg = "Key " + proto + " " + codeStr + " (" + String(bits) + "b)";
+  Serial.println("[IR TX] " + outMsg);
+  return true;
+}
+
+bool executeRaw(JsonArray timingsArr, uint16_t freqKhz, String& outMsg) {
+  size_t count = timingsArr.size();
+  if (count == 0 || count > 600) {
+    outMsg = "Invalid raw timings length: " + String(count);
+    return false;
+  }
+  uint16_t* buf = new uint16_t[count];
+  for (size_t i = 0; i < count; ++i) {
+    buf[i] = timingsArr[i].as<uint16_t>();
+  }
+  irsend.sendRaw(buf, static_cast<uint16_t>(count), freqKhz);
+  delete[] buf;
+  outMsg = "Raw " + String(freqKhz) + "kHz (" + String(count) + " timings)";
+  Serial.println("[IR TX] " + outMsg);
+  return true;
+}
+
+void handleServerMessage(const String& payload) {
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, payload);
+  if (err) {
+    Serial.printf("[WS] JSON parse error: %s\n", err.c_str());
+    return;
+  }
+
+  String msgType = doc["type"] | "";
+  if (msgType == "pong") {
+    lastPongRecvMs = millis();
+    return;
+  }
+  if (msgType == "welcome") {
+    lastPongRecvMs = millis();
+    learnMode = doc["learnMode"] | false;
+    Serial.printf("[WS] Welcome received, learnMode=%d\n", learnMode ? 1 : 0);
+    return;
+  }
+
+  String cmd = doc["cmd"] | "";
+  String reqId = doc["requestId"] | "";
+
+  if (cmd == "set_learn_mode") {
+    learnMode = doc["enabled"] | false;
+    Serial.printf("[IR] Learn mode -> %s\n", learnMode ? "ON" : "OFF");
+    blinkLed(1, 120, 0);
+    return;
+  }
+
+  if (cmd == "send") {
+    String irType = doc["type"] | "";
+    String outMsg;
+    bool ok = false;
+
+    if (irType == "test_led") {
+      blinkLed(3, 100, 100);
+      ok = true;
+      outMsg = "板载蓝灯已闪烁 3 次";
+    } else if (irType == "ac") {
+      String proto = doc["protocol"] | "gree";
+      JsonObject state = doc["state"].as<JsonObject>();
+      if (proto.equalsIgnoreCase("gree")) {
+        ok = executeGreeAc(state, outMsg);
+      } else {
+        ok = executeUniversalAc(proto, state, outMsg);
+      }
+      if (ok) blinkLed(1, 60, 0);
+    } else if (irType == "key") {
+      ok = executeKey(doc["protocol"] | "nec", doc["code"] | "0x0", doc["bits"] | 32, outMsg);
+      if (ok) blinkLed(1, 60, 0);
+    } else if (irType == "raw") {
+      ok = executeRaw(doc["timings"].as<JsonArray>(), doc["freqKhz"] | 38, outMsg);
+      if (ok) blinkLed(1, 60, 0);
+    } else {
+      outMsg = "Unknown IR command type: " + irType;
+    }
+
+    sendTxAck(reqId, ok, outMsg);
+  }
+}
+
+void wsPollIncoming() {
+  if (!wsConnected) return;
+  if (!tlsClient.connected()) {
+    wsDisconnect("TCP closed");
+    return;
+  }
+  while (tlsClient.available() >= 2) {
+    uint8_t hdr[2];
+    if (!readExact(hdr, 2)) {
+      wsDisconnect("Header read timeout");
+      return;
+    }
+    uint8_t opcode = hdr[0] & 0x0F;
+    bool masked = (hdr[1] & 0x80) != 0;
+    uint64_t payloadLen = hdr[1] & 0x7F;
+
+    if (payloadLen == 126) {
+      uint8_t ext[2];
+      if (!readExact(ext, 2)) {
+        wsDisconnect("Len16 read timeout");
+        return;
+      }
+      payloadLen = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
+    } else if (payloadLen == 127) {
+      uint8_t ext[8];
+      if (!readExact(ext, 8)) {
+        wsDisconnect("Len64 read timeout");
+        return;
+      }
+      payloadLen = 0;
+      for (int i = 0; i < 8; ++i) payloadLen = (payloadLen << 8) | ext[i];
+    }
+
+    uint8_t maskKey[4] = {0, 0, 0, 0};
+    if (masked && !readExact(maskKey, 4)) {
+      wsDisconnect("Mask read timeout");
+      return;
+    }
+
+    if (payloadLen > 16384) {
+      wsDisconnect("Frame too large");
+      return;
+    }
+
+    String body;
+    if (payloadLen > 0) {
+      body.reserve(static_cast<unsigned int>(payloadLen));
+      uint8_t* buf = new uint8_t[payloadLen];
+      bool ok = readExact(buf, static_cast<size_t>(payloadLen));
+      if (!ok) {
+        delete[] buf;
+        wsDisconnect("Payload read timeout");
+        return;
+      }
+      if (masked) {
+        for (size_t i = 0; i < payloadLen; ++i) buf[i] ^= maskKey[i & 3];
+      }
+      body.concat(reinterpret_cast<const char*>(buf), static_cast<unsigned int>(payloadLen));
+      delete[] buf;
+    }
+
+    if (opcode == 0x1) {  // Text
+      handleServerMessage(body);
+    } else if (opcode == 0x8) {  // Close
+      wsDisconnect("Server sent Close");
+      return;
+    } else if (opcode == 0x9) {  // Ping
+      wsSendFrame(0xA, reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
+      lastPongRecvMs = millis();
+    } else if (opcode == 0xA) {  // Pong
+      lastPongRecvMs = millis();
+    }
+  }
+}
+
+void ensureWifi() {
+  if (WiFi.status() == WL_CONNECTED) return;
+  static uint32_t lastAttempt = 0;
+  if (millis() - lastAttempt < kWifiRetryMs && lastAttempt != 0) return;
+  lastAttempt = millis();
+
+  Serial.printf("[WiFi] Connecting to %s ...\n", WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);  // Improves stability on ESP32-C3 SuperMini ceramic antenna
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+}
+
+#if ENABLE_IR_RX
+void pollIrReceiver() {
+  if (!irrecv.decode(&rxResults)) return;
+  if (learnMode && wsConnected && !rxResults.overflow) {
+    JsonDocument doc;
+    doc["type"] = "rx_capture";
+    doc["deviceId"] = DEVICE_ID;
+    doc["protocol"] = typeToString(rxResults.decode_type);
+    doc["bits"] = rxResults.bits;
+    doc["freqKhz"] = 38;
+    if (rxResults.bits > 0 && rxResults.bits <= 64) {
+      char hexBuf[24];
+      snprintf(hexBuf, sizeof(hexBuf), "0x%llX", static_cast<unsigned long long>(rxResults.value));
+      doc["code"] = hexBuf;
+    }
+    doc["description"] = IRAcUtils::resultAcToString(&rxResults);
+    JsonArray timings = doc["timings"].to<JsonArray>();
+    uint16_t* raw = resultToRawArray(&rxResults);
+    uint16_t rawLen = getCorrectedRawLength(&rxResults);
+    for (uint16_t i = 0; i < rawLen && i < 400; ++i) {
+      timings.add(raw[i]);
+    }
+    delete[] raw;
+
+    String out;
+    serializeJson(doc, out);
+    wsSendText(out);
+    blinkLed(1, 40, 0);
+  }
+  irrecv.resume();
+}
+#endif
+
+// ================= Arduino Entry =================
+
+void setup() {
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, HIGH);  // OFF
+
+  Serial.begin(115200);
+  delay(800);
+  Serial.println("\n=== Space Station ESP32-C3 IR Remote ===");
+
+  irsend.begin();
+  greeAc.begin();
+#if ENABLE_IR_RX
+  irrecv.enableIRIn();
+  Serial.printf("[IR] Receiver enabled on GPIO %d\n", IR_RX_PIN);
+#endif
+  Serial.printf("[IR] Transmitter enabled on GPIO %d\n", IR_TX_PIN);
+
+  ensureWifi();
+}
+
+void loop() {
+  ensureWifi();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!wsConnected) {
+      if (millis() >= nextReconnectMs) {
+        if (!wsConnect()) {
+          nextReconnectMs = millis() + reconnectBackoffMs;
+          reconnectBackoffMs = min<uint32_t>(reconnectBackoffMs * 2, 30000);
+        }
+      }
+    } else {
+      wsPollIncoming();
+
+      const uint32_t now = millis();
+      if (now - lastPingSentMs >= kHeartbeatIntervalMs) {
+        lastPingSentMs = now;
+        JsonDocument ping;
+        ping["type"] = "ping";
+        ping["rssi"] = WiFi.RSSI();
+        String out;
+        serializeJson(ping, out);
+        if (!wsSendText(out)) {
+          wsDisconnect("Ping send failed");
+        }
+      }
+      if (now - lastPongRecvMs >= kHeartbeatTimeoutMs) {
+        wsDisconnect("Heartbeat pong timeout (45s)");
+      }
+    }
+  } else if (wsConnected) {
+    wsDisconnect("WiFi lost");
+  }
+
+#if ENABLE_IR_RX
+  pollIrReceiver();
+#endif
+
+  delay(5);
+}
