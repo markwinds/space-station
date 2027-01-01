@@ -43,7 +43,8 @@ std::string FormatBytesHex(const std::vector<uint8_t>& bytes)
 
 bool TryDecodeKonka(const std::vector<uint16_t>& t, DecodedIrSignal& out)
 {
-    if (t.size() < 35 || t.size() > 44) return false;
+    // Konka 16-bit TV protocol (often repeats 2-3 times in one press, e.g. 37 / 75 / 113 pulses)
+    if (t.size() < 35) return false;
     if (!MatchDuration(t[0], 3000, 0.25) || !MatchDuration(t[1], 3000, 0.25)) return false;
 
     uint64_t code = 0;
@@ -56,11 +57,17 @@ bool TryDecodeKonka(const std::vector<uint16_t>& t, DecodedIrSignal& out)
         else if (!MatchDuration(t[idx + 1], 1500, 0.30)) return false;
     }
 
+    const int addr = static_cast<int>((code >> 8) & 0xFF);
+    const int cmd = static_cast<int>(code & 0xFF);
+    std::ostringstream desc;
+    desc << "康佳 KONKA 16位电视按键 · 地址 " << FormatHex(addr, 8) << " · 键码 " << FormatHex(cmd, 8)
+         << "（建议存为 Raw 波形精准重放）";
+
     out.protocol = "KONKA";
     out.kind = "raw";
     out.bits = 16;
     out.code = FormatHex(code, 16);
-    out.description = "康佳 KONKA 16位电视遥控按键（建议存为 Raw 波形精准重放）";
+    out.description = desc.str();
     return true;
 }
 
