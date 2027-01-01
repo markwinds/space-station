@@ -48,10 +48,10 @@
     <!-- Remote switcher -->
     <div class="ir-remote-tabs">
       <button
-        v-for="rem in remotes"
+        v-for="rem in visibleRemotes"
         :key="rem.id"
         class="ir-tab"
-        :class="{ active: rem.id === activeRemoteId }"
+        :class="{ active: rem.id === activeRemote?.id }"
         @click="activeRemoteId = rem.id"
       >
         <span>{{ rem.name }}</span>
@@ -376,7 +376,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   NButton,
   NForm,
@@ -504,8 +504,21 @@ const keyProtocolOptions = [
   { label: "Panasonic", value: "panasonic" },
 ];
 
-const activeRemote = computed(() => remotes.value.find((r) => r.id === activeRemoteId.value) ?? remotes.value[0] ?? null);
-const customRemotes = computed(() => remotes.value.filter((r) => r.kind === "custom"));
+const visibleRemotes = computed(() => {
+  if (!selectedDeviceId.value) return remotes.value;
+  const bound = remotes.value.filter((r) => r.deviceId === selectedDeviceId.value);
+  if (bound.length > 0) return bound;
+  return remotes.value.filter((r) => !r.deviceId);
+});
+const activeRemote = computed(() => visibleRemotes.value.find((r) => r.id === activeRemoteId.value) ?? visibleRemotes.value[0] ?? null);
+const customRemotes = computed(() => visibleRemotes.value.filter((r) => r.kind === "custom"));
+
+watch(selectedDeviceId, () => {
+  const first = visibleRemotes.value[0];
+  if (first) {
+    activeRemoteId.value = first.id;
+  }
+});
 const activeDevice = computed(() => {
   if (selectedDeviceId.value) {
     const found = devices.value.find((d) => d.deviceId === selectedDeviceId.value);
@@ -707,6 +720,7 @@ async function handleCreateRemote() {
       name: createForm.name.trim(),
       kind: createForm.kind,
       protocol: createForm.kind === "ac" ? createForm.protocol : "nec",
+      deviceId: selectedDeviceId.value || "",
     });
     activeRemoteId.value = res.remote.id;
     createForm.name = "";
@@ -769,7 +783,12 @@ async function openSaveCapture(cap: IrCapturePayload) {
   let targetId = activeRemote.value?.kind === "custom" ? activeRemote.value.id : customRemotes.value[0]?.id || "";
   if (!targetId) {
     try {
-      const created = await createIrRemote({ name: "学习遥控器", kind: "custom", protocol: "raw" });
+      const created = await createIrRemote({
+        name: "学习遥控器",
+        kind: "custom",
+        protocol: "raw",
+        deviceId: selectedDeviceId.value || "",
+      });
       targetId = created.remote.id;
       activeRemoteId.value = targetId;
     } catch (err) {

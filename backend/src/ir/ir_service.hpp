@@ -33,6 +33,7 @@ class IrService
                               const std::string& default_name,
                               const std::string& ip,
                               const std::string& firmware);
+    void EnsureDeviceHasRemote(const std::string& mac);
     std::string GetDeviceAlias(const std::string& mac) const;
     nlohmann::json SetDeviceAlias(const std::string& mac, const std::string& alias);
 

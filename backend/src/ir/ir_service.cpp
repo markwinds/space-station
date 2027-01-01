@@ -677,6 +677,76 @@ void IrService::UpsertDeviceMetadata(const std::string& mac,
     }
 }
 
+void IrService::EnsureDeviceHasRemote(const std::string& mac)
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) return;
+
+    bool changed = false;
+    {
+        std::lock_guard lock(mutex_);
+        // 1. Check if this device already has at least one remote bound
+        sqlite3_stmt* stmt = nullptr;
+        int count = 0;
+        if (sqlite3_prepare_v2(db_, "SELECT COUNT(*) FROM ir_remotes WHERE device_id = ?1;", -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) == SQLITE_ROW) count = sqlite3_column_int(stmt, 0);
+            sqlite3_finalize(stmt);
+        }
+        if (count > 0) return;
+
+        // 2. If there is a legacy unbound default remote, claim it for this device
+        const auto now = FormatUtcNow();
+        if (sqlite3_prepare_v2(db_,
+                               "UPDATE ir_remotes SET device_id = ?1, updated_at = ?2 WHERE device_id = '';",
+                               -1,
+                               &stmt,
+                               nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, now.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            const int changes = sqlite3_changes(db_);
+            sqlite3_finalize(stmt);
+            if (changes > 0)
+            {
+                changed = true;
+            }
+        }
+
+        // 3. Otherwise create a fresh independent Gree AC remote for this device
+        if (!changed)
+        {
+            const auto id = GenerateId("rem");
+            const auto state_str = NormalizeAcState(nlohmann::json::object()).dump();
+            const char* insert_sql = R"SQL(
+                INSERT INTO ir_remotes (id, name, kind, protocol, device_id, state_json, buttons_json, sort_order, created_at, updated_at)
+                VALUES (?1, ?2, 'ac', 'gree', ?3, ?4, '[]', (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_remotes), ?5, ?6);
+            )SQL";
+            if (sqlite3_prepare_v2(db_, insert_sql, -1, &stmt, nullptr) == SQLITE_OK)
+            {
+                sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 2, "格力空调", -1, SQLITE_STATIC);
+                sqlite3_bind_text(stmt, 3, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 4, state_str.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 5, now.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 6, now.c_str(), -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(stmt) == SQLITE_DONE)
+                {
+                    changed = true;
+                }
+                sqlite3_finalize(stmt);
+            }
+        }
+    }
+
+    if (changed)
+    {
+        EmitEvent({{"type", "remotes_changed"}, {"remotes", ListRemotes()}});
+    }
+}
+
 std::string IrService::GetDeviceAlias(const std::string& mac) const
 {
     const auto clean_mac = Trim(mac);
