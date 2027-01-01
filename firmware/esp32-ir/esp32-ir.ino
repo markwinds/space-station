@@ -40,7 +40,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.4.0";
+static const char* kFirmwareVersion = "1.4.1";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -114,7 +114,7 @@ bool rmtEnsureCarrier(uint32_t freqHz) {
 
   rmt_carrier_config_t carrierCfg = {};
   carrierCfg.frequency_hz = freqHz;
-  carrierCfg.duty_cycle = 0.33f;  // Standard 33% IR carrier duty cycle
+  carrierCfg.duty_cycle = 0.50f;  // 50% duty cycle matching IRremoteESP8266 for max range
   carrierCfg.flags.polarity_active_low = false;
   if (rmt_apply_carrier(rmtTxChan, &carrierCfg) != ESP_OK) {
     return false;
@@ -176,10 +176,10 @@ void rmtAppendPair(std::vector<rmt_symbol_word_t>& syms, uint32_t markUs, uint32
     syms.push_back(w);
     spaceUs -= kMaxDur;
     while (spaceUs > 0) {
-      uint32_t chunk0 = min(spaceUs, kMaxDur);
-      spaceUs -= chunk0;
-      uint32_t chunk1 = min(spaceUs, kMaxDur);
-      spaceUs -= chunk1;
+      uint32_t total = min(spaceUs, kMaxDur * 2);
+      spaceUs -= total;
+      uint32_t chunk0 = (total >= 2) ? (total / 2) : 1;
+      uint32_t chunk1 = (total >= 2) ? (total - chunk0) : 1;
       rmt_symbol_word_t sp = {};
       sp.level0 = 0; sp.duration0 = static_cast<uint16_t>(chunk0);
       sp.level1 = 0; sp.duration1 = static_cast<uint16_t>(chunk1);
