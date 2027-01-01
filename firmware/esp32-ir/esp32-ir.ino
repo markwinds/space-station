@@ -1,13 +1,16 @@
 // Space Station Generic IR Remote Firmware for ESP32-C3 SuperMini
 // Supports:
 // - Wi-Fi + mTLS WebSocket Secure (WSS) persistent connection to Space Station
-// - 15s heartbeat + 45s dead-connection detection + auto reconnect
+// - Configurable heartbeat & timeout (default 10s ping / 25s timeout) + auto reconnect
+// - NVS (Preferences) persistent config + Serial CLI interactive commands (115200 baud)
+//   for Wi-Fi, server, device ID/name, heartbeat, and mTLS client cert/key
 // - Generic IR TX via IRremoteESP8266: Gree AC (IRGreeAC), multi-brand AC (IRac),
 //   standard key protocols (NEC/Sony/Samsung/LG/RC5/RC6/Panasonic), and Raw timings
 // - Optional IR RX learning/debug mode (set ENABLE_IR_RX to 1 when receiver is wired)
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 
@@ -33,11 +36,27 @@ IRrecv irrecv(IR_RX_PIN, kCaptureBufferSize, kTimeoutMs, true);
 decode_results rxResults;
 #endif
 
-// ================= Constants =================
-static const char* kFirmwareVersion = "1.0.0";
-static const uint32_t kHeartbeatIntervalMs = 15000;
-static const uint32_t kHeartbeatTimeoutMs  = 45000;
-static const uint32_t kWifiRetryMs         = 5000;
+// ================= Constants & Runtime Config =================
+static const char* kFirmwareVersion = "1.1.0";
+static const char* kNvsNamespace    = "ir_cfg";
+static const uint32_t kWifiRetryMs  = 5000;
+
+struct RuntimeConfig {
+  String wifiSsid;
+  String wifiPassword;
+  String serverHost;
+  uint16_t serverPort;
+  String serverPath;
+  String deviceId;
+  String deviceName;
+  uint32_t heartbeatIntervalSec;
+  uint32_t heartbeatTimeoutSec;
+  String clientCertPem;
+  String clientKeyPem;
+};
+
+Preferences prefs;
+RuntimeConfig cfg;
 
 IRsend irsend(IR_TX_PIN);
 IRGreeAC greeAc(IR_TX_PIN);
@@ -51,6 +70,66 @@ uint32_t lastPingSentMs = 0;
 uint32_t lastPongRecvMs = 0;
 uint32_t nextReconnectMs = 0;
 uint32_t reconnectBackoffMs = 2000;
+uint32_t lastWifiAttemptMs = 0;
+
+// Serial CLI state
+enum class SerialInputMode {
+  Command,
+  PasteCert,
+  PasteKey,
+};
+SerialInputMode serialMode = SerialInputMode::Command;
+String serialLineBuf;
+String pemPasteBuf;
+
+// ================= NVS Config Management =================
+
+void loadConfig() {
+  prefs.begin(kNvsNamespace, true);  // read-only
+  cfg.wifiSsid             = prefs.getString("wifi_ssid", WIFI_SSID);
+  cfg.wifiPassword         = prefs.getString("wifi_pass", WIFI_PASSWORD);
+  cfg.serverHost           = prefs.getString("srv_host", SERVER_HOST);
+  cfg.serverPort           = prefs.getUShort("srv_port", SERVER_PORT);
+  cfg.serverPath           = prefs.getString("srv_path", SERVER_WS_PATH);
+  cfg.deviceId             = prefs.getString("dev_id", DEVICE_ID);
+  cfg.deviceName           = prefs.getString("dev_name", DEVICE_NAME);
+  cfg.heartbeatIntervalSec = prefs.getUInt("hb_sec", 10);
+  cfg.heartbeatTimeoutSec  = prefs.getUInt("hb_to_sec", 25);
+  cfg.clientCertPem        = prefs.getString("cli_cert", CLIENT_CERT_PEM);
+  cfg.clientKeyPem         = prefs.getString("cli_key", CLIENT_KEY_PEM);
+  prefs.end();
+
+  if (cfg.heartbeatIntervalSec < 3) cfg.heartbeatIntervalSec = 3;
+  if (cfg.heartbeatIntervalSec > 300) cfg.heartbeatIntervalSec = 300;
+  if (cfg.heartbeatTimeoutSec < cfg.heartbeatIntervalSec * 2) {
+    cfg.heartbeatTimeoutSec = cfg.heartbeatIntervalSec * 2 + 5;
+  }
+}
+
+void saveStringPref(const char* key, const String& value) {
+  prefs.begin(kNvsNamespace, false);
+  prefs.putString(key, value);
+  prefs.end();
+}
+
+void saveUShortPref(const char* key, uint16_t value) {
+  prefs.begin(kNvsNamespace, false);
+  prefs.putUShort(key, value);
+  prefs.end();
+}
+
+void saveUIntPref(const char* key, uint32_t value) {
+  prefs.begin(kNvsNamespace, false);
+  prefs.putUInt(key, value);
+  prefs.end();
+}
+
+void resetConfigToDefaults() {
+  prefs.begin(kNvsNamespace, false);
+  prefs.clear();
+  prefs.end();
+  loadConfig();
+}
 
 // ================= Helpers =================
 
@@ -94,7 +173,7 @@ bool wsSendFrame(uint8_t opcode, const uint8_t* data, size_t len) {
     header[hlen++] = (len >> 8) & 0xFF;
     header[hlen++] = len & 0xFF;
   } else {
-    return false;  // Payload too large for embedded
+    return false;
   }
 
   uint8_t mask[4];
@@ -138,8 +217,8 @@ void wsDisconnect(const char* reason) {
 void sendHello() {
   JsonDocument doc;
   doc["type"] = "hello";
-  doc["deviceId"] = DEVICE_ID;
-  doc["name"] = DEVICE_NAME;
+  doc["deviceId"] = cfg.deviceId;
+  doc["name"] = cfg.deviceName;
   doc["firmware"] = kFirmwareVersion;
   doc["ip"] = WiFi.localIP().toString();
   doc["rssi"] = WiFi.RSSI();
@@ -155,7 +234,7 @@ void sendHello() {
 void sendTxAck(const String& requestId, bool ok, const String& msg) {
   JsonDocument doc;
   doc["type"] = "tx_ack";
-  doc["deviceId"] = DEVICE_ID;
+  doc["deviceId"] = cfg.deviceId;
   doc["requestId"] = requestId;
   doc["ok"] = ok;
   doc["message"] = msg;
@@ -165,29 +244,28 @@ void sendTxAck(const String& requestId, bool ok, const String& msg) {
 }
 
 bool wsConnect() {
-  Serial.printf("[WS] Connecting to wss://%s:%d%s ...\n", SERVER_HOST, SERVER_PORT, SERVER_WS_PATH);
+  Serial.printf("[WS] Connecting to wss://%s:%u%s ...\n",
+                cfg.serverHost.c_str(), cfg.serverPort, cfg.serverPath.c_str());
 
   tlsClient.stop();
   tlsClient.setInsecure();  // Skip server CA clock/rotation dependency; mTLS client cert is still presented
-  tlsClient.setCertificate(CLIENT_CERT_PEM);
-  tlsClient.setPrivateKey(CLIENT_KEY_PEM);
+  tlsClient.setCertificate(cfg.clientCertPem.c_str());
+  tlsClient.setPrivateKey(cfg.clientKeyPem.c_str());
   tlsClient.setTimeout(5000);
 
-  if (!tlsClient.connect(SERVER_HOST, SERVER_PORT)) {
+  if (!tlsClient.connect(cfg.serverHost.c_str(), cfg.serverPort)) {
     Serial.println("[WS] TLS connect failed");
     return false;
   }
 
-  // Send RFC 6455 Upgrade request
-  String req = String("GET ") + SERVER_WS_PATH + " HTTP/1.1\r\n" +
-               "Host: " + SERVER_HOST + "\r\n" +
+  String req = String("GET ") + cfg.serverPath + " HTTP/1.1\r\n" +
+               "Host: " + cfg.serverHost + "\r\n" +
                "Upgrade: websocket\r\n" +
                "Connection: Upgrade\r\n" +
                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
                "Sec-WebSocket-Version: 13\r\n\r\n";
   tlsClient.print(req);
 
-  // Read HTTP response headers
   String statusLine = tlsClient.readStringUntil('\n');
   statusLine.trim();
   if (!statusLine.startsWith("HTTP/1.1 101")) {
@@ -482,16 +560,285 @@ void wsPollIncoming() {
   }
 }
 
-void ensureWifi() {
-  if (WiFi.status() == WL_CONNECTED) return;
-  static uint32_t lastAttempt = 0;
-  if (millis() - lastAttempt < kWifiRetryMs && lastAttempt != 0) return;
-  lastAttempt = millis();
+void ensureWifi(bool force = false) {
+  if (!force && WiFi.status() == WL_CONNECTED) return;
+  if (!force && lastWifiAttemptMs != 0 && millis() - lastWifiAttemptMs < kWifiRetryMs) return;
+  lastWifiAttemptMs = millis();
 
-  Serial.printf("[WiFi] Connecting to %s ...\n", WIFI_SSID);
+  if (cfg.wifiSsid.length() == 0 || cfg.wifiSsid == "YOUR_WIFI_SSID") {
+    Serial.println("[WiFi] SSID not configured. Run: set wifi <ssid> <password>");
+    return;
+  }
+
+  Serial.printf("[WiFi] Connecting to %s ...\n", cfg.wifiSsid.c_str());
+  WiFi.disconnect(false);
   WiFi.mode(WIFI_STA);
   WiFi.setTxPower(WIFI_POWER_8_5dBm);  // Improves stability on ESP32-C3 SuperMini ceramic antenna
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPassword.c_str());
+}
+
+// ================= Serial CLI =================
+
+void printHelp() {
+  Serial.println("\n--- ESP32-C3 IR Remote Serial CLI ---");
+  Serial.println("  help                                  Show this help");
+  Serial.println("  show                                  Show active config & connection status");
+  Serial.println("  set wifi <ssid> <password>            Set Wi-Fi SSID & password (no space in SSID)");
+  Serial.println("  set ssid <ssid>                       Set Wi-Fi SSID (supports spaces)");
+  Serial.println("  set pass <password>                   Set Wi-Fi password (supports spaces)");
+  Serial.println("  set server <host> [port] [path]       Set remote server (e.g. set server ss.aifree.fyi 443 /api/tools/ir/device/ws)");
+  Serial.println("  set device <id> [name]                Set device ID and display name");
+  Serial.println("  set heartbeat <interval_s> [timeout_s] Set heartbeat interval (3-300s) & timeout (server timeout is 45s)");
+  Serial.println("  set cert                              Paste multi-line mTLS client certificate PEM");
+  Serial.println("  set key                               Paste multi-line mTLS client private key PEM");
+  Serial.println("  reconnect                             Reconnect Wi-Fi & WSS with current config");
+  Serial.println("  reset                                 Clear NVS and revert to compiled secrets.h defaults");
+  Serial.println("  reboot                                Reboot ESP32");
+  Serial.println("-------------------------------------\n");
+}
+
+void printConfig() {
+  Serial.println("\n--- Active Configuration ---");
+  Serial.printf("  Firmware:   %s\n", kFirmwareVersion);
+  Serial.printf("  Wi-Fi SSID: %s (%s, RSSI=%d dBm, IP=%s)\n",
+                cfg.wifiSsid.c_str(),
+                WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED",
+                WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+                WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "-");
+  Serial.printf("  Wi-Fi Pass: %s (len=%u)\n", cfg.wifiPassword.length() > 0 ? "******" : "(empty)",
+                static_cast<unsigned int>(cfg.wifiPassword.length()));
+  Serial.printf("  Server:     wss://%s:%u%s (%s)\n",
+                cfg.serverHost.c_str(), cfg.serverPort, cfg.serverPath.c_str(),
+                wsConnected ? "ONLINE" : "OFFLINE");
+  Serial.printf("  Device:     id=%s, name=%s\n", cfg.deviceId.c_str(), cfg.deviceName.c_str());
+  Serial.printf("  Heartbeat:  interval=%lus, timeout=%lus\n",
+                static_cast<unsigned long>(cfg.heartbeatIntervalSec),
+                static_cast<unsigned long>(cfg.heartbeatTimeoutSec));
+  Serial.printf("  ClientCert: %s (len=%u)\n",
+                cfg.clientCertPem.indexOf("BEGIN CERTIFICATE") >= 0 ? "LOADED" : "MISSING",
+                static_cast<unsigned int>(cfg.clientCertPem.length()));
+  Serial.printf("  ClientKey:  %s (len=%u)\n",
+                cfg.clientKeyPem.indexOf("PRIVATE KEY") >= 0 ? "LOADED" : "MISSING",
+                static_cast<unsigned int>(cfg.clientKeyPem.length()));
+  Serial.println("----------------------------\n");
+}
+
+void handleCliCommand(String line) {
+  line.trim();
+  if (line.length() == 0) return;
+
+  if (line.equalsIgnoreCase("help") || line == "?") {
+    printHelp();
+    return;
+  }
+  if (line.equalsIgnoreCase("show") || line.equalsIgnoreCase("status")) {
+    printConfig();
+    return;
+  }
+  if (line.equalsIgnoreCase("reboot") || line.equalsIgnoreCase("restart")) {
+    Serial.println("[CLI] Rebooting...");
+    delay(150);
+    ESP.restart();
+    return;
+  }
+  if (line.equalsIgnoreCase("reset")) {
+    resetConfigToDefaults();
+    Serial.println("[CLI] NVS cleared; reverted to secrets.h defaults. Run 'reconnect' or 'reboot'.");
+    printConfig();
+    return;
+  }
+  if (line.equalsIgnoreCase("reconnect")) {
+    wsDisconnect("CLI reconnect");
+    reconnectBackoffMs = 1000;
+    nextReconnectMs = millis() + 500;
+    ensureWifi(true);
+    Serial.println("[CLI] Reconnecting Wi-Fi & WSS...");
+    return;
+  }
+
+  if (line.startsWith("set ")) {
+    String rest = line.substring(4);
+    rest.trim();
+
+    if (rest.startsWith("wifi ")) {
+      String args = rest.substring(5);
+      args.trim();
+      int sp = args.indexOf(' ');
+      if (sp <= 0) {
+        Serial.println("[CLI] Usage: set wifi <ssid> <password> (or use 'set ssid' & 'set pass')");
+        return;
+      }
+      cfg.wifiSsid = args.substring(0, sp);
+      cfg.wifiPassword = args.substring(sp + 1);
+      saveStringPref("wifi_ssid", cfg.wifiSsid);
+      saveStringPref("wifi_pass", cfg.wifiPassword);
+      Serial.printf("[CLI] Saved Wi-Fi SSID='%s'. Reconnecting...\n", cfg.wifiSsid.c_str());
+      wsDisconnect("Wi-Fi updated");
+      ensureWifi(true);
+      return;
+    }
+
+    if (rest.startsWith("ssid ")) {
+      cfg.wifiSsid = rest.substring(5);
+      cfg.wifiSsid.trim();
+      saveStringPref("wifi_ssid", cfg.wifiSsid);
+      Serial.printf("[CLI] Saved Wi-Fi SSID='%s'. Run 'reconnect' after setting pass.\n", cfg.wifiSsid.c_str());
+      return;
+    }
+
+    if (rest.startsWith("pass ")) {
+      cfg.wifiPassword = rest.substring(5);
+      saveStringPref("wifi_pass", cfg.wifiPassword);
+      Serial.println("[CLI] Saved Wi-Fi password. Run 'reconnect' to apply.");
+      return;
+    }
+
+    if (rest.startsWith("server ")) {
+      String args = rest.substring(7);
+      args.trim();
+      int sp1 = args.indexOf(' ');
+      if (sp1 < 0) {
+        cfg.serverHost = args;
+      } else {
+        cfg.serverHost = args.substring(0, sp1);
+        String tail = args.substring(sp1 + 1);
+        tail.trim();
+        int sp2 = tail.indexOf(' ');
+        if (sp2 < 0) {
+          long p = tail.toInt();
+          if (p >= 1 && p <= 65535) cfg.serverPort = static_cast<uint16_t>(p);
+        } else {
+          long p = tail.substring(0, sp2).toInt();
+          if (p >= 1 && p <= 65535) cfg.serverPort = static_cast<uint16_t>(p);
+          cfg.serverPath = tail.substring(sp2 + 1);
+          cfg.serverPath.trim();
+        }
+      }
+      saveStringPref("srv_host", cfg.serverHost);
+      saveUShortPref("srv_port", cfg.serverPort);
+      saveStringPref("srv_path", cfg.serverPath);
+      Serial.printf("[CLI] Saved server: wss://%s:%u%s. Reconnecting...\n",
+                    cfg.serverHost.c_str(), cfg.serverPort, cfg.serverPath.c_str());
+      wsDisconnect("Server updated");
+      nextReconnectMs = millis() + 500;
+      return;
+    }
+
+    if (rest.startsWith("device ")) {
+      String args = rest.substring(7);
+      args.trim();
+      int sp = args.indexOf(' ');
+      if (sp < 0) {
+        cfg.deviceId = args;
+      } else {
+        cfg.deviceId = args.substring(0, sp);
+        cfg.deviceName = args.substring(sp + 1);
+        cfg.deviceName.trim();
+      }
+      saveStringPref("dev_id", cfg.deviceId);
+      saveStringPref("dev_name", cfg.deviceName);
+      Serial.printf("[CLI] Saved device: id='%s', name='%s'.\n", cfg.deviceId.c_str(), cfg.deviceName.c_str());
+      if (wsConnected) sendHello();
+      return;
+    }
+
+    if (rest.startsWith("heartbeat ")) {
+      String args = rest.substring(10);
+      args.trim();
+      int sp = args.indexOf(' ');
+      uint32_t intervalSec = static_cast<uint32_t>(sp < 0 ? args.toInt() : args.substring(0, sp).toInt());
+      uint32_t timeoutSec = (sp < 0) ? (intervalSec * 2 + 5)
+                                     : static_cast<uint32_t>(args.substring(sp + 1).toInt());
+      if (intervalSec < 3 || intervalSec > 300) {
+        Serial.println("[CLI] Heartbeat interval must be between 3 and 300 seconds.");
+        return;
+      }
+      if (timeoutSec < intervalSec * 2) {
+        timeoutSec = intervalSec * 2 + 5;
+      }
+      cfg.heartbeatIntervalSec = intervalSec;
+      cfg.heartbeatTimeoutSec = timeoutSec;
+      saveUIntPref("hb_sec", cfg.heartbeatIntervalSec);
+      saveUIntPref("hb_to_sec", cfg.heartbeatTimeoutSec);
+      lastPongRecvMs = millis();
+      Serial.printf("[CLI] Saved heartbeat: interval=%lus, timeout=%lus (applied immediately).\n",
+                    static_cast<unsigned long>(cfg.heartbeatIntervalSec),
+                    static_cast<unsigned long>(cfg.heartbeatTimeoutSec));
+      if (cfg.heartbeatIntervalSec > 20) {
+        Serial.println("[CLI] Note: server evicts idle devices after 45s; <=20s is recommended.");
+      }
+      return;
+    }
+
+    if (rest.equalsIgnoreCase("cert")) {
+      pemPasteBuf = "";
+      serialMode = SerialInputMode::PasteCert;
+      Serial.println("[CLI] Paste PEM certificate now (ends automatically at -----END CERTIFICATE-----). Type 'cancel' to abort:");
+      return;
+    }
+
+    if (rest.equalsIgnoreCase("key")) {
+      pemPasteBuf = "";
+      serialMode = SerialInputMode::PasteKey;
+      Serial.println("[CLI] Paste PEM private key now (ends automatically at -----END ... PRIVATE KEY-----). Type 'cancel' to abort:");
+      return;
+    }
+  }
+
+  Serial.printf("[CLI] Unknown command: '%s'. Type 'help' for usage.\n", line.c_str());
+}
+
+void pollSerialCli() {
+  while (Serial.available() > 0) {
+    char ch = static_cast<char>(Serial.read());
+    if (ch == '\r') continue;
+    if (ch == '\n') {
+      String line = serialLineBuf;
+      serialLineBuf = "";
+
+      if (serialMode == SerialInputMode::Command) {
+        handleCliCommand(line);
+      } else {
+        String trimmed = line;
+        trimmed.trim();
+        if (trimmed.equalsIgnoreCase("cancel")) {
+          serialMode = SerialInputMode::Command;
+          pemPasteBuf = "";
+          Serial.println("[CLI] PEM input cancelled.");
+          continue;
+        }
+        if (pemPasteBuf.length() + line.length() > 4000) {
+          serialMode = SerialInputMode::Command;
+          pemPasteBuf = "";
+          Serial.println("[CLI] PEM too large (>4000 bytes), aborted.");
+          continue;
+        }
+        pemPasteBuf += line;
+        pemPasteBuf += "\n";
+
+        if (serialMode == SerialInputMode::PasteCert && trimmed == "-----END CERTIFICATE-----") {
+          cfg.clientCertPem = pemPasteBuf;
+          saveStringPref("cli_cert", cfg.clientCertPem);
+          serialMode = SerialInputMode::Command;
+          pemPasteBuf = "";
+          Serial.printf("[CLI] Saved client certificate (%u bytes). Run 'reconnect' or 'reboot'.\n",
+                        static_cast<unsigned int>(cfg.clientCertPem.length()));
+        } else if (serialMode == SerialInputMode::PasteKey &&
+                   trimmed.startsWith("-----END ") && trimmed.endsWith("PRIVATE KEY-----")) {
+          cfg.clientKeyPem = pemPasteBuf;
+          saveStringPref("cli_key", cfg.clientKeyPem);
+          serialMode = SerialInputMode::Command;
+          pemPasteBuf = "";
+          Serial.printf("[CLI] Saved client private key (%u bytes). Run 'reconnect' or 'reboot'.\n",
+                        static_cast<unsigned int>(cfg.clientKeyPem.length()));
+        }
+      }
+    } else if (ch == '\b' || ch == 127) {
+      if (serialLineBuf.length() > 0) serialLineBuf.remove(serialLineBuf.length() - 1);
+    } else if (serialLineBuf.length() < 256) {
+      serialLineBuf += ch;
+    }
+  }
 }
 
 #if ENABLE_IR_RX
@@ -500,7 +847,7 @@ void pollIrReceiver() {
   if (learnMode && wsConnected && !rxResults.overflow) {
     JsonDocument doc;
     doc["type"] = "rx_capture";
-    doc["deviceId"] = DEVICE_ID;
+    doc["deviceId"] = cfg.deviceId;
     doc["protocol"] = typeToString(rxResults.decode_type);
     doc["bits"] = rxResults.bits;
     doc["freqKhz"] = 38;
@@ -537,6 +884,10 @@ void setup() {
   delay(800);
   Serial.println("\n=== Space Station ESP32-C3 IR Remote ===");
 
+  loadConfig();
+  printConfig();
+  Serial.println("Type 'help' in Serial Monitor to configure Wi-Fi / Server / Heartbeat / Cert.");
+
   irsend.begin();
   greeAc.begin();
 #if ENABLE_IR_RX
@@ -549,6 +900,7 @@ void setup() {
 }
 
 void loop() {
+  pollSerialCli();
   ensureWifi();
 
   if (WiFi.status() == WL_CONNECTED) {
@@ -563,7 +915,10 @@ void loop() {
       wsPollIncoming();
 
       const uint32_t now = millis();
-      if (now - lastPingSentMs >= kHeartbeatIntervalMs) {
+      const uint32_t hbIntervalMs = cfg.heartbeatIntervalSec * 1000UL;
+      const uint32_t hbTimeoutMs  = cfg.heartbeatTimeoutSec * 1000UL;
+
+      if (now - lastPingSentMs >= hbIntervalMs) {
         lastPingSentMs = now;
         JsonDocument ping;
         ping["type"] = "ping";
@@ -574,8 +929,8 @@ void loop() {
           wsDisconnect("Ping send failed");
         }
       }
-      if (now - lastPongRecvMs >= kHeartbeatTimeoutMs) {
-        wsDisconnect("Heartbeat pong timeout (45s)");
+      if (now - lastPongRecvMs >= hbTimeoutMs) {
+        wsDisconnect("Heartbeat pong timeout");
       }
     }
   } else if (wsConnected) {
