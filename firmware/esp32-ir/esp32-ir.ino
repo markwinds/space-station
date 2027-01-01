@@ -13,6 +13,8 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <driver/rmt_tx.h>
+#include <vector>
 
 #include <IRremoteESP8266.h>
 #include <IRsend.h>
@@ -38,7 +40,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.3.0";
+static const char* kFirmwareVersion = "1.4.0";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -99,6 +101,197 @@ IRsend irsend(IR_TX_PIN);
 IRGreeAC greeAc(IR_TX_PIN);
 IRKelvinatorAC kelvinatorAc(IR_TX_PIN);
 IRac universalAc(IR_TX_PIN);
+
+// ================= Hardware RMT 38kHz TX (Zero-Jitter) =================
+rmt_channel_handle_t rmtTxChan = nullptr;
+rmt_encoder_handle_t rmtCopyEncoder = nullptr;
+uint32_t rmtCurrentCarrierHz = 0;
+
+bool rmtEnsureCarrier(uint32_t freqHz) {
+  if (!rmtTxChan) return false;
+  if (freqHz < 20000 || freqHz > 60000) freqHz = 38000;
+  if (rmtCurrentCarrierHz == freqHz) return true;
+
+  rmt_carrier_config_t carrierCfg = {};
+  carrierCfg.frequency_hz = freqHz;
+  carrierCfg.duty_cycle = 0.33f;  // Standard 33% IR carrier duty cycle
+  carrierCfg.flags.polarity_active_low = false;
+  if (rmt_apply_carrier(rmtTxChan, &carrierCfg) != ESP_OK) {
+    return false;
+  }
+  rmtCurrentCarrierHz = freqHz;
+  return true;
+}
+
+bool rmtInit() {
+  rmt_tx_channel_config_t txCfg = {};
+  txCfg.gpio_num = static_cast<gpio_num_t>(IR_TX_PIN);
+  txCfg.clk_src = RMT_CLK_SRC_DEFAULT;
+  txCfg.resolution_hz = 1000000;  // 1 tick = 1 microsecond
+  txCfg.mem_block_symbols = 48;   // ESP32-C3 hardware block size
+  txCfg.trans_queue_depth = 4;
+  txCfg.flags.invert_out = false;
+  txCfg.flags.with_dma = false;
+
+  if (rmt_new_tx_channel(&txCfg, &rmtTxChan) != ESP_OK) {
+    Serial.println("[RMT] Failed to create TX channel");
+    return false;
+  }
+  rmt_copy_encoder_config_t encCfg = {};
+  if (rmt_new_copy_encoder(&encCfg, &rmtCopyEncoder) != ESP_OK) {
+    Serial.println("[RMT] Failed to create copy encoder");
+    return false;
+  }
+  if (!rmtEnsureCarrier(38000)) {
+    Serial.println("[RMT] Failed to apply 38kHz carrier");
+    return false;
+  }
+  if (rmt_enable(rmtTxChan) != ESP_OK) {
+    Serial.println("[RMT] Failed to enable TX channel");
+    return false;
+  }
+  Serial.printf("[RMT] Hardware 38kHz TX ready on GPIO %d\n", IR_TX_PIN);
+  return true;
+}
+
+void rmtAppendPair(std::vector<rmt_symbol_word_t>& syms, uint32_t markUs, uint32_t spaceUs) {
+  const uint32_t kMaxDur = 32000;
+  // Split long marks if needed
+  while (markUs > kMaxDur) {
+    rmt_symbol_word_t w = {};
+    w.level0 = 1; w.duration0 = kMaxDur;
+    w.level1 = 1; w.duration1 = 1;
+    syms.push_back(w);
+    markUs -= (kMaxDur + 1);
+  }
+  if (spaceUs <= kMaxDur) {
+    rmt_symbol_word_t w = {};
+    w.level0 = 1; w.duration0 = static_cast<uint16_t>(markUs > 0 ? markUs : 1);
+    w.level1 = 0; w.duration1 = static_cast<uint16_t>(spaceUs);
+    syms.push_back(w);
+  } else {
+    rmt_symbol_word_t w = {};
+    w.level0 = 1; w.duration0 = static_cast<uint16_t>(markUs > 0 ? markUs : 1);
+    w.level1 = 0; w.duration1 = kMaxDur;
+    syms.push_back(w);
+    spaceUs -= kMaxDur;
+    while (spaceUs > 0) {
+      uint32_t chunk0 = min(spaceUs, kMaxDur);
+      spaceUs -= chunk0;
+      uint32_t chunk1 = min(spaceUs, kMaxDur);
+      spaceUs -= chunk1;
+      rmt_symbol_word_t sp = {};
+      sp.level0 = 0; sp.duration0 = static_cast<uint16_t>(chunk0);
+      sp.level1 = 0; sp.duration1 = static_cast<uint16_t>(chunk1);
+      syms.push_back(sp);
+    }
+  }
+}
+
+bool rmtSendSymbols(const std::vector<rmt_symbol_word_t>& syms, uint32_t freqHz = 38000) {
+  if (!rmtTxChan || !rmtCopyEncoder || syms.empty()) return false;
+  if (!rmtEnsureCarrier(freqHz)) return false;
+
+  rmt_transmit_config_t txCfg = {};
+  txCfg.loop_count = 0;
+  txCfg.flags.eot_level = 0;  // Idle LOW when done
+
+  esp_err_t err = rmt_transmit(rmtTxChan, rmtCopyEncoder, syms.data(),
+                               syms.size() * sizeof(rmt_symbol_word_t), &txCfg);
+  if (err != ESP_OK) {
+    Serial.printf("[RMT] transmit failed: %d\n", static_cast<int>(err));
+    return false;
+  }
+  err = rmt_tx_wait_all_done(rmtTxChan, 500);
+  if (err != ESP_OK) {
+    Serial.printf("[RMT] wait done failed: %d\n", static_cast<int>(err));
+    return false;
+  }
+  return true;
+}
+
+bool rmtSendRawArray(const uint16_t* timings, size_t count, uint32_t freqHz = 38000) {
+  std::vector<rmt_symbol_word_t> syms;
+  syms.reserve((count + 1) / 2 + 4);
+  for (size_t i = 0; i < count; i += 2) {
+    uint32_t markUs = timings[i];
+    uint32_t spaceUs = (i + 1 < count) ? timings[i + 1] : 1000;
+    rmtAppendPair(syms, markUs, spaceUs);
+  }
+  return rmtSendSymbols(syms, freqHz);
+}
+
+void rmtAppendBytesLsb(std::vector<rmt_symbol_word_t>& syms, const uint8_t* data, size_t nbytes,
+                       uint16_t bitMark, uint16_t oneSpace, uint16_t zeroSpace) {
+  for (size_t i = 0; i < nbytes; ++i) {
+    uint8_t b = data[i];
+    for (int bit = 0; bit < 8; ++bit) {
+      rmtAppendPair(syms, bitMark, (b & (1 << bit)) ? oneSpace : zeroSpace);
+    }
+  }
+}
+
+void rmtAppendBitsLsb(std::vector<rmt_symbol_word_t>& syms, uint64_t val, int nbits,
+                      uint16_t bitMark, uint16_t oneSpace, uint16_t zeroSpace) {
+  for (int bit = 0; bit < nbits; ++bit) {
+    rmtAppendPair(syms, bitMark, ((val >> bit) & 1ULL) ? oneSpace : zeroSpace);
+  }
+}
+
+bool rmtSendKelvinator(const uint8_t* raw16) {
+  // Exact IRremoteESP8266 Kelvinator / Gree YAP0F timings (tick = 85us)
+  constexpr uint16_t kHdrMark   = 9010;
+  constexpr uint16_t kHdrSpace  = 4505;
+  constexpr uint16_t kBitMark   = 680;
+  constexpr uint16_t kOneSpace  = 1530;
+  constexpr uint16_t kZeroSpace = 510;
+  constexpr uint16_t kGapSpace  = 19975;
+
+  std::vector<rmt_symbol_word_t> syms;
+  syms.reserve(160);
+
+  for (int blk = 0; blk < 2; ++blk) {
+    const uint8_t* p = raw16 + blk * 8;
+    rmtAppendPair(syms, kHdrMark, kHdrSpace);
+    rmtAppendBytesLsb(syms, p, 4, kBitMark, kOneSpace, kZeroSpace);
+    rmtAppendBitsLsb(syms, 0b010, 3, kBitMark, kOneSpace, kZeroSpace);
+    rmtAppendPair(syms, kBitMark, kGapSpace);
+    rmtAppendBytesLsb(syms, p + 4, 4, kBitMark, kOneSpace, kZeroSpace);
+    rmtAppendPair(syms, kBitMark, static_cast<uint32_t>(kGapSpace) * 2);
+  }
+  return rmtSendSymbols(syms, 38000);
+}
+
+bool rmtSendGree(const uint8_t* raw8) {
+  constexpr uint16_t kHdrMark   = 9000;
+  constexpr uint16_t kHdrSpace  = 4500;
+  constexpr uint16_t kBitMark   = 620;
+  constexpr uint16_t kOneSpace  = 1600;
+  constexpr uint16_t kZeroSpace = 540;
+  constexpr uint16_t kMsgSpace  = 19980;
+
+  std::vector<rmt_symbol_word_t> syms;
+  syms.reserve(80);
+
+  rmtAppendPair(syms, kHdrMark, kHdrSpace);
+  rmtAppendBytesLsb(syms, raw8, 4, kBitMark, kOneSpace, kZeroSpace);
+  rmtAppendBitsLsb(syms, 0b010, 3, kBitMark, kOneSpace, kZeroSpace);
+  rmtAppendPair(syms, kBitMark, kMsgSpace);
+  rmtAppendBytesLsb(syms, raw8 + 4, 4, kBitMark, kOneSpace, kZeroSpace);
+  rmtAppendPair(syms, kBitMark, kMsgSpace);
+  return rmtSendSymbols(syms, 38000);
+}
+
+bool rmtSendNec(uint64_t code, uint16_t bits) {
+  std::vector<rmt_symbol_word_t> syms;
+  syms.reserve(bits + 4);
+  rmtAppendPair(syms, 9000, 4500);
+  for (int i = bits - 1; i >= 0; --i) {
+    rmtAppendPair(syms, 560, ((code >> i) & 1ULL) ? 1690 : 560);
+  }
+  rmtAppendPair(syms, 560, 40000);
+  return rmtSendSymbols(syms, 38000);
+}
 
 WiFiClientSecure tlsClient;
 
@@ -404,10 +597,11 @@ bool executeKelvinatorAc(JsonObject state, String& outMsg) {
   kelvinatorAc.setQuiet(quiet);
   kelvinatorAc.setXFan(false);
 
-  kelvinatorAc.send();
-  outMsg = String("Gree-YAP0F(Kelvinator) ") + (power ? "ON" : "OFF") + " " + mode + " " + String(temp) + "C";
+  const uint8_t* raw = kelvinatorAc.getRaw();
+  bool ok = rmtSendKelvinator(raw);
+  outMsg = String("Gree-YAP0F(RMT) ") + (power ? "ON" : "OFF") + " " + mode + " " + String(temp) + "C";
   Serial.println("[IR TX] " + outMsg);
-  return true;
+  return ok;
 }
 
 bool executeGreeAc(JsonObject state, String& outMsg) {
@@ -450,10 +644,11 @@ bool executeGreeAc(JsonObject state, String& outMsg) {
   greeAc.setXFan(false);
   (void)quiet;
 
-  greeAc.send();
-  outMsg = String("Gree(") + model + ") " + (power ? "ON" : "OFF") + " " + mode + " " + String(temp) + "C";
+  const uint8_t* raw = greeAc.getRaw();
+  bool ok = rmtSendGree(raw);
+  outMsg = String("Gree(RMT ") + model + ") " + (power ? "ON" : "OFF") + " " + mode + " " + String(temp) + "C";
   Serial.println("[IR TX] " + outMsg);
-  return true;
+  return ok;
 }
 
 bool executeUniversalAc(const String& proto, JsonObject state, String& outMsg) {
@@ -505,8 +700,13 @@ bool executeUniversalAc(const String& proto, JsonObject state, String& outMsg) {
 
 bool executeKey(const String& proto, const String& codeStr, uint16_t bits, String& outMsg) {
   uint64_t code = strtoull(codeStr.c_str(), nullptr, 0);
-  if (proto.equalsIgnoreCase("nec"))            irsend.sendNEC(code, bits);
-  else if (proto.equalsIgnoreCase("sony"))      irsend.sendSony(code, bits);
+  if (proto.equalsIgnoreCase("nec")) {
+    bool ok = rmtSendNec(code, bits);
+    outMsg = "Key(RMT) nec " + codeStr + " (" + String(bits) + "b)";
+    Serial.println("[IR TX] " + outMsg);
+    return ok;
+  }
+  if (proto.equalsIgnoreCase("sony"))           irsend.sendSony(code, bits);
   else if (proto.equalsIgnoreCase("samsung"))   irsend.sendSAMSUNG(code, bits);
   else if (proto.equalsIgnoreCase("lg"))        irsend.sendLG(code, bits);
   else if (proto.equalsIgnoreCase("rc5"))       irsend.sendRC5(code, bits);
@@ -531,11 +731,11 @@ bool executeRaw(JsonArray timingsArr, uint16_t freqKhz, String& outMsg) {
   for (size_t i = 0; i < count; ++i) {
     buf[i] = timingsArr[i].as<uint16_t>();
   }
-  irsend.sendRaw(buf, static_cast<uint16_t>(count), freqKhz);
+  bool ok = rmtSendRawArray(buf, count, static_cast<uint32_t>(freqKhz) * 1000UL);
   delete[] buf;
-  outMsg = "Raw " + String(freqKhz) + "kHz (" + String(count) + " timings)";
+  outMsg = "Raw(RMT) " + String(freqKhz) + "kHz (" + String(count) + " timings)";
   Serial.println("[IR TX] " + outMsg);
-  return true;
+  return ok;
 }
 
 void applyLearnMode(bool enabled) {
@@ -1071,14 +1271,11 @@ void setup() {
   printConfig();
   Serial.println("Type 'help' in Serial Monitor to configure Wi-Fi / Server / Heartbeat / Cert.");
 
-  irsend.begin();
-  greeAc.begin();
-  kelvinatorAc.begin();
+  rmtInit();
 #if ENABLE_IR_RX
   pinMode(IR_RX_PIN, INPUT_PULLUP);
   Serial.printf("[IR] Receiver ready on GPIO %d (on-demand in learn mode)\n", IR_RX_PIN);
 #endif
-  Serial.printf("[IR] Transmitter enabled on GPIO %d\n", IR_TX_PIN);
 
   ensureWifi();
 }
