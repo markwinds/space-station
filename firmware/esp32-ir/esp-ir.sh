@@ -3,6 +3,7 @@ set -euo pipefail
 
 CLI="/Volumes/samsung/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli"
 SKETCH="/Volumes/samsung/code/space-station/firmware/esp32-ir"
+LIBS_DIR="${HOME}/Library/Arduino15/libraries"
 FQBN="esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=huge_app"
 
 detect_port() {
@@ -26,11 +27,11 @@ case "${cmd}" in
   flash)
     PORT="$(detect_port)"
     echo "[esp-ir] Compiling & flashing to ${PORT} ..."
-    "${CLI}" compile --fqbn "${FQBN}" --upload -p "${PORT}" "${SKETCH}"
+    "${CLI}" compile --fqbn "${FQBN}" --libraries "${LIBS_DIR}" --upload -p "${PORT}" "${SKETCH}"
     ;;
   build)
     echo "[esp-ir] Compiling only ..."
-    "${CLI}" compile --fqbn "${FQBN}" "${SKETCH}"
+    "${CLI}" compile --fqbn "${FQBN}" --libraries "${LIBS_DIR}" "${SKETCH}"
     ;;
   monitor|mon)
     PORT="$(detect_port)"
