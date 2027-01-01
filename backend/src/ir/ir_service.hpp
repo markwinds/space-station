@@ -7,6 +7,8 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace spacestation::ir
 {
@@ -36,6 +38,8 @@ class IrService
     void EnsureDeviceHasRemote(const std::string& mac);
     std::string GetDeviceAlias(const std::string& mac) const;
     nlohmann::json SetDeviceAlias(const std::string& mac, const std::string& alias);
+    std::unordered_map<std::string, int> GetDeviceSortOrders() const;
+    nlohmann::json ReorderDevices(const std::vector<std::string>& ordered_macs);
 
     nlohmann::json UpdateAcState(const std::string& id, const nlohmann::json& state);
     nlohmann::json AddCustomButton(const std::string& remote_id, const nlohmann::json& button);

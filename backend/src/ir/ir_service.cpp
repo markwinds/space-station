@@ -273,9 +273,12 @@ void IrService::OpenAndMigrateLocked()
             last_ip TEXT NOT NULL DEFAULT '',
             firmware TEXT NOT NULL DEFAULT '',
             last_seen_at TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT ''
+            updated_at TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0
         );
     )SQL");
+    // Safe migration for existing DBs created before sort_order existed
+    sqlite3_exec(db_, "ALTER TABLE ir_devices ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
 }
 
 void IrService::SeedDefaultRemoteLocked()
@@ -657,8 +660,8 @@ void IrService::UpsertDeviceMetadata(const std::string& mac,
     const auto now = FormatUtcNow();
     std::lock_guard lock(mutex_);
     const char* sql = R"SQL(
-        INSERT INTO ir_devices (mac, alias, last_ip, firmware, last_seen_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+        INSERT INTO ir_devices (mac, alias, last_ip, firmware, last_seen_at, updated_at, sort_order)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?5, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_devices))
         ON CONFLICT(mac) DO UPDATE SET
             last_ip = excluded.last_ip,
             firmware = excluded.firmware,
@@ -800,5 +803,65 @@ nlohmann::json IrService::SetDeviceAlias(const std::string& mac, const std::stri
         }
     }
     return {{"ok", true}, {"mac", clean_mac}, {"alias", clean_alias}};
+}
+
+std::unordered_map<std::string, int> IrService::GetDeviceSortOrders() const
+{
+    std::unordered_map<std::string, int> orders;
+    std::lock_guard lock(mutex_);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, "SELECT mac, sort_order FROM ir_devices;", -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+        {
+            orders[SafeColumnText(stmt, 0)] = sqlite3_column_int(stmt, 1);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return orders;
+}
+
+nlohmann::json IrService::ReorderDevices(const std::vector<std::string>& ordered_macs)
+{
+    const auto now = FormatUtcNow();
+    std::lock_guard lock(mutex_);
+    ExecSql(db_, "BEGIN IMMEDIATE;");
+    try
+    {
+        const char* sql = R"SQL(
+            INSERT INTO ir_devices (mac, alias, sort_order, updated_at)
+            VALUES (?1, '', ?2, ?3)
+            ON CONFLICT(mac) DO UPDATE SET
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at;
+        )SQL";
+        int idx = 0;
+        for (const auto& raw_mac : ordered_macs)
+        {
+            const auto mac = Trim(raw_mac);
+            if (mac.empty()) continue;
+            sqlite3_stmt* stmt = nullptr;
+            if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+            {
+                throw std::runtime_error(sqlite3_errmsg(db_));
+            }
+            sqlite3_bind_text(stmt, 1, mac.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int(stmt, 2, idx++);
+            sqlite3_bind_text(stmt, 3, now.c_str(), -1, SQLITE_TRANSIENT);
+            const int rc = sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+            if (rc != SQLITE_DONE)
+            {
+                throw std::runtime_error(sqlite3_errmsg(db_));
+            }
+        }
+        ExecSql(db_, "COMMIT;");
+    }
+    catch (...)
+    {
+        sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+        throw;
+    }
+    return {{"ok", true}};
 }
 } // namespace spacestation::ir

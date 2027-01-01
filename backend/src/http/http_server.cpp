@@ -4239,6 +4239,36 @@ void HttpServer::RegisterRoutes()
         {drogon::Post});
 
     drogon::app().registerHandler(
+        "/api/tools/ir/devices/order",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                if (!body.contains("order") || !body["order"].is_array())
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", "缺少 order 数组"}}, drogon::k400BadRequest));
+                    return;
+                }
+                std::vector<std::string> order;
+                for (const auto& item : body["order"])
+                {
+                    if (item.is_string()) order.push_back(item.get<std::string>());
+                }
+                auto res = ir_device_websocket_controller_
+                               ? ir_device_websocket_controller_->ReorderDevices(order)
+                               : ir_service_.ReorderDevices(order);
+                callback(JsonResponse(res));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Put});
+
+    drogon::app().registerHandler(
         "/api/tools/ir/devices/{1}",
         [this](const drogon::HttpRequestPtr& req,
                std::function<void(const drogon::HttpResponsePtr&)>&& callback,

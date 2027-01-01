@@ -2991,6 +2991,17 @@ export async function renameIrDevice(
   }
 }
 
+export async function reorderIrDevices(
+  order: string[],
+): Promise<{ ok: boolean; devices?: IrDeviceInfo[] }> {
+  try {
+    const { data } = await axios.put("/api/tools/ir/devices/order", { order });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "保存设备排序失败"));
+  }
+}
+
 export async function clearIrLogs(): Promise<void> {
   try {
     await axios.delete("/api/tools/ir/logs");

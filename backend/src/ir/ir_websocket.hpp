@@ -51,6 +51,7 @@ class IrDeviceWebSocketController
     nlohmann::json SendCommand(const std::string& requested_device_id, const nlohmann::json& command);
     nlohmann::json SetLearnMode(const std::string& requested_device_id, bool enabled);
     nlohmann::json RenameDevice(const std::string& device_id, const std::string& alias);
+    nlohmann::json ReorderDevices(const std::vector<std::string>& ordered_macs);
     void EvictStaleDevices();
     void StopAll();
 

@@ -30,6 +30,9 @@
         </div>
       </div>
       <div class="ir-status-actions">
+        <n-button v-if="devices.length >= 2" size="small" secondary @click="showSortModal = true">
+          排序
+        </n-button>
         <n-button size="small" secondary :disabled="devices.length === 0" :loading="sending" @click="handleTestLed">
           闪灯测试
         </n-button>
@@ -280,6 +283,31 @@
       </div>
     </div>
 
+    <!-- Sort Devices Modal -->
+    <n-modal v-model:show="showSortModal" preset="card" title="调整设备顺序" style="max-width: 440px">
+      <div class="sort-list">
+        <div v-for="(dev, idx) in devices" :key="dev.deviceId" class="sort-row">
+          <div class="sort-info">
+            <div class="sort-name">
+              <span class="sort-index">{{ idx + 1 }}</span>
+              <span>{{ dev.name || dev.mac || dev.deviceId }}</span>
+            </div>
+            <div class="sort-mac">{{ dev.mac || dev.deviceId }}</div>
+          </div>
+          <div class="sort-actions">
+            <n-button size="tiny" secondary :disabled="idx === 0 || savingOrder" @click="moveDevice(idx, 0)">置顶</n-button>
+            <n-button size="tiny" secondary :disabled="idx === 0 || savingOrder" @click="moveDevice(idx, idx - 1)">↑</n-button>
+            <n-button size="tiny" secondary :disabled="idx === devices.length - 1 || savingOrder" @click="moveDevice(idx, idx + 1)">↓</n-button>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end">
+          <n-button type="primary" @click="showSortModal = false">完成</n-button>
+        </div>
+      </template>
+    </n-modal>
+
     <!-- Rename Device Modal -->
     <n-modal v-model:show="showRenameModal" preset="card" title="修改设备别名" style="max-width: 400px">
       <n-form label-placement="top">
@@ -398,6 +426,7 @@ import {
   deleteIrRemote,
   fetchIrState,
   renameIrDevice,
+  reorderIrDevices,
   sendIrCommand,
   setIrLearnMode,
   type IrAcFan,
@@ -424,6 +453,8 @@ const showCreateModal = ref(false);
 const creating = ref(false);
 const showRenameModal = ref(false);
 const renamingDevice = ref(false);
+const showSortModal = ref(false);
+const savingOrder = ref(false);
 const renameForm = reactive({
   deviceId: "",
   alias: "",
@@ -876,6 +907,23 @@ async function handleRenameDevice() {
   }
 }
 
+async function moveDevice(fromIndex: number, toIndex: number) {
+  if (fromIndex === toIndex || toIndex < 0 || toIndex >= devices.value.length) return;
+  const next = [...devices.value];
+  const [item] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, item);
+  devices.value = next;
+  savingOrder.value = true;
+  try {
+    const res = await reorderIrDevices(next.map((d) => d.mac || d.deviceId));
+    if (res.devices) devices.value = res.devices;
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "保存排序失败");
+  } finally {
+    savingOrder.value = false;
+  }
+}
+
 async function handleClearLogs() {
   try {
     await clearIrLogs();
@@ -979,6 +1027,60 @@ onBeforeUnmount(() => {
 
 .rename-btn:hover {
   opacity: 1;
+}
+
+.sort-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sort-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.sort-info {
+  min-width: 0;
+}
+
+.sort-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.sort-index {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(37, 99, 235, 0.15);
+  color: #2563eb;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sort-mac {
+  font-size: 11px;
+  opacity: 0.6;
+  margin-top: 2px;
+  padding-left: 28px;
+}
+
+.sort-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .learn-tag {

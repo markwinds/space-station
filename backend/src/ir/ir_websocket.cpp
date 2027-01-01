@@ -2,6 +2,7 @@
 
 #include "logging/logger.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <ctime>
 #include <iomanip>
@@ -116,24 +117,40 @@ IrDeviceWebSocketController::IrDeviceWebSocketController(IrService& ir_service,
 
 nlohmann::json IrDeviceWebSocketController::BuildDevicesJsonLocked() const
 {
-    nlohmann::json list = nlohmann::json::array();
+    const auto sort_orders = ir_service_.GetDeviceSortOrders();
+    std::vector<std::pair<int, nlohmann::json>> rows;
+    rows.reserve(devices_by_id_.size());
     for (const auto& [id, session] : devices_by_id_)
     {
-        list.push_back({
-            {"deviceId", session.device_id},
-            {"mac", session.mac.empty() ? session.device_id : session.mac},
-            {"name", session.name},
-            {"firmware", session.firmware},
-            {"ip", session.ip},
-            {"rssi", session.rssi},
-            {"irTxPin", session.ir_tx_pin},
-            {"irRxPin", session.ir_rx_pin},
-            {"hasRx", session.has_rx},
-            {"learnMode", session.learn_mode},
-            {"online", session.connection && session.connection->connected()},
-            {"connectedAt", session.connected_at},
-            {"lastSeenAt", session.last_seen_at},
-        });
+        const auto it = sort_orders.find(session.device_id);
+        const int order = (it != sort_orders.end()) ? it->second : 1000000;
+        rows.push_back({order,
+                        {
+                            {"deviceId", session.device_id},
+                            {"mac", session.mac.empty() ? session.device_id : session.mac},
+                            {"name", session.name},
+                            {"firmware", session.firmware},
+                            {"ip", session.ip},
+                            {"rssi", session.rssi},
+                            {"irTxPin", session.ir_tx_pin},
+                            {"irRxPin", session.ir_rx_pin},
+                            {"hasRx", session.has_rx},
+                            {"learnMode", session.learn_mode},
+                            {"online", session.connection && session.connection->connected()},
+                            {"sortOrder", order},
+                            {"connectedAt", session.connected_at},
+                            {"lastSeenAt", session.last_seen_at},
+                        }});
+    }
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        if (a.first != b.first) return a.first < b.first;
+        return a.second.value("deviceId", std::string{}) < b.second.value("deviceId", std::string{});
+    });
+
+    nlohmann::json list = nlohmann::json::array();
+    for (auto& [_, item] : rows)
+    {
+        list.push_back(std::move(item));
     }
     return list;
 }
@@ -323,6 +340,22 @@ nlohmann::json IrDeviceWebSocketController::RenameDevice(const std::string& devi
         {
             it->second.name = res["alias"].get<std::string>();
         }
+        devices_snapshot = BuildDevicesJsonLocked();
+    }
+    if (client_ws_)
+    {
+        client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
+    }
+    res["devices"] = devices_snapshot;
+    return res;
+}
+
+nlohmann::json IrDeviceWebSocketController::ReorderDevices(const std::vector<std::string>& ordered_macs)
+{
+    auto res = ir_service_.ReorderDevices(ordered_macs);
+    nlohmann::json devices_snapshot;
+    {
+        std::lock_guard lock(mutex_);
         devices_snapshot = BuildDevicesJsonLocked();
     }
     if (client_ws_)
