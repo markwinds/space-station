@@ -380,6 +380,90 @@ bool TryDecodePanasonic(const std::vector<uint16_t>& t, DecodedIrSignal& out)
     return true;
 }
 
+bool TryDecodeKonka(const std::vector<uint16_t>& t, DecodedIrSignal& out)
+{
+    // Konka 16-bit TV protocol: 3000/3000 header + 16 bits (500 mark; 2500=1, 1500=0) + footer
+    if (t.size() < 35 || t.size() > 42) return false;
+    if (!MatchDuration(t[0], 3000, 0.25) || !MatchDuration(t[1], 3000, 0.25)) return false;
+
+    uint64_t code = 0;
+    for (int i = 0; i < 16; ++i)
+    {
+        const size_t idx = 2 + i * 2;
+        if (!MatchDuration(t[idx], 500, 0.45)) return false;
+        code <<= 1;
+        if (MatchDuration(t[idx + 1], 2500, 0.28))
+        {
+            code |= 1ULL;
+        }
+        else if (!MatchDuration(t[idx + 1], 1500, 0.30))
+        {
+            return false;
+        }
+    }
+
+    out.protocol = "KONKA";
+    out.kind = "raw";  // Replay via Raw RMT for exact Konka footer timing
+    out.bits = 16;
+    out.code = FormatHex(code, 16);
+    out.description = "康佳 KONKA 16位电视遥控按键（建议存为 Raw 波形精准重放）";
+    return true;
+}
+
+bool TryDecodeJvc(const std::vector<uint16_t>& t, DecodedIrSignal& out)
+{
+    // JVC 16-bit: 8400/4200 header + 16 bits (525 mark; 1575=1, 525=0)
+    if (t.size() < 35 || t.size() > 40) return false;
+    if (!MatchDuration(t[0], 8400, 0.25) || !MatchDuration(t[1], 4200, 0.25)) return false;
+
+    uint64_t code = 0;
+    for (int i = 0; i < 16; ++i)
+    {
+        const size_t idx = 2 + i * 2;
+        if (!MatchDuration(t[idx], 525, 0.45)) return false;
+        code <<= 1;
+        if (MatchDuration(t[idx + 1], 1575, 0.32))
+        {
+            code |= 1ULL;
+        }
+        else if (!MatchDuration(t[idx + 1], 525, 0.45))
+        {
+            return false;
+        }
+    }
+
+    out.protocol = "JVC";
+    out.kind = "raw";
+    out.bits = 16;
+    out.code = FormatHex(code, 16);
+    out.description = "JVC 16位遥控按键";
+    return true;
+}
+
+bool TryDecodeDaikinOrHaierAc(const std::vector<uint16_t>& t, DecodedIrSignal& out)
+{
+    // Haier AC: 3000/3000 + 3000/4500 header, > 150 pulses
+    if (t.size() > 140 && MatchDuration(t[0], 3000, 0.25) && MatchDuration(t[1], 3000, 0.25) &&
+        MatchDuration(t[2], 3000, 0.25) && MatchDuration(t[3], 4500, 0.25))
+    {
+        out.protocol = "HAIER_AC";
+        out.kind = "raw";
+        out.bits = static_cast<int>((t.size() - 6) / 2);
+        out.description = "海尔 HAIER 空调全状态帧（共 " + std::to_string(t.size()) + " 段脉冲，可 Raw 重放或使用海尔空调面板）";
+        return true;
+    }
+    // Daikin AC: long multi-frame with 3480/1740 header
+    if (t.size() > 130 && MatchDuration(t[0], 3480, 0.25) && MatchDuration(t[1], 1740, 0.25))
+    {
+        out.protocol = "DAIKIN_AC";
+        out.kind = "raw";
+        out.bits = static_cast<int>((t.size() - 4) / 2);
+        out.description = "大金 DAIKIN 空调全状态帧（共 " + std::to_string(t.size()) + " 段脉冲，可 Raw 重放或使用大金空调面板）";
+        return true;
+    }
+    return false;
+}
+
 bool TryDecodeMideaAc(const std::vector<uint16_t>& t, DecodedIrSignal& out)
 {
     // Midea AC: 4400/4400 header + 48 bits (96 entries)
@@ -445,11 +529,14 @@ DecodedIrSignal IrDecoder::Decode(const std::vector<uint16_t>& timings, int freq
 
     if (TryDecodeKelvinator128(timings, out)) return out;
     if (TryDecodeGree64(timings, out)) return out;
+    if (TryDecodeDaikinOrHaierAc(timings, out)) return out;
     if (TryDecodeNec(timings, out)) return out;
     if (TryDecodeSamsung(timings, out)) return out;
     if (TryDecodeMideaAc(timings, out)) return out;
     if (TryDecodePanasonic(timings, out)) return out;
     if (TryDecodeLg(timings, out)) return out;
+    if (TryDecodeKonka(timings, out)) return out;
+    if (TryDecodeJvc(timings, out)) return out;
     if (TryDecodeSony(timings, out)) return out;
 
     out.protocol = "UNKNOWN";

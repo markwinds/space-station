@@ -133,6 +133,9 @@ nlohmann::json NormalizeButton(const nlohmann::json& input)
         {"label", label},
         {"type", type},
         {"protocol", Trim(input.value("protocol", std::string{type == "raw" ? "raw" : "nec"}))},
+        {"span", std::clamp(input.value("span", 1), 1, 3)},
+        {"icon", Trim(input.value("icon", std::string{}))},
+        {"color", Trim(input.value("color", std::string{"default"}))},
     };
     if (btn["id"].get<std::string>().empty()) btn["id"] = GenerateId("btn");
 

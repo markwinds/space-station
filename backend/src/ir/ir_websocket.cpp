@@ -541,6 +541,8 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
 
         const int freq_khz = payload.value("freqKhz", 38);
         nlohmann::json capture = !timings.empty() ? IrDecoder::Decode(timings, freq_khz).ToJson() : payload;
+        capture["capturedAt"] = now_iso;
+        capture["deviceId"] = device_id;
         const auto protocol = capture.value("protocol", std::string{"UNKNOWN"});
         const auto summary = "云端识别红外信号: " + protocol + " (" + std::to_string(timings.size()) + "段)";
         ir_service_.RecordLog(device_id, "rx", summary, capture);

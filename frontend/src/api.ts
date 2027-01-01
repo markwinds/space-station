@@ -2829,6 +2829,9 @@ export interface IrCustomButton {
   bits?: number;
   freqKhz?: number;
   timings?: number[];
+  span?: number;
+  icon?: string;
+  color?: string;
 }
 
 export interface IrRemoteTemplate {
@@ -2897,6 +2900,8 @@ export interface IrCapturePayload {
   description?: string;
   decodedBy?: string;
   acState?: IrAcState;
+  capturedAt?: string;
+  deviceId?: string;
 }
 
 export async function fetchIrState(limit = 80): Promise<{

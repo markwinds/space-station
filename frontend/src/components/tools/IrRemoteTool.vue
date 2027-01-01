@@ -27,7 +27,8 @@
           >
             <span class="dot" />
             <span class="name">{{ dev.name || dev.mac || dev.deviceId }}</span>
-            <span v-if="dev.online && dev.rssi" class="meta">{{ dev.rssi }}dBm</span>
+            <span v-if="dev.learnMode" class="learn-pill">学习中</span>
+            <span v-else-if="dev.online && dev.rssi" class="meta">{{ dev.rssi }}dBm</span>
             <span v-else-if="!dev.online" class="meta">离线</span>
           </button>
           <div v-if="devices.length === 0" class="ir-device-pill offline">
@@ -213,10 +214,14 @@
               v-for="btn in activeBinding.buttons"
               :key="btn.id"
               class="custom-btn-trigger compact"
+              :class="[`color-${btn.color || 'default'}`]"
+              :style="{ gridColumn: `span ${btn.span || 1}` }"
               :disabled="sending"
               @click="handleSendCustomButton(btn)"
             >
-              <span class="custom-btn-label">{{ btn.label }}</span>
+              <span class="custom-btn-label">
+                <span v-if="btn.icon" class="btn-icon">{{ btn.icon }}</span>{{ btn.label }}
+              </span>
             </button>
           </div>
         </div>
@@ -248,10 +253,14 @@
             v-for="btn in activeBinding.buttons"
             :key="btn.id"
             class="custom-btn-trigger"
+            :class="[`color-${btn.color || 'default'}`]"
+            :style="{ gridColumn: `span ${btn.span || 1}` }"
             :disabled="sending"
             @click="handleSendCustomButton(btn)"
           >
-            <span class="custom-btn-label">{{ btn.label }}</span>
+            <span class="custom-btn-label">
+              <span v-if="btn.icon" class="btn-icon">{{ btn.icon }}</span>{{ btn.label }}
+            </span>
             <span class="custom-btn-meta">
               {{ btn.type === "raw" ? `RAW ${btn.freqKhz || 38}kHz` : `${btn.protocol.toUpperCase()} ${btn.code}` }}
             </span>
@@ -293,19 +302,24 @@
           开启学习后，对着 ESP32 的红外接收头（GPIO 5）按任意遥控器；原始脉冲会上传至 dd 云端自动识别协议，并可一键试发或保存到任意遥控器模板。
         </div>
         <div v-else class="capture-list">
-          <div v-for="(cap, idx) in captures" :key="idx" class="capture-item">
-            <div class="capture-info">
-              <div class="capture-proto">
-                <strong>{{ cap.protocol || "UNKNOWN" }}</strong>
-                <span v-if="cap.code"> · {{ cap.code }} ({{ cap.bits || 0 }}b)</span>
-                <span v-if="cap.timings?.length"> · {{ cap.timings.length }}段</span>
+          <div v-for="(cap, idx) in captures" :key="idx" class="capture-item capture-item-full">
+            <div class="capture-top">
+              <div class="capture-info">
+                <div class="capture-proto">
+                  <span class="capture-time">{{ formatTime(cap.capturedAt || "") }}</span>
+                  <strong>{{ cap.protocol || "UNKNOWN" }}</strong>
+                  <span v-if="cap.code"> · {{ cap.code }} ({{ cap.bits || 0 }}b)</span>
+                  <span v-if="cap.timings?.length"> · {{ cap.timings.length }}段</span>
+                </div>
+                <div v-if="cap.description" class="capture-desc">{{ cap.description }}</div>
               </div>
-              <div v-if="cap.description" class="capture-desc">{{ cap.description }}</div>
+              <div class="capture-actions">
+                <n-button size="tiny" quaternary @click="copyCaptureData(cap)">复制</n-button>
+                <n-button size="tiny" secondary @click="handleReplayCapture(cap)">试发</n-button>
+                <n-button size="tiny" type="primary" secondary @click="openSaveCapture(cap)">存为按键</n-button>
+              </div>
             </div>
-            <div class="capture-actions">
-              <n-button size="tiny" secondary @click="handleReplayCapture(cap)">试发</n-button>
-              <n-button size="tiny" type="primary" secondary @click="openSaveCapture(cap)">存为按键</n-button>
-            </div>
+            <pre class="capture-raw">{{ formatCaptureDump(cap) }}</pre>
           </div>
         </div>
       </div>
@@ -330,8 +344,14 @@
               </div>
               <div v-if="tpl.buttons.length > 0" class="tpl-btn-tags">
                 <span v-for="btn in tpl.buttons" :key="btn.id" class="tpl-btn-chip">
+                  <span v-if="btn.icon">{{ btn.icon }}</span>
                   {{ btn.label }}
-                  <button class="chip-x" @click="handleDeleteTemplateButton(tpl.id, btn.id)">×</button>
+                  <n-popconfirm @positive-click="handleDeleteTemplateButton(tpl.id, btn.id)">
+                    <template #trigger>
+                      <button class="chip-x">×</button>
+                    </template>
+                    确认删除按键「{{ btn.label }}」？
+                  </n-popconfirm>
                 </span>
               </div>
             </div>
@@ -362,7 +382,9 @@
               <div class="device-mgr-title">
                 <span class="status-dot" :class="{ online: dev.online }" />
                 <strong>{{ dev.name }}</strong>
-                <span class="meta-pill">{{ dev.online ? `${dev.rssi} dBm` : "离线" }}</span>
+                <span class="meta-pill" :class="{ 'pill-online': dev.online }">{{ dev.online ? "在线" : "离线" }}</span>
+                <span v-if="dev.learnMode" class="learn-pill">学习中</span>
+                <span v-if="dev.online && dev.rssi" class="meta-pill">{{ dev.rssi }} dBm</span>
                 <span v-if="dev.firmware" class="meta-pill">v{{ dev.firmware }}</span>
               </div>
               <div class="device-mgr-sub">
@@ -371,6 +393,15 @@
               </div>
             </div>
             <div class="device-mgr-actions">
+              <n-button
+                v-if="dev.online"
+                size="tiny"
+                :type="dev.learnMode ? 'warning' : 'default'"
+                secondary
+                @click="handleToggleDeviceLearn(dev)"
+              >
+                {{ dev.learnMode ? "停学习" : "学习" }}
+              </n-button>
               <n-button size="tiny" secondary :disabled="!dev.online || sending" @click="handleTestLed(dev.deviceId)">闪灯</n-button>
               <n-button size="tiny" secondary @click="openRenameDevice(dev)">改名</n-button>
               <n-button size="tiny" secondary :disabled="idx === 0 || savingOrder" @click="moveDevice(idx, 0)">置顶</n-button>
@@ -482,6 +513,32 @@
         </n-form-item>
         <n-form-item label="按键名称">
           <n-input v-model:value="btnForm.label" placeholder="例如：电源、静音、辅热、自清洁" />
+        </n-form-item>
+        <div class="form-row-2">
+          <n-form-item label="按钮大小（3列网格）">
+            <n-radio-group v-model:value="btnForm.span" size="small">
+              <n-radio-button :value="1">小 (1格)</n-radio-button>
+              <n-radio-button :value="2">中 (2格)</n-radio-button>
+              <n-radio-button :value="3">大 (通栏)</n-radio-button>
+            </n-radio-group>
+          </n-form-item>
+          <n-form-item label="按钮颜色">
+            <n-select v-model:value="btnForm.color" :options="btnColorOptions" size="small" />
+          </n-form-item>
+        </div>
+        <n-form-item label="图标（可选）">
+          <div class="icon-picker">
+            <button
+              v-for="ic in btnIconChoices"
+              :key="ic.value"
+              type="button"
+              class="icon-opt"
+              :class="{ active: btnForm.icon === ic.value }"
+              @click="btnForm.icon = ic.value"
+            >
+              {{ ic.label }}
+            </button>
+          </div>
         </n-form-item>
         <n-form-item label="发送类型">
           <n-radio-group v-model:value="btnForm.type">
@@ -618,7 +675,38 @@ const btnForm = reactive({
   bits: 32,
   freqKhz: 38,
   timingsText: "",
+  span: 1,
+  icon: "",
+  color: "default",
 });
+
+const btnColorOptions = [
+  { label: "默认灰", value: "default" },
+  { label: "蓝色", value: "blue" },
+  { label: "红色（电源）", value: "red" },
+  { label: "橙色（制热/辅热）", value: "orange" },
+  { label: "绿色", value: "green" },
+];
+
+const btnIconChoices = [
+  { label: "无", value: "" },
+  { label: "⏻", value: "⏻" },
+  { label: "🔇", value: "🔇" },
+  { label: "🔊", value: "🔊" },
+  { label: "🔉", value: "🔉" },
+  { label: "▲", value: "▲" },
+  { label: "▼", value: "▼" },
+  { label: "◀", value: "◀" },
+  { label: "▶", value: "▶" },
+  { label: "🏠", value: "🏠" },
+  { label: "↩", value: "↩" },
+  { label: "☰", value: "☰" },
+  { label: "🔥", value: "🔥" },
+  { label: "❄️", value: "❄️" },
+  { label: "🌀", value: "🌀" },
+  { label: "💡", value: "💡" },
+  { label: "⏱", value: "⏱" },
+];
 
 const showRenameModal = ref(false);
 const renamingDevice = ref(false);
@@ -923,6 +1011,30 @@ async function handleDeleteTemplate(id: string) {
   }
 }
 
+function formatCaptureDump(cap: IrCapturePayload) {
+  const lines: string[] = [];
+  if (cap.protocol && cap.protocol !== "UNKNOWN") {
+    lines.push(`协议: ${cap.protocol} | 位数: ${cap.bits || 0} | 频率: ${cap.freqKhz || 38}kHz`);
+    if (cap.code) lines.push(`编码: ${cap.code}`);
+    if (cap.acState) lines.push(`解析状态: ${JSON.stringify(cap.acState)}`);
+  } else {
+    lines.push(`协议: UNKNOWN（未匹配内置协议）| 频率: ${cap.freqKhz || 38}kHz | 脉冲段数: ${cap.timings?.length || 0}`);
+  }
+  if (cap.timings && cap.timings.length > 0) {
+    lines.push(`原始脉冲(µs): [${cap.timings.join(", ")}]`);
+  }
+  return lines.join("\n");
+}
+
+async function copyCaptureData(cap: IrCapturePayload) {
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(cap, null, 2));
+    message.success("已复制完整抓包数据");
+  } catch {
+    message.warning("复制失败，请手动选中文本框复制");
+  }
+}
+
 function openManualAddButton(templateId: string) {
   btnForm.templateId = templateId || templates.value[0]?.id || "";
   btnForm.label = "";
@@ -932,6 +1044,9 @@ function openManualAddButton(templateId: string) {
   btnForm.bits = 32;
   btnForm.freqKhz = 38;
   btnForm.timingsText = "";
+  btnForm.span = 1;
+  btnForm.icon = "";
+  btnForm.color = "default";
   showAddBtnModal.value = true;
 }
 
@@ -939,6 +1054,9 @@ function openSaveCapture(cap: IrCapturePayload) {
   const defaultCustom = templates.value.find((t) => t.kind === "custom")?.id || templates.value[0]?.id || "";
   btnForm.templateId = defaultCustom;
   btnForm.label = "";
+  btnForm.span = 1;
+  btnForm.icon = "";
+  btnForm.color = "default";
   if (cap.kind === "key" && cap.code && cap.protocol && cap.protocol !== "UNKNOWN") {
     btnForm.type = "key";
     btnForm.protocol = cap.protocol.toLowerCase();
@@ -959,9 +1077,15 @@ async function handleSaveButton() {
   }
   savingBtn.value = true;
   try {
+    const common = {
+      label: btnForm.label.trim(),
+      span: btnForm.span,
+      icon: btnForm.icon,
+      color: btnForm.color,
+    };
     if (btnForm.type === "key") {
       await addIrTemplateButton(btnForm.templateId, {
-        label: btnForm.label.trim(),
+        ...common,
         type: "key",
         protocol: btnForm.protocol,
         code: btnForm.code.trim(),
@@ -973,7 +1097,7 @@ async function handleSaveButton() {
         .map((s) => Number.parseInt(s, 10))
         .filter((n) => Number.isFinite(n) && n > 0);
       await addIrTemplateButton(btnForm.templateId, {
-        label: btnForm.label.trim(),
+        ...common,
         type: "raw",
         protocol: "raw",
         freqKhz: btnForm.freqKhz,
@@ -1000,10 +1124,14 @@ async function handleDeleteTemplateButton(tplId: string, btnId: string) {
 
 async function handleToggleLearn() {
   if (!learnDevice.value) return;
+  await handleToggleDeviceLearn(learnDevice.value);
+}
+
+async function handleToggleDeviceLearn(dev: IrDeviceInfo) {
   try {
-    const next = !learnDevice.value.learnMode;
-    await setIrLearnMode(learnDevice.value.deviceId, next);
-    message.success(next ? `已在「${learnDevice.value.name}」开启学习模式` : "已关闭学习模式");
+    const next = !dev.learnMode;
+    await setIrLearnMode(dev.deviceId, next);
+    message.success(next ? `已在「${dev.name}」开启学习模式` : `已关闭「${dev.name}」学习模式`);
   } catch (err) {
     message.error(err instanceof Error ? err.message : "切换失败");
   }
@@ -1133,6 +1261,19 @@ onBeforeUnmount(() => {
   padding-bottom: 32px;
   box-sizing: border-box;
   overflow-x: hidden;
+  touch-action: manipulation;
+}
+
+.ir-page button {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:global(.n-modal input),
+:global(.n-modal textarea),
+:global(.n-modal .n-input__input-el),
+:global(.n-modal .n-input__textarea-el) {
+  font-size: 16px !important;
 }
 
 .ir-main-tabs {
@@ -1482,24 +1623,134 @@ onBeforeUnmount(() => {
 
 .custom-btn-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
 .custom-btn-trigger {
   width: 100%;
-  min-height: 60px;
-  padding: 10px 12px;
+  min-height: 58px;
+  padding: 10px 10px;
   border-radius: 12px;
   border: 1px solid var(--ss-border, rgba(15, 23, 42, 0.1));
-  background: rgba(148, 163, 184, 0.08);
+  background: rgba(148, 163, 184, 0.1);
   color: inherit;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   cursor: pointer;
+  text-align: center;
+}
+
+.custom-btn-trigger.color-blue {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #1d4ed8;
+}
+
+.custom-btn-trigger.color-red {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #dc2626;
+}
+
+.custom-btn-trigger.color-orange {
+  background: rgba(249, 115, 22, 0.14);
+  border-color: rgba(249, 115, 22, 0.35);
+  color: #c2410c;
+}
+
+.custom-btn-trigger.color-green {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #047857;
+}
+
+.btn-icon {
+  margin-right: 4px;
+}
+
+.learn-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #ffffff;
+}
+
+.pill-online {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+}
+
+.capture-item-full {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.capture-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.capture-time {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  opacity: 0.65;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.18);
+}
+
+.capture-raw {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 120px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+.form-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.icon-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.icon-opt {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.icon-opt.active {
+  background: #2563eb;
+  color: #fff;
+  border-color: #2563eb;
 }
 
 .custom-btn-trigger.compact {
