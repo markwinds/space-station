@@ -26,19 +26,19 @@
 // ================= Hardware Pins (ESP32-C3 SuperMini) =================
 #define LED_PIN        8   // Onboard blue LED (active LOW)
 #define IR_TX_PIN      4   // IR transmitter module DAT/S pin
-#define IR_RX_PIN      5   // IR receiver module OUT pin (optional)
-#define ENABLE_IR_RX   0   // Change to 1 after wiring IR receiver to GPIO 5
+#define IR_RX_PIN      5   // IR receiver module OUT pin (enabled on demand in learn mode)
+#define ENABLE_IR_RX   1   // Compiled in by default; only listens when learnMode is ON
 
 #if ENABLE_IR_RX
 #include <IRrecv.h>
 static const uint16_t kCaptureBufferSize = 1024;
-static const uint8_t kTimeoutMs = 50;
-IRrecv irrecv(IR_RX_PIN, kCaptureBufferSize, kTimeoutMs, true);
+static const uint8_t kIrRxTimeoutMs = 50;
+IRrecv irrecv(IR_RX_PIN, kCaptureBufferSize, kIrRxTimeoutMs, true);
 decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.1.1";
+static const char* kFirmwareVersion = "1.2.0";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -528,6 +528,20 @@ bool executeRaw(JsonArray timingsArr, uint16_t freqKhz, String& outMsg) {
   return true;
 }
 
+void applyLearnMode(bool enabled) {
+  learnMode = enabled;
+#if ENABLE_IR_RX
+  if (learnMode) {
+    irrecv.enableIRIn(true);  // Enable with internal pullup
+    Serial.printf("[IR] Learn mode ON (listening on GPIO %d)\n", IR_RX_PIN);
+  } else {
+    irrecv.disableIRIn();
+    pinMode(IR_RX_PIN, INPUT_PULLUP);
+    Serial.println("[IR] Learn mode OFF");
+  }
+#endif
+}
+
 void handleServerMessage(const String& payload) {
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, payload);
@@ -543,7 +557,7 @@ void handleServerMessage(const String& payload) {
   }
   if (msgType == "welcome") {
     lastPongRecvMs = millis();
-    learnMode = doc["learnMode"] | false;
+    applyLearnMode(doc["learnMode"] | false);
     Serial.printf("[WS] Welcome received, learnMode=%d\n", learnMode ? 1 : 0);
     return;
   }
@@ -552,8 +566,7 @@ void handleServerMessage(const String& payload) {
   String reqId = doc["requestId"] | "";
 
   if (cmd == "set_learn_mode") {
-    learnMode = doc["enabled"] | false;
-    Serial.printf("[IR] Learn mode -> %s\n", learnMode ? "ON" : "OFF");
+    applyLearnMode(doc["enabled"] | false);
     blinkLed(1, 120, 0);
     return;
   }
@@ -1052,8 +1065,8 @@ void setup() {
   greeAc.begin();
   kelvinatorAc.begin();
 #if ENABLE_IR_RX
-  irrecv.enableIRIn();
-  Serial.printf("[IR] Receiver enabled on GPIO %d\n", IR_RX_PIN);
+  pinMode(IR_RX_PIN, INPUT_PULLUP);
+  Serial.printf("[IR] Receiver ready on GPIO %d (on-demand in learn mode)\n", IR_RX_PIN);
 #endif
   Serial.printf("[IR] Transmitter enabled on GPIO %d\n", IR_TX_PIN);
 
@@ -1099,7 +1112,9 @@ void loop() {
   }
 
 #if ENABLE_IR_RX
-  pollIrReceiver();
+  if (learnMode) {
+    pollIrReceiver();
+  }
 #endif
 
   delay(5);
