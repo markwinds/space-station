@@ -4239,6 +4239,33 @@ void HttpServer::RegisterRoutes()
         {drogon::Post});
 
     drogon::app().registerHandler(
+        "/api/tools/ir/devices/{1}",
+        [this](const drogon::HttpRequestPtr& req,
+               std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               const std::string& device_id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto alias = body.value("alias", std::string{});
+                auto res = ir_device_websocket_controller_
+                               ? ir_device_websocket_controller_->RenameDevice(device_id, alias)
+                               : ir_service_.SetDeviceAlias(device_id, alias);
+                callback(JsonResponse(res));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Put});
+
+    drogon::app().registerHandler(
         "/api/tools/ir/logs",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback)) return;

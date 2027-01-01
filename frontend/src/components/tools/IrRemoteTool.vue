@@ -12,9 +12,16 @@
             @click="selectedDeviceId = dev.deviceId"
           >
             <span class="dot" />
-            <span class="name">{{ dev.name || dev.deviceId }}</span>
+            <span class="name">{{ dev.name || dev.mac || dev.deviceId }}</span>
             <span v-if="dev.rssi" class="meta">{{ dev.rssi }} dBm</span>
             <span v-if="dev.learnMode" class="learn-tag">学习中</span>
+            <button
+              class="rename-btn"
+              title="修改设备别名"
+              @click.stop="openRenameDevice(dev)"
+            >
+              ✎
+            </button>
           </div>
           <div v-if="devices.length === 0" class="ir-device-pill offline">
             <span class="dot" />
@@ -152,7 +159,7 @@
       <!-- Fan Buttons -->
       <div class="ac-section">
         <div class="ac-section-title">风速</div>
-        <div class="ac-grid-4">
+        <div class="ac-grid-6">
           <button
             v-for="f in fanOptions"
             :key="f.value"
@@ -273,6 +280,24 @@
       </div>
     </div>
 
+    <!-- Rename Device Modal -->
+    <n-modal v-model:show="showRenameModal" preset="card" title="修改设备别名" style="max-width: 400px">
+      <n-form label-placement="top">
+        <n-form-item label="设备唯一标识 (MAC)">
+          <n-input :value="renameForm.deviceId" disabled />
+        </n-form-item>
+        <n-form-item label="显示别名">
+          <n-input v-model:value="renameForm.alias" placeholder="例如：客厅、主卧、书房" @keyup.enter="handleRenameDevice" />
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <div style="display: flex; justify-content: flex-end; gap: 8px">
+          <n-button @click="showRenameModal = false">取消</n-button>
+          <n-button type="primary" :loading="renamingDevice" @click="handleRenameDevice">保存</n-button>
+        </div>
+      </template>
+    </n-modal>
+
     <!-- Create Remote Modal -->
     <n-modal v-model:show="showCreateModal" preset="card" title="新增遥控器" style="max-width: 420px">
       <n-form label-placement="top">
@@ -372,6 +397,7 @@ import {
   deleteIrCustomButton,
   deleteIrRemote,
   fetchIrState,
+  renameIrDevice,
   sendIrCommand,
   setIrLearnMode,
   type IrAcFan,
@@ -396,6 +422,12 @@ const sending = ref(false);
 
 const showCreateModal = ref(false);
 const creating = ref(false);
+const showRenameModal = ref(false);
+const renamingDevice = ref(false);
+const renameForm = reactive({
+  deviceId: "",
+  alias: "",
+});
 const createForm = reactive({
   name: "",
   kind: "ac" as "ac" | "custom",
@@ -431,15 +463,22 @@ const modeLabelMap: Record<IrAcMode, string> = {
 };
 const fanOptions: { label: string; value: IrAcFan }[] = [
   { label: "自动", value: "auto" },
-  { label: "低风", value: "low" },
-  { label: "中风", value: "mid" },
-  { label: "高风", value: "high" },
+  { label: "1档", value: "1" },
+  { label: "2档", value: "2" },
+  { label: "3档", value: "3" },
+  { label: "4档", value: "4" },
+  { label: "5档", value: "5" },
 ];
 const fanLabelMap: Record<IrAcFan, string> = {
   auto: "自动",
   low: "低风",
   mid: "中风",
   high: "高风",
+  "1": "1档",
+  "2": "2档",
+  "3": "3档",
+  "4": "4档",
+  "5": "5档",
 };
 const greeModelOptions = [
   { label: "YAP0F20 (128位)", value: "yap0f" },
@@ -794,6 +833,30 @@ async function handleSaveButton() {
   }
 }
 
+function openRenameDevice(dev: IrDeviceInfo) {
+  renameForm.deviceId = dev.mac || dev.deviceId;
+  renameForm.alias = dev.name || "";
+  showRenameModal.value = true;
+}
+
+async function handleRenameDevice() {
+  if (!renameForm.alias.trim()) {
+    message.warning("请输入设备别名");
+    return;
+  }
+  renamingDevice.value = true;
+  try {
+    const res = await renameIrDevice(renameForm.deviceId, renameForm.alias.trim());
+    if (res.devices) devices.value = res.devices;
+    showRenameModal.value = false;
+    message.success("设备别名已更新");
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "修改失败");
+  } finally {
+    renamingDevice.value = false;
+  }
+}
+
 async function handleClearLogs() {
   try {
     await clearIrLogs();
@@ -883,6 +946,20 @@ onBeforeUnmount(() => {
 .ir-device-pill .meta {
   font-size: 11px;
   opacity: 0.7;
+}
+
+.rename-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  font-size: 12px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.rename-btn:hover {
+  opacity: 1;
 }
 
 .learn-tag {
@@ -1117,6 +1194,12 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 8px;
+}
+
+.ac-grid-6 {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
 }
 
 .ac-grid-4 {

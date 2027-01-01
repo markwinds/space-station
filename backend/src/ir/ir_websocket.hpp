@@ -50,6 +50,7 @@ class IrDeviceWebSocketController
     nlohmann::json ListDevices();
     nlohmann::json SendCommand(const std::string& requested_device_id, const nlohmann::json& command);
     nlohmann::json SetLearnMode(const std::string& requested_device_id, bool enabled);
+    nlohmann::json RenameDevice(const std::string& device_id, const std::string& alias);
     void EvictStaleDevices();
     void StopAll();
 
@@ -69,6 +70,7 @@ class IrDeviceWebSocketController
     {
         drogon::WebSocketConnectionPtr connection;
         std::string device_id;
+        std::string mac;
         std::string name;
         std::string firmware;
         std::string ip;

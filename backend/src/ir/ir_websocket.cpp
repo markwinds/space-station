@@ -121,6 +121,7 @@ nlohmann::json IrDeviceWebSocketController::BuildDevicesJsonLocked() const
     {
         list.push_back({
             {"deviceId", session.device_id},
+            {"mac", session.mac.empty() ? session.device_id : session.mac},
             {"name", session.name},
             {"firmware", session.firmware},
             {"ip", session.ip},
@@ -311,6 +312,27 @@ nlohmann::json IrDeviceWebSocketController::SetLearnMode(const std::string& requ
     return {{"ok", true}, {"deviceId", resolved_device_id}, {"learnMode", enabled}};
 }
 
+nlohmann::json IrDeviceWebSocketController::RenameDevice(const std::string& device_id, const std::string& alias)
+{
+    auto res = ir_service_.SetDeviceAlias(device_id, alias);
+    nlohmann::json devices_snapshot;
+    {
+        std::lock_guard lock(mutex_);
+        auto it = devices_by_id_.find(device_id);
+        if (it != devices_by_id_.end())
+        {
+            it->second.name = res["alias"].get<std::string>();
+        }
+        devices_snapshot = BuildDevicesJsonLocked();
+    }
+    if (client_ws_)
+    {
+        client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
+    }
+    res["devices"] = devices_snapshot;
+    return res;
+}
+
 void IrDeviceWebSocketController::StopAll()
 {
     std::vector<drogon::WebSocketConnectionPtr> targets;
@@ -383,8 +405,16 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
 
     if (msg_type == "hello")
     {
-        std::string device_id = payload.value("deviceId", std::string{"esp32-ir-1"});
+        std::string mac = payload.value("mac", std::string{});
+        std::string device_id = !mac.empty() ? mac : payload.value("deviceId", std::string{"esp32-ir-1"});
         if (device_id.empty()) device_id = "esp32-ir-1";
+
+        const auto reported_name = payload.value("name", device_id);
+        const auto ip = payload.value("ip", std::string{});
+        const auto firmware = payload.value("firmware", std::string{"1.0.0"});
+        ir_service_.UpsertDeviceMetadata(device_id, reported_name, ip, firmware);
+        const auto saved_alias = ir_service_.GetDeviceAlias(device_id);
+        const auto display_name = !saved_alias.empty() ? saved_alias : reported_name;
 
         drogon::WebSocketConnectionPtr old_conn;
         nlohmann::json devices_snapshot;
@@ -401,9 +431,10 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
             DeviceSession session;
             session.connection = connection;
             session.device_id = device_id;
-            session.name = payload.value("name", device_id);
-            session.firmware = payload.value("firmware", std::string{"1.0.0"});
-            session.ip = payload.value("ip", std::string{});
+            session.mac = !mac.empty() ? mac : device_id;
+            session.name = display_name;
+            session.firmware = firmware;
+            session.ip = ip;
             session.rssi = payload.value("rssi", 0);
             session.ir_tx_pin = payload.value("irTxPin", 4);
             session.ir_rx_pin = payload.value("irRxPin", -1);
@@ -424,11 +455,12 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
         const nlohmann::json welcome = {
             {"type", "welcome"},
             {"deviceId", device_id},
+            {"name", display_name},
             {"learnMode", learn_mode},
             {"serverTime", now_iso},
         };
         connection->send(DumpJsonSafe(welcome));
-        ir_service_.RecordLog(device_id, "sys", "设备已上线 (" + payload.value("name", device_id) + ")", payload);
+        ir_service_.RecordLog(device_id, "sys", "设备已上线 (" + display_name + ")", payload);
         if (client_ws_)
         {
             client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});

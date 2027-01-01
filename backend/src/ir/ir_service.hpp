@@ -29,6 +29,13 @@ class IrService
     nlohmann::json UpdateRemote(const std::string& id, const nlohmann::json& payload);
     void DeleteRemote(const std::string& id);
 
+    void UpsertDeviceMetadata(const std::string& mac,
+                              const std::string& default_name,
+                              const std::string& ip,
+                              const std::string& firmware);
+    std::string GetDeviceAlias(const std::string& mac) const;
+    nlohmann::json SetDeviceAlias(const std::string& mac, const std::string& alias);
+
     nlohmann::json UpdateAcState(const std::string& id, const nlohmann::json& state);
     nlohmann::json AddCustomButton(const std::string& remote_id, const nlohmann::json& button);
     nlohmann::json DeleteCustomButton(const std::string& remote_id, const std::string& button_id);

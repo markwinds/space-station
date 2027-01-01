@@ -2804,7 +2804,7 @@ export async function sendWatchdogTestAlert(
 // --- Generic IR Remote ---
 
 export type IrAcMode = "auto" | "cool" | "dry" | "fan" | "heat";
-export type IrAcFan = "auto" | "low" | "mid" | "high";
+export type IrAcFan = "auto" | "low" | "mid" | "high" | "1" | "2" | "3" | "4" | "5";
 
 export interface IrAcState {
   power: boolean;
@@ -2846,6 +2846,7 @@ export interface IrRemoteProfile {
 
 export interface IrDeviceInfo {
   deviceId: string;
+  mac?: string;
   name: string;
   firmware: string;
   ip: string;
@@ -2975,6 +2976,18 @@ export async function setIrLearnMode(
     return data;
   } catch (error) {
     throw new Error(extractAxiosErrorMessage(error, "切换红外学习模式失败"));
+  }
+}
+
+export async function renameIrDevice(
+  deviceId: string,
+  alias: string,
+): Promise<{ ok: boolean; mac: string; alias: string; devices?: IrDeviceInfo[] }> {
+  try {
+    const { data } = await axios.put(`/api/tools/ir/devices/${encodeURIComponent(deviceId)}`, { alias });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "修改设备别名失败"));
   }
 }
 

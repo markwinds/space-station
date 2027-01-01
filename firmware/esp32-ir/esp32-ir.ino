@@ -38,7 +38,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.2.0";
+static const char* kFirmwareVersion = "1.3.0";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -255,10 +255,18 @@ void wsDisconnect(const char* reason) {
   reconnectBackoffMs = min<uint32_t>(reconnectBackoffMs * 2, 30000);
 }
 
+String getHardwareMac() {
+  String mac = WiFi.macAddress();
+  mac.toLowerCase();
+  return mac;
+}
+
 void sendHello() {
+  String mac = getHardwareMac();
   JsonDocument doc;
   doc["type"] = "hello";
-  doc["deviceId"] = cfg.deviceId;
+  doc["mac"] = mac;
+  doc["deviceId"] = mac;
   doc["name"] = cfg.deviceName;
   doc["firmware"] = kFirmwareVersion;
   doc["ip"] = WiFi.localIP().toString();
@@ -275,7 +283,7 @@ void sendHello() {
 void sendTxAck(const String& requestId, bool ok, const String& msg) {
   JsonDocument doc;
   doc["type"] = "tx_ack";
-  doc["deviceId"] = cfg.deviceId;
+  doc["deviceId"] = getHardwareMac();
   doc["requestId"] = requestId;
   doc["ok"] = ok;
   doc["message"] = msg;
@@ -382,10 +390,12 @@ bool executeKelvinatorAc(JsonObject state, String& outMsg) {
 
   kelvinatorAc.setTemp(constrain(temp, 16, 30));
 
-  if (fan == "low")       kelvinatorAc.setFan(1);
-  else if (fan == "mid")  kelvinatorAc.setFan(2);
-  else if (fan == "high") kelvinatorAc.setFan(3);
-  else                    kelvinatorAc.setFan(kKelvinatorFanAuto);
+  if (fan == "1" || fan == "low")       kelvinatorAc.setFan(1);
+  else if (fan == "2")                  kelvinatorAc.setFan(2);
+  else if (fan == "3" || fan == "mid")  kelvinatorAc.setFan(3);
+  else if (fan == "4")                  kelvinatorAc.setFan(4);
+  else if (fan == "5" || fan == "high") kelvinatorAc.setFan(5);
+  else                                  kelvinatorAc.setFan(kKelvinatorFanAuto);
 
   kelvinatorAc.setSwingVertical(swingV, swingV ? kKelvinatorSwingVAuto : kKelvinatorSwingVOff);
   kelvinatorAc.setSwingHorizontal(swingH);
@@ -427,10 +437,10 @@ bool executeGreeAc(JsonObject state, String& outMsg) {
 
   greeAc.setTemp(constrain(temp, 16, 30));
 
-  if (fan == "low")       greeAc.setFan(kGreeFanMin);
-  else if (fan == "mid")  greeAc.setFan(kGreeFanMed);
-  else if (fan == "high") greeAc.setFan(kGreeFanMax);
-  else                    greeAc.setFan(kGreeFanAuto);
+  if (fan == "low" || fan == "1" || fan == "2")       greeAc.setFan(kGreeFanMin);
+  else if (fan == "mid" || fan == "3")                greeAc.setFan(kGreeFanMed);
+  else if (fan == "high" || fan == "4" || fan == "5") greeAc.setFan(kGreeFanMax);
+  else                                                greeAc.setFan(kGreeFanAuto);
 
   greeAc.setSwingVertical(swingV, swingV ? kGreeSwingAuto : kGreeSwingMiddle);
   greeAc.setSwingHorizontal(swingH ? kGreeSwingHAuto : kGreeSwingHOff);
@@ -731,7 +741,7 @@ void printConfig() {
   Serial.printf("  Server:     wss://%s:%u%s (%s)\n",
                 cfg.serverHost.c_str(), cfg.serverPort, cfg.serverPath.c_str(),
                 wsConnected ? "ONLINE" : "OFFLINE");
-  Serial.printf("  Device:     id=%s, name=%s\n", cfg.deviceId.c_str(), cfg.deviceName.c_str());
+  Serial.printf("  Device:     mac=%s, name=%s\n", getHardwareMac().c_str(), cfg.deviceName.c_str());
   Serial.printf("  Heartbeat:  interval=%lus, timeout=%lus\n",
                 static_cast<unsigned long>(cfg.heartbeatIntervalSec),
                 static_cast<unsigned long>(cfg.heartbeatTimeoutSec));
@@ -1020,7 +1030,7 @@ void pollIrReceiver() {
   if (learnMode && wsConnected && !rxResults.overflow) {
     JsonDocument doc;
     doc["type"] = "rx_capture";
-    doc["deviceId"] = cfg.deviceId;
+    doc["deviceId"] = getHardwareMac();
     doc["protocol"] = typeToString(rxResults.decode_type);
     doc["bits"] = rxResults.bits;
     doc["freqKhz"] = 38;

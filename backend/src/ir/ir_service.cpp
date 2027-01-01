@@ -96,7 +96,8 @@ nlohmann::json NormalizeAcState(const nlohmann::json& input)
     if (input.contains("fan") && input["fan"].is_string())
     {
         const auto f = input["fan"].get<std::string>();
-        if (f == "auto" || f == "low" || f == "mid" || f == "high")
+        if (f == "auto" || f == "low" || f == "mid" || f == "high" ||
+            f == "1" || f == "2" || f == "3" || f == "4" || f == "5")
         {
             state["fan"] = f;
         }
@@ -265,6 +266,14 @@ void IrService::OpenAndMigrateLocked()
             summary TEXT NOT NULL,
             payload_json TEXT NOT NULL,
             created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ir_devices (
+            mac TEXT PRIMARY KEY,
+            alias TEXT NOT NULL DEFAULT '',
+            last_ip TEXT NOT NULL DEFAULT '',
+            firmware TEXT NOT NULL DEFAULT '',
+            last_seen_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
         );
     )SQL");
 }
@@ -636,5 +645,90 @@ void IrService::ClearLogs()
         ExecSql(db_, "DELETE FROM ir_logs;");
     }
     EmitEvent({{"type", "logs_cleared"}});
+}
+
+void IrService::UpsertDeviceMetadata(const std::string& mac,
+                                     const std::string& default_name,
+                                     const std::string& ip,
+                                     const std::string& firmware)
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) return;
+    const auto now = FormatUtcNow();
+    std::lock_guard lock(mutex_);
+    const char* sql = R"SQL(
+        INSERT INTO ir_devices (mac, alias, last_ip, firmware, last_seen_at, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+        ON CONFLICT(mac) DO UPDATE SET
+            last_ip = excluded.last_ip,
+            firmware = excluded.firmware,
+            last_seen_at = excluded.last_seen_at;
+    )SQL";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, default_name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, ip.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, firmware.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+}
+
+std::string IrService::GetDeviceAlias(const std::string& mac) const
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) return {};
+    std::lock_guard lock(mutex_);
+    const char* sql = "SELECT alias FROM ir_devices WHERE mac = ?1;";
+    sqlite3_stmt* stmt = nullptr;
+    std::string alias;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+        {
+            alias = SafeColumnText(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return alias;
+}
+
+nlohmann::json IrService::SetDeviceAlias(const std::string& mac, const std::string& alias)
+{
+    const auto clean_mac = Trim(mac);
+    if (clean_mac.empty()) throw std::invalid_argument("设备 MAC/ID 不能为空");
+    const auto clean_alias = Trim(alias);
+    if (clean_alias.empty()) throw std::invalid_argument("设备别名不能为空");
+    const auto now = FormatUtcNow();
+
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql = R"SQL(
+            INSERT INTO ir_devices (mac, alias, updated_at)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(mac) DO UPDATE SET
+                alias = excluded.alias,
+                updated_at = excluded.updated_at;
+        )SQL";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            throw std::runtime_error(sqlite3_errmsg(db_));
+        }
+        sqlite3_bind_text(stmt, 1, clean_mac.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, clean_alias.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, now.c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE)
+        {
+            throw std::runtime_error(sqlite3_errmsg(db_));
+        }
+    }
+    return {{"ok", true}, {"mac", clean_mac}, {"alias", clean_alias}};
 }
 } // namespace spacestation::ir
