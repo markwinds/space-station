@@ -230,7 +230,20 @@
               <span class="dot" />
               <span class="name">{{ dev.name || dev.mac || dev.deviceId }}</span>
               <span v-if="dev.learnMode" class="learn-pill">学习中</span>
-              <span v-else-if="dev.online && dev.rssi" class="meta">{{ dev.rssi }}dBm</span>
+              <span
+                v-else-if="dev.online && dev.rssi"
+                class="signal-inline"
+                :class="getSignalInfo(dev.rssi).levelClass"
+                :title="`Wi-Fi 信号${getSignalInfo(dev.rssi).label} (${dev.rssi} dBm)`"
+              >
+                <svg class="signal-bars" viewBox="0 0 16 12" aria-hidden="true">
+                  <rect x="0" y="9" width="2.8" height="3" rx="0.9" :class="{ on: getSignalInfo(dev.rssi).bars >= 1 }" />
+                  <rect x="4.4" y="6.5" width="2.8" height="5.5" rx="0.9" :class="{ on: getSignalInfo(dev.rssi).bars >= 2 }" />
+                  <rect x="8.8" y="3.5" width="2.8" height="8.5" rx="0.9" :class="{ on: getSignalInfo(dev.rssi).bars >= 3 }" />
+                  <rect x="13.2" y="0.5" width="2.8" height="11.5" rx="0.9" :class="{ on: getSignalInfo(dev.rssi).bars >= 4 }" />
+                </svg>
+                <span class="signal-val">{{ dev.rssi }}dBm</span>
+              </span>
               <span v-else-if="!dev.online" class="meta">离线</span>
             </button>
             <div v-if="devices.length === 0" class="ir-device-pill offline">
@@ -581,7 +594,20 @@
                   <strong>{{ dev.name }}</strong>
                   <span class="meta-pill" :class="{ 'pill-online': dev.online }">{{ dev.online ? "在线" : "离线" }}</span>
                   <span v-if="dev.learnMode" class="learn-pill">学习中</span>
-                  <span v-if="dev.online && dev.rssi" class="meta-pill">{{ dev.rssi }} dBm</span>
+                  <span
+                    v-if="dev.online && dev.rssi"
+                    class="meta-pill signal-pill"
+                    :class="getSignalInfo(dev.rssi).levelClass"
+                    :title="`Wi-Fi 信号${getSignalInfo(dev.rssi).label} (${dev.rssi} dBm)`"
+                  >
+                    <svg class="signal-bars" viewBox="0 0 16 12" aria-hidden="true">
+                      <rect x="0" y="9" width="2.8" height="3" rx="0.9" :class="{ on: getSignalInfo(dev.rssi).bars >= 1 }" />
+                      <rect x="4.4" y="6.5" width="2.8" height="5.5" rx="0.9" :class="{ on: getSignalInfo(dev.rssi).bars >= 2 }" />
+                      <rect x="8.8" y="3.5" width="2.8" height="8.5" rx="0.9" :class="{ on: getSignalInfo(dev.rssi).bars >= 3 }" />
+                      <rect x="13.2" y="0.5" width="2.8" height="11.5" rx="0.9" :class="{ on: getSignalInfo(dev.rssi).bars >= 4 }" />
+                    </svg>
+                    <span>{{ getSignalInfo(dev.rssi).label }} · {{ dev.rssi }} dBm</span>
+                  </span>
                   <span v-if="dev.firmware" class="meta-pill">v{{ dev.firmware }}</span>
                 </div>
                 <div class="device-mgr-sub">
@@ -1318,6 +1344,22 @@ async function moveDevice(fromIndex: number, toIndex: number) {
   }
 }
 
+function getSignalInfo(rssi?: number): { bars: number; label: string; levelClass: string } {
+  if (typeof rssi !== "number" || rssi === 0) {
+    return { bars: 0, label: "无", levelClass: "sig-none" };
+  }
+  if (rssi >= -55) {
+    return { bars: 4, label: "强", levelClass: "sig-excellent" };
+  }
+  if (rssi >= -67) {
+    return { bars: 3, label: "良", levelClass: "sig-good" };
+  }
+  if (rssi >= -77) {
+    return { bars: 2, label: "中", levelClass: "sig-fair" };
+  }
+  return { bars: 1, label: "弱", levelClass: "sig-weak" };
+}
+
 async function handleClearLogs() {
   try {
     await clearIrLogs();
@@ -1595,6 +1637,80 @@ onBeforeUnmount(() => {
 .ir-device-pill .meta {
   font-size: 11px;
   opacity: 0.7;
+}
+
+.signal-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.signal-inline .signal-val {
+  opacity: 0.85;
+}
+
+.signal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.signal-bars {
+  width: 14px;
+  height: 11px;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.signal-bars rect {
+  fill: rgba(148, 163, 184, 0.32);
+}
+
+.sig-excellent {
+  color: #10b981;
+}
+.sig-excellent .signal-bars rect.on {
+  fill: #10b981;
+}
+.signal-pill.sig-excellent {
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.sig-good {
+  color: #22c55e;
+}
+.sig-good .signal-bars rect.on {
+  fill: #22c55e;
+}
+.signal-pill.sig-good {
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.sig-fair {
+  color: #f59e0b;
+}
+.sig-fair .signal-bars rect.on {
+  fill: #f59e0b;
+}
+.signal-pill.sig-fair {
+  background: rgba(245, 158, 11, 0.15);
+}
+
+.sig-weak {
+  color: #ef4444;
+}
+.sig-weak .signal-bars rect.on {
+  fill: #ef4444;
+}
+.signal-pill.sig-weak {
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.sig-none {
+  color: #94a3b8;
 }
 
 .ir-tab {
