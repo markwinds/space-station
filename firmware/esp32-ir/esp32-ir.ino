@@ -40,7 +40,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.5.0";
+static const char* kFirmwareVersion = "1.5.1";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -658,8 +658,9 @@ bool executeUniversalAc(const String& proto, JsonObject state, String& outMsg) {
   else if (proto.equalsIgnoreCase("haier"))     dt = decode_type_t::HAIER_AC;
   else if (proto.equalsIgnoreCase("panasonic")) dt = decode_type_t::PANASONIC_AC;
   else if (proto.equalsIgnoreCase("tcl"))       dt = decode_type_t::TCL112AC;
+  else                                          dt = strToDecodeType(proto.c_str());
 
-  if (dt == decode_type_t::UNKNOWN) {
+  if (dt == decode_type_t::UNKNOWN || !IRac::isProtocolSupported(dt)) {
     outMsg = "Unsupported AC protocol: " + proto;
     return false;
   }

@@ -328,11 +328,21 @@
       <div class="ir-card">
         <div class="section-header">
           <div class="section-title">公用遥控器模板库（多设备共享）</div>
-          <n-button size="small" type="primary" secondary @click="showCreateTplModal = true">+ 新建模板</n-button>
+          <div class="inline-actions">
+            <n-button size="tiny" secondary :type="tplSortAlpha ? 'primary' : 'default'" @click="tplSortAlpha = !tplSortAlpha">
+              {{ tplSortAlpha ? "按 A-Z 排序" : "默认排序" }}
+            </n-button>
+            <n-button size="small" type="primary" secondary @click="showCreateTplModal = true">+ 新建模板</n-button>
+          </div>
         </div>
 
-        <div class="tpl-list">
-          <div v-for="tpl in templates" :key="tpl.id" class="tpl-item">
+        <div class="tpl-search-bar">
+          <n-input v-model:value="tplSearch" size="small" clearable placeholder="搜索遥控器名称或协议（如：格力 / Gree / 美的 / NEC）" />
+        </div>
+
+        <div v-if="filteredTemplates.length === 0" class="ir-empty">没有匹配的遥控器模板</div>
+        <div v-else class="tpl-list">
+          <div v-for="tpl in filteredTemplates" :key="tpl.id" class="tpl-item">
             <div class="tpl-main">
               <div class="tpl-name">
                 <span>{{ tpl.name }}</span>
@@ -439,10 +449,11 @@
     <!-- Bind Remote from Library Modal -->
     <n-modal v-model:show="showBindModal" preset="card" :title="`为「${activeDevice?.name || ''}」添加遥控器`" style="max-width: 440px">
       <n-form label-placement="top">
-        <n-form-item label="从公用遥控器库选择模板">
+        <n-form-item label="从公用遥控器库选择模板（支持搜索）">
           <n-select
             v-model:value="bindForm.templateId"
-            :options="templates.map((t) => ({ label: `${t.name} [${t.kind === 'ac' ? '空调' : '自定义'}]`, value: t.id }))"
+            filterable
+            :options="sortedTemplateOptions"
           />
         </n-form-item>
         <n-form-item label="本设备显示名称（可选，留空用模板名）">
@@ -490,8 +501,8 @@
             <n-radio-button value="ac">空调面板</n-radio-button>
           </n-radio-group>
         </n-form-item>
-        <n-form-item v-if="tplForm.kind === 'ac'" label="空调协议">
-          <n-select v-model:value="tplForm.protocol" :options="acProtocolOptions" />
+        <n-form-item v-if="tplForm.kind === 'ac'" label="空调品牌 / 协议（A-Z 排序，支持中英文搜索）">
+          <n-select v-model:value="tplForm.protocol" filterable :options="acProtocolOptions" />
         </n-form-item>
       </n-form>
       <template #footer>
@@ -505,10 +516,11 @@
     <!-- Add Button to Template Modal -->
     <n-modal v-model:show="showAddBtnModal" preset="card" title="保存按键到遥控器模板" style="max-width: 460px">
       <n-form label-placement="top">
-        <n-form-item label="目标模板（空调模板也可挂扩展键）">
+        <n-form-item label="目标模板（空调模板也可挂扩展键，支持搜索）">
           <n-select
             v-model:value="btnForm.templateId"
-            :options="templates.map((t) => ({ label: t.name, value: t.id }))"
+            filterable
+            :options="sortedTemplateOptions"
           />
         </n-form-item>
         <n-form-item label="按键名称">
@@ -648,6 +660,8 @@ const captures = ref<IrCapturePayload[]>([]);
 const selectedDeviceId = ref<string>("");
 const activeBindingId = ref<string>("");
 const learnDeviceId = ref<string>("");
+const tplSearch = ref<string>("");
+const tplSortAlpha = ref<boolean>(false);
 const sending = ref(false);
 const savingOrder = ref(false);
 
@@ -733,13 +747,29 @@ const fanLabelMap: Record<IrAcFan, string> = {
   "1": "1档", "2": "2档", "3": "3档", "4": "4档", "5": "5档",
 };
 const acProtocolOptions = [
-  { label: "格力 (Gree)", value: "gree" },
-  { label: "美的 (Midea)", value: "midea" },
-  { label: "大金 (Daikin)", value: "daikin" },
-  { label: "海尔 (Haier)", value: "haier" },
-  { label: "松下 (Panasonic)", value: "panasonic" },
-  { label: "TCL", value: "tcl" },
-];
+  { label: "Carrier 开利空调 (CARRIER_AC64)", value: "carrier_ac64" },
+  { label: "Coolix / 美的系 (COOLIX)", value: "coolix" },
+  { label: "Daikin 大金空调 (DAIKIN)", value: "daikin" },
+  { label: "Delonghi 德龙空调 (DELONGHI_AC)", value: "delonghi_ac" },
+  { label: "Electra 空调 (ELECTRA_AC)", value: "electra_ac" },
+  { label: "Fujitsu 富士通空调 (FUJITSU_AC)", value: "fujitsu_ac" },
+  { label: "Gree 格力空调 - YAP0F20 128位 (KELVINATOR)", value: "kelvinator" },
+  { label: "Gree 格力空调 - 通用 64位 (GREE)", value: "gree" },
+  { label: "Haier 海尔空调 (HAIER_AC)", value: "haier" },
+  { label: "Haier 海尔空调 176位 (HAIER_AC176)", value: "haier_ac176" },
+  { label: "Hitachi 日立空调 (HITACHI_AC)", value: "hitachi_ac" },
+  { label: "Kelon 科龙 / 海信空调 (KELON)", value: "kelon" },
+  { label: "LG 空调 (LG)", value: "lg" },
+  { label: "Midea 美的空调 (MIDEA)", value: "midea" },
+  { label: "Mitsubishi 三菱电机空调 (MITSUBISHI_AC)", value: "mitsubishi_ac" },
+  { label: "Mitsubishi Heavy 三菱重工 (MITSUBISHI_HEAVY_152)", value: "mitsubishi_heavy_152" },
+  { label: "Panasonic 松下空调 (PANASONIC_AC)", value: "panasonic" },
+  { label: "Samsung 三星空调 (SAMSUNG_AC)", value: "samsung_ac" },
+  { label: "Sharp 夏普空调 (SHARP_AC)", value: "sharp_ac" },
+  { label: "TCL 空调 112位 (TCL112AC)", value: "tcl" },
+  { label: "Toshiba 东芝空调 (TOSHIBA_AC)", value: "toshiba_ac" },
+  { label: "Whirlpool 惠而浦空调 (WHIRLPOOL_AC)", value: "whirlpool_ac" },
+].sort((a, b) => a.label.localeCompare(b.label, "en"));
 const keyProtocolOptions = [
   { label: "NEC", value: "nec" },
   { label: "Sony", value: "sony" },
@@ -752,6 +782,29 @@ const keyProtocolOptions = [
 
 const onlineDevices = computed(() => devices.value.filter((d) => d.online));
 const onlineDevicesCount = computed(() => onlineDevices.value.length);
+
+const filteredTemplates = computed(() => {
+  const q = tplSearch.value.trim().toLowerCase();
+  let list = templates.value;
+  if (q) {
+    list = list.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.protocol.toLowerCase().includes(q) ||
+        (t.model || "").toLowerCase().includes(q),
+    );
+  }
+  if (tplSortAlpha.value) {
+    return [...list].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  }
+  return list;
+});
+
+const sortedTemplateOptions = computed(() =>
+  [...templates.value]
+    .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
+    .map((t) => ({ label: `${t.name} [${t.kind === "ac" ? "空调" : "自定义"} · ${t.protocol.toUpperCase()}]`, value: t.id })),
+);
 const activeDevice = computed(() => devices.value.find((d) => d.deviceId === selectedDeviceId.value) ?? devices.value[0] ?? null);
 const learnDevice = computed(() => onlineDevices.value.find((d) => d.deviceId === learnDeviceId.value) ?? onlineDevices.value[0] ?? null);
 
@@ -1802,6 +1855,10 @@ onBeforeUnmount(() => {
   opacity: 0.65;
   text-align: center;
   padding: 14px 8px;
+}
+
+.tpl-search-bar {
+  margin-bottom: 10px;
 }
 
 .capture-list,
