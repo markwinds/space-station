@@ -76,7 +76,7 @@ nlohmann::json NormalizeAcState(const nlohmann::json& input)
         {"light", true},
         {"sleep", false},
         {"quiet", false},
-        {"model", "yan1f1"},
+        {"model", "yap0f"},
     };
     if (!input.is_object()) return state;
 

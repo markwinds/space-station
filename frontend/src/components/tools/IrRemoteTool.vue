@@ -442,11 +442,10 @@ const fanLabelMap: Record<IrAcFan, string> = {
   high: "高风",
 };
 const greeModelOptions = [
-  { label: "YAN1F1", value: "yan1f1" },
-  { label: "YAA1FB", value: "yaa1fb" },
+  { label: "YAP0F20 (128位)", value: "yap0f" },
+  { label: "YAW1F / YAN1F1", value: "yaw1f" },
   { label: "YBOFB", value: "ybofb" },
   { label: "YX1FSF", value: "yx1fsf" },
-  { label: "YAC1FB9", value: "yac1fb9" },
 ];
 const acProtocolOptions = [
   { label: "格力 (Gree)", value: "gree" },
@@ -488,7 +487,7 @@ const acState = computed<IrAcState>(() => {
       light: true,
       sleep: false,
       quiet: false,
-      model: "yan1f1",
+      model: "yap0f",
     }
   );
 });

@@ -19,6 +19,7 @@
 #include <IRac.h>
 #include <IRutils.h>
 #include <ir_Gree.h>
+#include <ir_Kelvinator.h>
 
 #include "secrets.h"
 
@@ -37,9 +38,45 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.1.0";
+static const char* kFirmwareVersion = "1.1.1";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
+
+// Let's Encrypt ISRG Root X1 (valid until 2035-06-04)
+static const char kIsrgRootX1Pem[] =
+"-----BEGIN CERTIFICATE-----\n"
+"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\n"
+"-----END CERTIFICATE-----\n";
+
+bool ntpSynced = false;
 
 struct RuntimeConfig {
   String wifiSsid;
@@ -60,6 +97,7 @@ RuntimeConfig cfg;
 
 IRsend irsend(IR_TX_PIN);
 IRGreeAC greeAc(IR_TX_PIN);
+IRKelvinatorAC kelvinatorAc(IR_TX_PIN);
 IRac universalAc(IR_TX_PIN);
 
 WiFiClientSecure tlsClient;
@@ -98,6 +136,9 @@ void loadConfig() {
   cfg.clientCertPem        = prefs.getString("cli_cert", CLIENT_CERT_PEM);
   cfg.clientKeyPem         = prefs.getString("cli_key", CLIENT_KEY_PEM);
   prefs.end();
+
+  cfg.clientCertPem.trim();
+  cfg.clientKeyPem.trim();
 
   if (cfg.heartbeatIntervalSec < 3) cfg.heartbeatIntervalSec = 3;
   if (cfg.heartbeatIntervalSec > 300) cfg.heartbeatIntervalSec = 300;
@@ -243,18 +284,43 @@ void sendTxAck(const String& requestId, bool ok, const String& msg) {
   wsSendText(out);
 }
 
+void ensureNtpTime() {
+  if (ntpSynced) return;
+  time_t now = time(nullptr);
+  if (now > 1700000000) {
+    ntpSynced = true;
+    return;
+  }
+  Serial.println("[NTP] Syncing system time for TLS verification...");
+  configTime(8 * 3600, 0, "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
+  uint32_t start = millis();
+  while (millis() - start < 4000) {
+    now = time(nullptr);
+    if (now > 1700000000) {
+      ntpSynced = true;
+      Serial.printf("[NTP] Time synced: %ld\n", static_cast<long>(now));
+      return;
+    }
+    delay(100);
+  }
+  Serial.println("[NTP] Sync timeout, continuing...");
+}
+
 bool wsConnect() {
+  ensureNtpTime();
   Serial.printf("[WS] Connecting to wss://%s:%u%s ...\n",
                 cfg.serverHost.c_str(), cfg.serverPort, cfg.serverPath.c_str());
 
   tlsClient.stop();
-  tlsClient.setInsecure();  // Skip server CA clock/rotation dependency; mTLS client cert is still presented
+  tlsClient.setCACert(kIsrgRootX1Pem);
   tlsClient.setCertificate(cfg.clientCertPem.c_str());
   tlsClient.setPrivateKey(cfg.clientKeyPem.c_str());
   tlsClient.setTimeout(5000);
 
   if (!tlsClient.connect(cfg.serverHost.c_str(), cfg.serverPort)) {
-    Serial.println("[WS] TLS connect failed");
+    char errBuf[128] = {0};
+    int errCode = tlsClient.lastError(errBuf, sizeof(errBuf));
+    Serial.printf("[WS] TLS connect failed: code=%d (%s)\n", errCode, errBuf);
     return false;
   }
 
@@ -291,14 +357,54 @@ bool wsConnect() {
 // ================= IR Execution =================
 
 gree_ac_remote_model_t parseGreeModel(const String& m) {
-  if (m.equalsIgnoreCase("yaa1fb"))  return gree_ac_remote_model_t::YAA1FB;
-  if (m.equalsIgnoreCase("ybofb"))   return gree_ac_remote_model_t::YBOFB;
-  if (m.equalsIgnoreCase("yx1fsf"))  return gree_ac_remote_model_t::YX1FSF;
-  if (m.equalsIgnoreCase("yac1fb9")) return gree_ac_remote_model_t::YAC1FB9;
-  return gree_ac_remote_model_t::YAN1F1;
+  if (m.equalsIgnoreCase("ybofb"))  return gree_ac_remote_model_t::YBOFB;
+  if (m.equalsIgnoreCase("yx1fsf")) return gree_ac_remote_model_t::YX1FSF;
+  return gree_ac_remote_model_t::YAW1F;
+}
+
+bool executeKelvinatorAc(JsonObject state, String& outMsg) {
+  bool power  = state["power"]  | false;
+  String mode = state["mode"]   | "cool";
+  uint8_t temp = state["temp"]  | 26;
+  String fan  = state["fan"]    | "auto";
+  bool swingV = state["swingV"] | true;
+  bool swingH = state["swingH"] | false;
+  bool turbo  = state["turbo"]  | false;
+  bool light  = state["light"]  | true;
+  bool quiet  = state["quiet"]  | false;
+
+  kelvinatorAc.setPower(power);
+  if (mode == "auto")      kelvinatorAc.setMode(kKelvinatorAuto);
+  else if (mode == "dry")  kelvinatorAc.setMode(kKelvinatorDry);
+  else if (mode == "fan")  kelvinatorAc.setMode(kKelvinatorFan);
+  else if (mode == "heat") kelvinatorAc.setMode(kKelvinatorHeat);
+  else                     kelvinatorAc.setMode(kKelvinatorCool);
+
+  kelvinatorAc.setTemp(constrain(temp, 16, 30));
+
+  if (fan == "low")       kelvinatorAc.setFan(1);
+  else if (fan == "mid")  kelvinatorAc.setFan(2);
+  else if (fan == "high") kelvinatorAc.setFan(3);
+  else                    kelvinatorAc.setFan(kKelvinatorFanAuto);
+
+  kelvinatorAc.setSwingVertical(swingV, swingV ? kKelvinatorSwingVAuto : kKelvinatorSwingVOff);
+  kelvinatorAc.setSwingHorizontal(swingH);
+  kelvinatorAc.setTurbo(turbo);
+  kelvinatorAc.setLight(light);
+  kelvinatorAc.setQuiet(quiet);
+  kelvinatorAc.setXFan(false);
+
+  kelvinatorAc.send();
+  outMsg = String("Gree-YAP0F(Kelvinator) ") + (power ? "ON" : "OFF") + " " + mode + " " + String(temp) + "C";
+  Serial.println("[IR TX] " + outMsg);
+  return true;
 }
 
 bool executeGreeAc(JsonObject state, String& outMsg) {
+  String model = state["model"] | "yap0f";
+  if (model.equalsIgnoreCase("yap0f") || model.equalsIgnoreCase("yap0f20") || model.equalsIgnoreCase("kelvinator")) {
+    return executeKelvinatorAc(state, outMsg);
+  }
   bool power  = state["power"]  | false;
   String mode = state["mode"]   | "cool";
   uint8_t temp = state["temp"]  | 26;
@@ -309,7 +415,6 @@ bool executeGreeAc(JsonObject state, String& outMsg) {
   bool light  = state["light"]  | true;
   bool sleep  = state["sleep"]  | false;
   bool quiet  = state["quiet"]  | false;
-  String model = state["model"] | "yan1f1";
 
   greeAc.setModel(parseGreeModel(model));
   greeAc.setPower(power);
@@ -465,7 +570,9 @@ void handleServerMessage(const String& payload) {
     } else if (irType == "ac") {
       String proto = doc["protocol"] | "gree";
       JsonObject state = doc["state"].as<JsonObject>();
-      if (proto.equalsIgnoreCase("gree")) {
+      if (proto.equalsIgnoreCase("kelvinator")) {
+        ok = executeKelvinatorAc(state, outMsg);
+      } else if (proto.equalsIgnoreCase("gree")) {
         ok = executeGreeAc(state, outMsg);
       } else {
         ok = executeUniversalAc(proto, state, outMsg);
@@ -591,6 +698,7 @@ void printHelp() {
   Serial.println("  set heartbeat <interval_s> [timeout_s] Set heartbeat interval (3-300s) & timeout (server timeout is 45s)");
   Serial.println("  set cert                              Paste multi-line mTLS client certificate PEM");
   Serial.println("  set key                               Paste multi-line mTLS client private key PEM");
+  Serial.println("  test gree [heat|cool|off] [temp] [model] Send Gree AC test frame locally (no Wi-Fi needed)");
   Serial.println("  reconnect                             Reconnect Wi-Fi & WSS with current config");
   Serial.println("  reset                                 Clear NVS and revert to compiled secrets.h defaults");
   Serial.println("  reboot                                Reboot ESP32");
@@ -647,6 +755,58 @@ void handleCliCommand(String line) {
     printConfig();
     return;
   }
+  if (line.startsWith("test gree")) {
+    String args = line.substring(9);
+    args.trim();
+    String mode = "heat";
+    uint8_t temp = 23;
+    String model = "yap0f";
+    bool power = true;
+
+    if (args.length() > 0) {
+      int sp1 = args.indexOf(' ');
+      String tok1 = (sp1 < 0) ? args : args.substring(0, sp1);
+      tok1.toLowerCase();
+      if (tok1 == "off") {
+        power = false;
+      } else if (tok1 == "heat" || tok1 == "cool" || tok1 == "auto" || tok1 == "dry" || tok1 == "fan") {
+        mode = tok1;
+      }
+      if (sp1 >= 0) {
+        String tail = args.substring(sp1 + 1);
+        tail.trim();
+        int sp2 = tail.indexOf(' ');
+        String tok2 = (sp2 < 0) ? tail : tail.substring(0, sp2);
+        long t = tok2.toInt();
+        if (t >= 16 && t <= 30) temp = static_cast<uint8_t>(t);
+        if (sp2 >= 0) {
+          model = tail.substring(sp2 + 1);
+          model.trim();
+        }
+      }
+    }
+
+    JsonDocument doc;
+    JsonObject st = doc.to<JsonObject>();
+    st["power"] = power;
+    st["mode"] = mode;
+    st["temp"] = temp;
+    st["fan"] = "auto";
+    st["swingV"] = true;
+    st["swingH"] = false;
+    st["turbo"] = false;
+    st["light"] = true;
+    st["sleep"] = false;
+    st["quiet"] = false;
+    st["model"] = model;
+
+    String outMsg;
+    executeGreeAc(st, outMsg);
+    blinkLed(2, 80, 60);
+    Serial.println("[CLI] Local IR sent: " + outMsg);
+    return;
+  }
+
   if (line.equalsIgnoreCase("reconnect")) {
     wsDisconnect("CLI reconnect");
     reconnectBackoffMs = 1000;
@@ -890,6 +1050,7 @@ void setup() {
 
   irsend.begin();
   greeAc.begin();
+  kelvinatorAc.begin();
 #if ENABLE_IR_RX
   irrecv.enableIRIn();
   Serial.printf("[IR] Receiver enabled on GPIO %d\n", IR_RX_PIN);
