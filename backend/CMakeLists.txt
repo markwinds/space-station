@@ -60,6 +60,18 @@ set_source_files_properties("${SPACESTATION_BUILD_INFO_CPP}" PROPERTIES GENERATE
 add_library(space-transfer-core STATIC
         src/transfer/transfer.cpp)
 
+file(GLOB IRREMOTE_HOST_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/irremoteesp8266/src/*.cpp")
+add_library(irremote-host STATIC ${IRREMOTE_HOST_SOURCES})
+target_include_directories(irremote-host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/irremoteesp8266/src")
+target_compile_definitions(irremote-host PRIVATE UNIT_TEST _IR_LOCALE_=zh-CN)
+set_source_files_properties(src/ir/ir_decoder.cpp PROPERTIES COMPILE_DEFINITIONS "UNIT_TEST;_IR_LOCALE_=zh-CN")
+if(MSVC)
+    target_compile_options(irremote-host PRIVATE /W0)
+else()
+    target_compile_options(irremote-host PRIVATE -w)
+endif()
+
 target_include_directories(space-transfer-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(space-transfer-core
         PUBLIC
@@ -133,6 +145,7 @@ target_link_libraries(space-station
         OpenSSL::Crypto
         libssh2::libssh2
         qjs
+        irremote-host
         space-transfer-core)
 
 if(WIN32)
