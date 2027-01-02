@@ -3243,6 +3243,18 @@ export async function createIrScene(payload: {
   }
 }
 
+export async function updateIrScene(
+  id: string,
+  payload: { name: string; icon?: string; actions: IrSceneAction[] },
+): Promise<{ ok: boolean; scene: IrScene }> {
+  try {
+    const { data } = await axios.put(`/api/tools/ir/scenes/${encodeURIComponent(id)}`, payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "更新场景失败"));
+  }
+}
+
 export async function deleteIrScene(id: string): Promise<void> {
   try {
     await axios.delete(`/api/tools/ir/scenes/${encodeURIComponent(id)}`);

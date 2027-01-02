@@ -542,14 +542,175 @@
       </div>
     </div>
 
-    <!-- Sub-view: Cloud Schedules & One-Tap Scenes -->
+    <!-- Sub-view: Cloud Schedules & One-Tap Scenes (Clean 2-Tab Layout) -->
     <div v-else-if="subView === 'automation'" class="ir-card subview-card">
       <div class="subview-header">
         <button class="back-btn" @click="closeSubView">← 返回</button>
-        <div class="subview-title">⚡ 一键场景 & 云端定时</div>
+        <div class="subview-title">{{ autoSubTab === "scenes" ? "⚡ 一键场景" : "⏱ 云端定时" }}</div>
       </div>
 
-      <div class="form-stack">
+      <div class="seg-2 wizard-mode-seg">
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: autoSubTab === 'scenes' }"
+          @click="autoSubTab = 'scenes'"
+        >
+          ⚡ 一键场景 ({{ scenes.length }})
+        </button>
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: autoSubTab === 'schedules' }"
+          @click="autoSubTab = 'schedules'"
+        >
+          ⏱ 云端定时 ({{ activeSchedulesCount }})
+        </button>
+      </div>
+
+      <!-- ===== Tab A: One-Tap Scenes ===== -->
+      <div v-if="autoSubTab === 'scenes'" class="form-stack">
+        <div class="auto-block">
+          <div class="section-header">
+            <div class="auto-block-title">{{ editingSceneId ? "编辑场景" : "场景列表" }}</div>
+            <n-button
+              size="tiny"
+              type="primary"
+              secondary
+              @click="showNewSceneForm ? cancelSceneEditor() : startNewSceneEditor()"
+            >
+              {{ showNewSceneForm ? "取消" : "+ 新建场景" }}
+            </n-button>
+          </div>
+
+          <!-- Scene Creator / Editor (2-Step Action Builder) -->
+          <div v-if="showNewSceneForm" class="auto-form-card">
+            <div class="field">
+              <label class="field-label">场景名称</label>
+              <n-input v-model:value="sceneForm.name" size="small" placeholder="例如：晚安、回家、观影模式" />
+            </div>
+            <div class="field">
+              <label class="field-label">图标</label>
+              <div class="scene-icon-row">
+                <button
+                  v-for="ic in ['🌙', '🏠', '☀️', '🎬', '❄️', '🔥', '⏻', '⚡']"
+                  :key="ic"
+                  type="button"
+                  class="icon-opt"
+                  :class="{ active: sceneForm.icon === ic }"
+                  @click="sceneForm.icon = ic"
+                >
+                  {{ ic }}
+                </button>
+              </div>
+            </div>
+
+            <!-- 2-Step Action Builder -->
+            <div class="scene-builder-box">
+              <div class="field">
+                <label class="field-label">第 1 步：选择设备遥控器</label>
+                <n-select
+                  v-model:value="sceneStepBindingId"
+                  size="small"
+                  filterable
+                  placeholder="选择一台已绑定的遥控器..."
+                  :options="bindings.map((b) => ({ label: `${deviceNameByMac(b.deviceMac)} - ${b.name}`, value: b.id }))"
+                />
+              </div>
+
+              <template v-if="sceneStepBinding">
+                <template v-if="sceneStepBinding.kind === 'ac'">
+                  <div class="field">
+                    <label class="field-label">第 2 步：设置空调状态</label>
+                    <div class="seg-4">
+                      <button type="button" class="seg-btn" :class="{ active: !sceneStepAc.power }" @click="sceneStepAc.power = false">关机</button>
+                      <button type="button" class="seg-btn" :class="{ active: sceneStepAc.power && sceneStepAc.mode === 'cool' }" @click="sceneStepAc.power = true; sceneStepAc.mode = 'cool'">制冷</button>
+                      <button type="button" class="seg-btn" :class="{ active: sceneStepAc.power && sceneStepAc.mode === 'heat' }" @click="sceneStepAc.power = true; sceneStepAc.mode = 'heat'">制热</button>
+                      <button type="button" class="seg-btn" :class="{ active: sceneStepAc.power && sceneStepAc.mode === 'dry' }" @click="sceneStepAc.power = true; sceneStepAc.mode = 'dry'">除湿</button>
+                    </div>
+                  </div>
+                  <div v-if="sceneStepAc.power" class="scene-ac-temp-row">
+                    <span class="field-label" style="margin: 0">温度 (°C)</span>
+                    <n-input-number v-model:value="sceneStepAc.temp" :min="16" :max="30" size="small" style="width: 110px" />
+                    <n-checkbox v-model:checked="sceneStepAc.sleep" size="small">睡眠</n-checkbox>
+                  </div>
+                  <n-button size="small" secondary block @click="appendSceneStepAction">+ 加入此空调动作</n-button>
+                </template>
+                <template v-else>
+                  <div class="field">
+                    <label class="field-label">第 2 步：选择要按的按键</label>
+                    <div class="scene-add-row">
+                      <n-select
+                        v-model:value="sceneStepButtonId"
+                        size="small"
+                        filterable
+                        placeholder="选择按键..."
+                        :options="sceneStepBinding.buttons.map((btn) => ({ label: `${btn.icon ? `${btn.icon} ` : ''}${btn.label}`, value: btn.id }))"
+                      />
+                      <n-button size="small" secondary :disabled="!sceneStepButtonId" @click="appendSceneStepAction">+ 加入</n-button>
+                    </div>
+                  </div>
+                </template>
+              </template>
+            </div>
+
+            <!-- Ordered Action Sequence -->
+            <div class="field">
+              <label class="field-label">已加入的动作顺序 ({{ sceneForm.actions.length }})</label>
+              <div v-if="sceneForm.actions.length === 0" class="wizard-empty-hint">
+                请从上方添加至少 1 个设备动作，执行时将按顺序依次发射
+              </div>
+              <div v-else class="scene-seq-list">
+                <div v-for="(act, aIdx) in sceneForm.actions" :key="aIdx" class="scene-seq-item">
+                  <span class="scene-seq-idx">{{ aIdx + 1 }}</span>
+                  <span class="scene-seq-label">{{ act.label }}</span>
+                  <div class="scene-seq-ops">
+                    <button type="button" class="edit-mini-btn" :disabled="aIdx === 0" @click="moveSceneAction(aIdx, aIdx - 1)">↑</button>
+                    <button type="button" class="edit-mini-btn" :disabled="aIdx === sceneForm.actions.length - 1" @click="moveSceneAction(aIdx, aIdx + 1)">↓</button>
+                    <button type="button" class="edit-mini-btn danger" @click="sceneForm.actions.splice(aIdx, 1)">×</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <n-button block size="small" type="primary" :loading="savingScene" @click="handleSaveScene">
+              {{ editingSceneId ? "保存场景修改" : "保存一键场景" }}
+            </n-button>
+          </div>
+
+          <!-- Existing Scenes -->
+          <div v-if="scenes.length === 0 && !showNewSceneForm" class="ir-empty">
+            还没有一键场景，点右上角「+ 新建场景」即可组合多台设备动作（如晚安、回家）。
+          </div>
+          <div v-else-if="scenes.length > 0" class="auto-list">
+            <div v-for="scn in scenes" :key="scn.id" class="auto-item">
+              <div class="auto-item-info">
+                <div class="auto-item-title">
+                  <span class="scene-card-ico">{{ scn.icon }}</span>
+                  <strong>{{ scn.name }}</strong>
+                  <span class="tpl-badge">{{ scn.actions.length }} 个动作</span>
+                </div>
+                <div class="auto-item-sub">
+                  {{ scn.actions.map((a) => a.label).join(" → ") }}
+                </div>
+              </div>
+              <div class="auto-item-actions">
+                <n-button size="tiny" type="primary" @click="handleRunScene(scn)">▶ 执行</n-button>
+                <n-button size="tiny" secondary @click="startEditScene(scn)">编辑</n-button>
+                <n-popconfirm @positive-click="handleDeleteScene(scn.id)">
+                  <template #trigger>
+                    <n-button size="tiny" quaternary type="error">删除</n-button>
+                  </template>
+                  删除场景「{{ scn.name }}」？
+                </n-popconfirm>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== Tab B: Cloud Schedules & Quick Countdown ===== -->
+      <div v-else class="form-stack">
         <!-- Quick Countdown AC Off -->
         <div v-if="allAcBindings.length > 0" class="auto-block">
           <div class="auto-block-title">⏱ 快速倒计时关空调</div>
@@ -577,9 +738,9 @@
         <!-- Cloud Schedules List & Creator -->
         <div class="auto-block">
           <div class="section-header">
-            <div class="auto-block-title">🗓 云端定时任务 ({{ schedules.length }})</div>
+            <div class="auto-block-title">🗓 定时任务列表 ({{ schedules.length }})</div>
             <n-button size="tiny" type="primary" secondary @click="showNewScheduleForm = !showNewScheduleForm">
-              {{ showNewScheduleForm ? "收起" : "+ 新建定时" }}
+              {{ showNewScheduleForm ? "取消" : "+ 新建定时" }}
             </n-button>
           </div>
 
@@ -608,7 +769,7 @@
               <input v-model="scheduleForm.timeHhmm" type="time" class="native-time-input" />
             </div>
             <div class="field">
-              <label class="field-label">执行动作</label>
+              <label class="field-label">执行目标</label>
               <div class="seg-2">
                 <button
                   type="button"
@@ -638,7 +799,7 @@
                 />
               </div>
               <div class="field">
-                <label class="field-label">开关与温度</label>
+                <label class="field-label">开关与模式</label>
                 <div class="seg-3">
                   <button type="button" class="seg-btn" :class="{ active: !scheduleForm.acPower }" @click="scheduleForm.acPower = false">关机</button>
                   <button type="button" class="seg-btn" :class="{ active: scheduleForm.acPower && scheduleForm.acMode === 'cool' }" @click="scheduleForm.acPower = true; scheduleForm.acMode = 'cool'">制冷</button>
@@ -665,8 +826,8 @@
             </n-button>
           </div>
 
-          <div v-if="schedules.length === 0" class="ir-empty">暂无云端定时任务</div>
-          <div v-else class="auto-list">
+          <div v-if="schedules.length === 0 && !showNewScheduleForm" class="ir-empty">暂无云端定时任务</div>
+          <div v-else-if="schedules.length > 0" class="auto-list">
             <div v-for="sch in schedules" :key="sch.id" class="auto-item">
               <div class="auto-item-info">
                 <div class="auto-item-title">
@@ -690,85 +851,6 @@
                     <n-button size="tiny" quaternary type="error">删除</n-button>
                   </template>
                   删除定时「{{ sch.name }}」？
-                </n-popconfirm>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- One-Tap Scenes List & Creator -->
-        <div class="auto-block">
-          <div class="section-header">
-            <div class="auto-block-title">⚡ 一键场景 ({{ scenes.length }})</div>
-            <n-button size="tiny" type="primary" secondary @click="showNewSceneForm = !showNewSceneForm">
-              {{ showNewSceneForm ? "收起" : "+ 新建场景" }}
-            </n-button>
-          </div>
-
-          <div v-if="showNewSceneForm" class="auto-form-card">
-            <div class="field">
-              <label class="field-label">场景名称</label>
-              <n-input v-model:value="sceneForm.name" size="small" placeholder="例如：晚安、回家、一键全关" />
-            </div>
-            <div class="field">
-              <label class="field-label">图标</label>
-              <div class="scene-icon-row">
-                <button
-                  v-for="ic in ['🌙', '🏠', '☀️', '🎬', '❄️', '🔥', '⏻', '⚡']"
-                  :key="ic"
-                  type="button"
-                  class="icon-opt"
-                  :class="{ active: sceneForm.icon === ic }"
-                  @click="sceneForm.icon = ic"
-                >
-                  {{ ic }}
-                </button>
-              </div>
-            </div>
-            <div class="field">
-              <label class="field-label">添加动作到场景</label>
-              <div class="scene-add-row">
-                <n-select
-                  v-model:value="sceneActionPicker"
-                  size="small"
-                  filterable
-                  placeholder="选择设备遥控动作..."
-                  :options="sceneActionCatalogOptions"
-                />
-                <n-button size="small" secondary :disabled="!sceneActionPicker" @click="appendPickedSceneAction">+ 加入</n-button>
-              </div>
-            </div>
-            <div v-if="sceneForm.actions.length > 0" class="scene-picked-list">
-              <span v-for="(act, aIdx) in sceneForm.actions" :key="aIdx" class="tpl-btn-chip">
-                {{ aIdx + 1 }}. {{ act.label }}
-                <button type="button" class="chip-x" @click="sceneForm.actions.splice(aIdx, 1)">×</button>
-              </span>
-            </div>
-            <n-button block size="small" type="primary" :loading="savingScene" @click="handleCreateScene">
-              保存一键场景
-            </n-button>
-          </div>
-
-          <div v-if="scenes.length === 0" class="ir-empty">暂无一键场景（可组合开关多台空调与电视）</div>
-          <div v-else class="auto-list">
-            <div v-for="scn in scenes" :key="scn.id" class="auto-item">
-              <div class="auto-item-info">
-                <div class="auto-item-title">
-                  <span>{{ scn.icon }}</span>
-                  <strong>{{ scn.name }}</strong>
-                  <span class="tpl-badge">{{ scn.actions.length }} 个动作</span>
-                </div>
-                <div class="auto-item-sub">
-                  {{ scn.actions.map((a) => a.label).join(" → ") }}
-                </div>
-              </div>
-              <div class="auto-item-actions">
-                <n-button size="tiny" type="primary" secondary @click="handleRunScene(scn)">执行</n-button>
-                <n-popconfirm @positive-click="handleDeleteScene(scn.id)">
-                  <template #trigger>
-                    <n-button size="tiny" quaternary type="error">删除</n-button>
-                  </template>
-                  删除场景「{{ scn.name }}」？
                 </n-popconfirm>
               </div>
             </div>
@@ -898,10 +980,18 @@
             <button
               type="button"
               class="scene-quick-pill manage"
-              @click="openAutomationView"
+              @click="openAutomationView('scenes')"
+            >
+              <span>⚡</span>
+              <span>场景管理</span>
+            </button>
+            <button
+              type="button"
+              class="scene-quick-pill manage"
+              @click="openAutomationView('schedules')"
             >
               <span>⏱</span>
-              <span>{{ activeSchedulesCount > 0 ? `场景 · 定时 (${activeSchedulesCount})` : "场景 / 定时" }}</span>
+              <span>{{ activeSchedulesCount > 0 ? `定时 (${activeSchedulesCount})` : "定时任务" }}</span>
             </button>
           </div>
         </div>
@@ -1470,6 +1560,7 @@ import {
   setIrFirmwareAutoUpgrade,
   setIrLearnMode,
   triggerIrOta,
+  updateIrScene,
   updateIrSchedule,
   updateIrTemplate,
   uploadIrFirmwarePackage,
@@ -1569,6 +1660,7 @@ let holdRepeatTimer: number | null = null;
 const pendingTxMap = new Map<string, { label: string; timer: number }>();
 
 // --- Automation (Scenes & Schedules) Form State ---
+const autoSubTab = ref<"scenes" | "schedules">("scenes");
 const quickOffBindingId = ref<string>("");
 const showNewScheduleForm = ref<boolean>(false);
 const savingSchedule = ref<boolean>(false);
@@ -1590,8 +1682,16 @@ const scheduleKindOptions: Array<{ label: string; value: "once" | "daily" | "wee
   { label: "仅一次", value: "once" },
 ];
 const showNewSceneForm = ref<boolean>(false);
+const editingSceneId = ref<string>("");
 const savingScene = ref<boolean>(false);
-const sceneActionPicker = ref<string>("");
+const sceneStepBindingId = ref<string>("");
+const sceneStepButtonId = ref<string>("");
+const sceneStepAc = reactive({
+  power: true,
+  mode: "cool" as IrAcMode,
+  temp: 26,
+  sleep: false,
+});
 const sceneForm = reactive({
   name: "",
   icon: "🌙",
@@ -2718,47 +2818,12 @@ async function handleSaveButton() {
 // --- Scenes & Cloud Schedules Helpers ---
 const allAcBindings = computed(() => bindings.value.filter((b) => b.kind === "ac"));
 const activeSchedulesCount = computed(() => schedules.value.filter((s) => s.enabled).length);
+const sceneStepBinding = computed(() => bindings.value.find((b) => b.id === sceneStepBindingId.value) ?? null);
 
-const sceneActionCatalog = computed(() => {
-  const map: Record<string, IrSceneAction> = {};
-  const options: Array<{ label: string; value: string }> = [];
-  for (const b of bindings.value) {
-    const devLabel = deviceNameByMac(b.deviceMac);
-    if (b.kind === "ac") {
-      const presets: Array<{ key: string; suffix: string; state: Partial<IrAcState> }> = [
-        { key: "off", suffix: "关机", state: { power: false } },
-        { key: "cool26", suffix: "制冷 26°C", state: { power: true, mode: "cool", temp: 26 } },
-        { key: "heat23", suffix: "制热 23°C", state: { power: true, mode: "heat", temp: 23 } },
-        { key: "sleep", suffix: "睡眠 26°C", state: { power: true, mode: "cool", temp: 26, sleep: true } },
-      ];
-      for (const p of presets) {
-        const val = `ac:${b.id}:${p.key}`;
-        const label = `${devLabel} ${b.name} · ${p.suffix}`;
-        map[val] = { bindingId: b.id, deviceId: b.deviceMac, label, type: "ac", protocol: b.protocol, state: p.state };
-        options.push({ label, value: val });
-      }
-    } else {
-      for (const btn of b.buttons) {
-        const val = `btn:${b.id}:${btn.id}`;
-        const label = `${devLabel} ${b.name} · ${btn.label}`;
-        map[val] = {
-          bindingId: b.id,
-          deviceId: b.deviceMac,
-          label,
-          type: btn.type,
-          protocol: btn.protocol,
-          code: btn.code,
-          bits: btn.bits,
-          freqKhz: btn.freqKhz,
-          timings: btn.timings,
-        };
-        options.push({ label, value: val });
-      }
-    }
-  }
-  return { map, options };
+watch(sceneStepBindingId, () => {
+  const b = sceneStepBinding.value;
+  sceneStepButtonId.value = b && b.kind === "custom" ? b.buttons[0]?.id || "" : "";
 });
-const sceneActionCatalogOptions = computed(() => sceneActionCatalog.value.options);
 
 function scheduleKindLabel(kind: string) {
   if (kind === "daily") return "每天";
@@ -2775,35 +2840,108 @@ function formatDateTime(iso: string) {
   }
 }
 
-function openAutomationView() {
+function openAutomationView(tab: "scenes" | "schedules" = "scenes") {
+  autoSubTab.value = tab;
   quickOffBindingId.value =
     (activeBinding.value?.kind === "ac" ? activeBinding.value.id : "") || allAcBindings.value[0]?.id || "";
   scheduleForm.bindingId = quickOffBindingId.value;
   scheduleForm.sceneId = scenes.value[0]?.id || "";
   showNewScheduleForm.value = false;
   showNewSceneForm.value = false;
+  editingSceneId.value = "";
   subView.value = "automation";
 }
 
-function appendPickedSceneAction() {
-  const act = sceneActionCatalog.value.map[sceneActionPicker.value];
-  if (!act) return;
-  sceneForm.actions.push({ ...act });
-  sceneActionPicker.value = "";
+function startNewSceneEditor() {
+  editingSceneId.value = "";
+  sceneForm.name = "";
+  sceneForm.icon = "🌙";
+  sceneForm.actions = [];
+  sceneStepBindingId.value = activeBinding.value?.id || bindings.value[0]?.id || "";
+  showNewSceneForm.value = true;
 }
 
-async function handleCreateScene() {
+function startEditScene(scn: IrScene) {
+  editingSceneId.value = scn.id;
+  sceneForm.name = scn.name;
+  sceneForm.icon = scn.icon || "⚡";
+  sceneForm.actions = scn.actions.map((a) => ({ ...a }));
+  sceneStepBindingId.value = activeBinding.value?.id || bindings.value[0]?.id || "";
+  showNewSceneForm.value = true;
+}
+
+function cancelSceneEditor() {
+  editingSceneId.value = "";
+  showNewSceneForm.value = false;
+}
+
+function appendSceneStepAction() {
+  const b = sceneStepBinding.value;
+  if (!b) return;
+  const devLabel = deviceNameByMac(b.deviceMac);
+  if (b.kind === "ac") {
+    const desc = sceneStepAc.power
+      ? `${modeLabelMap[sceneStepAc.mode]} ${sceneStepAc.temp}°C${sceneStepAc.sleep ? " 睡眠" : ""}`
+      : "关机";
+    sceneForm.actions.push({
+      bindingId: b.id,
+      deviceId: b.deviceMac,
+      label: `${devLabel} ${b.name} · ${desc}`,
+      type: "ac",
+      protocol: b.protocol,
+      state: sceneStepAc.power
+        ? { power: true, mode: sceneStepAc.mode, temp: sceneStepAc.temp, sleep: sceneStepAc.sleep }
+        : { power: false },
+    });
+  } else {
+    const btn = b.buttons.find((x) => x.id === sceneStepButtonId.value);
+    if (!btn) return;
+    sceneForm.actions.push({
+      bindingId: b.id,
+      deviceId: b.deviceMac,
+      label: `${devLabel} ${b.name} · ${btn.label}`,
+      type: btn.type,
+      protocol: btn.protocol,
+      code: btn.code,
+      bits: btn.bits,
+      freqKhz: btn.freqKhz,
+      timings: btn.timings,
+    });
+  }
+}
+
+function moveSceneAction(fromIdx: number, toIdx: number) {
+  if (toIdx < 0 || toIdx >= sceneForm.actions.length) return;
+  const [item] = sceneForm.actions.splice(fromIdx, 1);
+  sceneForm.actions.splice(toIdx, 0, item);
+}
+
+async function handleSaveScene() {
   if (!sceneForm.name.trim() || sceneForm.actions.length === 0) {
     message.warning("请输入场景名称并至少添加 1 个动作");
     return;
   }
   savingScene.value = true;
   try {
-    await createIrScene({ name: sceneForm.name.trim(), icon: sceneForm.icon, actions: sceneForm.actions });
+    if (editingSceneId.value) {
+      await updateIrScene(editingSceneId.value, {
+        name: sceneForm.name.trim(),
+        icon: sceneForm.icon,
+        actions: sceneForm.actions,
+      });
+      message.success("场景已更新");
+    } else {
+      await createIrScene({
+        name: sceneForm.name.trim(),
+        icon: sceneForm.icon,
+        actions: sceneForm.actions,
+      });
+      message.success("一键场景已保存");
+    }
+    editingSceneId.value = "";
     sceneForm.name = "";
     sceneForm.actions = [];
     showNewSceneForm.value = false;
-    message.success("一键场景已保存");
   } catch (err) {
     message.error(err instanceof Error ? err.message : "保存失败");
   } finally {
@@ -5110,5 +5248,75 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.scene-builder-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(37, 99, 235, 0.05);
+  border: 1px dashed rgba(37, 99, 235, 0.3);
+}
+
+.scene-ac-temp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.scene-seq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scene-seq-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.1);
+  font-size: 12px;
+}
+
+.scene-seq-idx {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #2563eb;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.scene-seq-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scene-seq-ops {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.scene-seq-ops .edit-mini-btn {
+  width: 24px;
+  flex: none;
+}
+
+.scene-card-ico {
+  font-size: 16px;
 }
 </style>
