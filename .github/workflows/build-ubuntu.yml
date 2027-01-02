@@ -39,10 +39,13 @@ jobs:
       matrix:
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04"]' || (inputs.ubuntu_version == '22.04' && '["ubuntu-22.04"]' || inputs.ubuntu_version == '24.04' && '["ubuntu-24.04"]' || inputs.ubuntu_version == '26.04' && '["ubuntu-26.04"]' || '["ubuntu-22.04", "ubuntu-24.04", "ubuntu-26.04"]')) }}
     env:
-      VCPKG_ROOT: /tmp/vcpkg
       VCPKG_CACHE_DIR: /tmp/vcpkg-cache
       VCPKG_BINARY_SOURCES: clear;files,/tmp/vcpkg-cache,readwrite
       VCPKG_FORCE_SYSTEM_BINARIES: "1"
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_MAXSIZE: "1G"
+      CCACHE_COMPRESS: "1"
+      CCACHE_SLOPPINESS: "pch_defines,time_macros"
 
     steps:
       - name: Checkout repository
@@ -55,26 +58,43 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            cmake \
-            ninja-build \
-            pkg-config \
-            autoconf \
-            automake \
-            libtool \
-            bison \
-            flex \
-            perl \
-            curl \
-            zip \
-            unzip \
-            tar
+      - name: Cache frontend node_modules
+        id: frontend-deps-cache
+        uses: actions/cache@v6
+        with:
+          path: frontend/node_modules
+          key: node-modules-${{ matrix.os }}-${{ hashFiles('frontend/package-lock.json') }}
 
-      - name: Restore vcpkg binary cache
+      - name: Install minimal build tools (ninja, ccache, mold)
+        run: |
+          pkgs=()
+          command -v ninja >/dev/null 2>&1 || pkgs+=(ninja-build)
+          command -v ccache >/dev/null 2>&1 || pkgs+=(ccache)
+          command -v mold >/dev/null 2>&1 || pkgs+=(mold)
+          if (( ${#pkgs[@]} > 0 )); then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends "${pkgs[@]}"
+          fi
+          mkdir -p "${CCACHE_DIR}" "${VCPKG_CACHE_DIR}"
+
+      - name: Restore ccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-v1-${{ matrix.os }}-${{ hashFiles('backend/vcpkg.json') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-v1-${{ matrix.os }}-${{ hashFiles('backend/vcpkg.json') }}-
+            ccache-v1-${{ matrix.os }}-
+
+      - name: Restore vcpkg_installed cache
+        id: vcpkg-installed-cache
+        uses: actions/cache@v6
+        with:
+          path: backend/out/build/linux-release-vcpkg/vcpkg_installed
+          key: vcpkg-installed-v1-${{ matrix.os }}-${{ hashFiles('backend/vcpkg.json') }}
+
+      - name: Restore vcpkg binary cache (fallback when vcpkg.json changes)
+        if: steps.vcpkg-installed-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_CACHE_DIR }}
@@ -84,17 +104,44 @@ jobs:
 
       - name: Setup vcpkg
         run: |
-          mkdir -p "${VCPKG_CACHE_DIR}"
-          git clone https://github.com/microsoft/vcpkg.git "${VCPKG_ROOT}"
-          "${VCPKG_ROOT}/bootstrap-vcpkg.sh" -disableMetrics
+          if [[ "${{ steps.vcpkg-installed-cache.outputs.cache-hit }}" == "true" && -n "${VCPKG_INSTALLATION_ROOT:-}" && -f "${VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake" ]]; then
+            echo "Reusing preinstalled vcpkg at ${VCPKG_INSTALLATION_ROOT} with cached vcpkg_installed"
+            echo "VCPKG_ROOT=${VCPKG_INSTALLATION_ROOT}" >> "${GITHUB_ENV}"
+          else
+            # Full vcpkg setup needed when vcpkg_installed is not cached (ensures exact baseline commit)
+            VCPKG_DIR="/tmp/vcpkg"
+            if [[ ! -f "${VCPKG_DIR}/vcpkg" ]]; then
+              git clone https://github.com/microsoft/vcpkg.git "${VCPKG_DIR}"
+              "${VCPKG_DIR}/bootstrap-vcpkg.sh" -disableMetrics
+            fi
+            echo "VCPKG_ROOT=${VCPKG_DIR}" >> "${GITHUB_ENV}"
+          fi
 
       - name: Build frontend and backend
         run: |
-          args=(--release --install-frontend)
+          ccache -z || true
+          extra_cmake=("-DCMAKE_C_COMPILER_LAUNCHER=ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache")
+          if command -v mold >/dev/null 2>&1; then
+            extra_cmake+=("-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold" "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=mold")
+          fi
+          if [[ "${{ steps.vcpkg-installed-cache.outputs.cache-hit }}" == "true" ]]; then
+            extra_cmake+=("-DVCPKG_MANIFEST_INSTALL=OFF")
+          fi
+          if [[ "${{ inputs.run_tests }}" != "true" ]]; then
+            extra_cmake+=("-DBUILD_TESTING=OFF")
+          fi
+          export SPACE_STATION_CMAKE_EXTRA_ARGS="${extra_cmake[*]}"
+
+          args=(--release)
+          if [[ "${{ steps.frontend-deps-cache.outputs.cache-hit }}" != "true" ]]; then
+            args+=(--install-frontend)
+          fi
           if [[ "${{ inputs.run_tests }}" == "true" ]]; then
             args+=(--test)
           fi
           bash backend/scripts/build-linux.sh "${args[@]}"
+          echo "==> ccache stats"
+          ccache -s || true
 
       - name: Verify and package artifacts
         run: |

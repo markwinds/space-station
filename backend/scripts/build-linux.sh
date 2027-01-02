@@ -136,9 +136,15 @@ elif [[ ! -f "${FRONTEND_DIR}/dist/index.html" ]]; then
 fi
 
 echo "==> 配置后端：${preset}"
+configure_arguments=(--preset "${preset}")
+if [[ -n "${SPACE_STATION_CMAKE_EXTRA_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    extra_args=(${SPACE_STATION_CMAKE_EXTRA_ARGS})
+    configure_arguments+=("${extra_args[@]}")
+fi
 (
     cd -- "${BACKEND_DIR}"
-    cmake --preset "${preset}"
+    cmake "${configure_arguments[@]}"
 )
 
 echo "==> 构建后端：${preset}"
