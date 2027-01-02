@@ -40,7 +40,7 @@
 #if ENABLE_IR_RX
 #include <IRrecv.h>
 static const uint16_t kCaptureBufferSize = 1024;
-static const uint8_t kIrRxTimeoutMs = 50;
+static const uint8_t kIrRxTimeoutMs = 65;
 IRrecv irrecv(IR_RX_PIN, kCaptureBufferSize, kIrRxTimeoutMs, true);
 decode_results rxResults;
 #endif

@@ -85,7 +85,7 @@ std::vector<IrPreset> BuildPresets()
         list.push_back(std::move(p));
     };
 
-    addAc("preset_ac_gree_yap0f", "格力空调 (YAP0F20 128位)", "格力 Gree", "gree", "yap0f", {"KELVINATOR"});
+    addAc("preset_ac_gree_yap0f", "格力空调 (YAP0F20 128位)", "格力 Gree", "gree", "yap0f", {"KELVINATOR", "GREE"});
     addAc("preset_ac_gree_std", "格力空调 (通用 64位)", "格力 Gree", "gree", "yaw1f", {"GREE"});
     addAc("preset_ac_midea", "美的空调", "美的 Midea", "midea", "", {"MIDEA", "MIDEA24"});
     addAc("preset_ac_coolix", "美的 / 华凌系空调 (Coolix)", "美的 / 华凌", "coolix", "", {"COOLIX", "COOLIX48"});
@@ -641,16 +641,22 @@ std::vector<PresetMatchResult> IrPresetLibrary::Match(
                 if (proto_match)
                 {
                     ++exact_hits;
-                    score += 150;
+                    // Give higher weight when matching the primary protocol (e.g. KELVINATOR for YAP0F20 128-bit)
+                    const bool is_primary = (!preset.match_protocols.empty() && ToUpper(preset.match_protocols[0]) == sp);
+                    score += is_primary ? 180 : 120;
                     if (sig.ac_state.is_object() && !sig.ac_state.empty())
                     {
                         detected_ac_state = sig.ac_state;
                     }
-                    if (matched_keys.empty()) matched_keys.push_back("空调状态帧");
+                    if (std::find(matched_keys.begin(), matched_keys.end(), sp) == matched_keys.end())
+                    {
+                        matched_keys.push_back(sp);
+                    }
                 }
                 else
                 {
                     ++conflicts;
+                    score -= 20;
                 }
             }
             else
@@ -658,6 +664,7 @@ std::vector<PresetMatchResult> IrPresetLibrary::Match(
                 if (!proto_match)
                 {
                     ++conflicts;
+                    score -= 30;
                     continue;
                 }
                 // Check exact button code hit first
@@ -699,8 +706,8 @@ std::vector<PresetMatchResult> IrPresetLibrary::Match(
             }
         }
 
-        // Progressive narrowing: if user sent multiple keys and none matched (or conflicts dominate), skip
-        if (score > 0 && (exact_hits > 0 || address_hits > 0) && conflicts == 0)
+        // Fault-tolerant progressive narrowing: keep candidates with positive net score & at least one hit
+        if (score > 0 && (exact_hits > 0 || address_hits > 0) && (exact_hits + address_hits) >= conflicts)
         {
             PresetMatchResult r;
             r.preset = &preset;

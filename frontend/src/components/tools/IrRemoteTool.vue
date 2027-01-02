@@ -3381,26 +3381,36 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 5px 10px;
   border-radius: 999px;
   background: rgba(37, 99, 235, 0.1);
   border: 1px solid rgba(37, 99, 235, 0.2);
   font-size: 12px;
+  overflow: hidden;
 }
 
 .wizard-chip-idx {
   font-weight: 700;
   color: #2563eb;
+  flex-shrink: 0;
 }
 
 .wizard-chip-proto {
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 .wizard-chip-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   opacity: 0.8;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wizard-raw-list {
