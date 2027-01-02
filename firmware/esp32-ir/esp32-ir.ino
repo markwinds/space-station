@@ -14,6 +14,7 @@
 #include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <WiFiUdp.h>
 #include <driver/rmt_tx.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/base64.h>
@@ -33,6 +34,7 @@
 
 // ================= Hardware Pins (ESP32-C3 SuperMini) =================
 #define LED_PIN        8   // Onboard blue LED (active LOW)
+#define BOOT_BTN_PIN   9   // Onboard BOOT button (active LOW, hold 5s to enter SoftAP config portal)
 #define IR_TX_PIN      4   // IR transmitter module DAT/S pin
 #define IR_RX_PIN      5   // IR receiver module OUT pin (enabled on demand in learn mode)
 #define ENABLE_IR_RX   1   // Compiled in by default; only listens when learnMode is ON
@@ -46,7 +48,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.7.1";
+static const char* kFirmwareVersion = "1.8.0";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -59,6 +61,13 @@ static const char kOtaVerifyPubKeyPem[] =
 
 static String* gCliCapture = nullptr;
 static bool gPendingReboot = false;
+static bool gPendingPortal = false;
+static bool gPortalActive = false;
+static uint32_t gBootHoldStartMs = 0;
+static WiFiServer gPortalHttp(80);
+static WiFiUDP gPortalDns;
+static std::vector<String> gScannedSsids;
+void startProvisioningPortal();
 
 void cliPrintln(const String& line) {
   Serial.println(line);
@@ -1104,6 +1113,11 @@ void handleServerMessage(const String& payload) {
       delay(300);
       ESP.restart();
     }
+    if (gPendingPortal) {
+      gPendingPortal = false;
+      delay(300);
+      startProvisioningPortal();
+    }
     return;
   }
 
@@ -1302,8 +1316,17 @@ void handleCliCommand(String line) {
   if (line.length() == 0) return;
 
   if (line.equalsIgnoreCase("help") || line == "?") {
-    cliPrintln("Commands: show | test gree [heat|cool|off] [temp] | learn on|off | set wifi <ssid> <pass> | set heartbeat <sec> | reconnect | reboot");
+    cliPrintln("Commands: show | portal | test gree [heat|cool|off] [temp] | learn on|off | set wifi <ssid> <pass> | set heartbeat <sec> | reconnect | reboot");
     if (!gCliCapture) printHelp();
+    return;
+  }
+  if (line.equalsIgnoreCase("portal") || line.equalsIgnoreCase("ap")) {
+    cliPrintln("[CLI] Starting SoftAP Wi-Fi provisioning portal (SpaceIR-XXXX)...");
+    if (gCliCapture) {
+      gPendingPortal = true;
+      return;
+    }
+    startProvisioningPortal();
     return;
   }
   if (line.equalsIgnoreCase("show") || line.equalsIgnoreCase("status")) {
@@ -1624,12 +1647,301 @@ void pollIrReceiver() {
 }
 #endif
 
+// ================= Minimal Hand-Rolled SoftAP Captive Portal =================
+
+String urlDecode(const String& in) {
+  String out;
+  out.reserve(in.length());
+  for (size_t i = 0; i < in.length(); ++i) {
+    char c = in[i];
+    if (c == '+') {
+      out += ' ';
+    } else if (c == '%' && i + 2 < in.length()) {
+      char hex[3] = {in[i + 1], in[i + 2], '\0'};
+      out += static_cast<char>(strtol(hex, nullptr, 16));
+      i += 2;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+String htmlEscape(const String& in) {
+  String out;
+  out.reserve(in.length() + 16);
+  for (size_t i = 0; i < in.length(); ++i) {
+    char c = in[i];
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else out += c;
+  }
+  return out;
+}
+
+String getFormField(const String& body, const String& key) {
+  String pat = key + "=";
+  int pos = 0;
+  while (pos < static_cast<int>(body.length())) {
+    int amp = body.indexOf('&', pos);
+    String pair = (amp < 0) ? body.substring(pos) : body.substring(pos, amp);
+    if (pair.startsWith(pat)) {
+      return urlDecode(pair.substring(pat.length()));
+    }
+    if (amp < 0) break;
+    pos = amp + 1;
+  }
+  return "";
+}
+
+void startProvisioningPortal() {
+  if (wsConnected) wsDisconnect("Entering SoftAP portal");
+  WiFi.disconnect(true);
+  delay(100);
+  WiFi.mode(WIFI_AP_STA);
+
+  // Scan nearby 2.4GHz networks once before starting AP
+  gScannedSsids.clear();
+  int n = WiFi.scanNetworks(false, false);
+  for (int i = 0; i < n && gScannedSsids.size() < 12; ++i) {
+    String s = WiFi.SSID(i);
+    if (s.length() == 0) continue;
+    bool dup = false;
+    for (const auto& ex : gScannedSsids) {
+      if (ex == s) { dup = true; break; }
+    }
+    if (!dup) gScannedSsids.push_back(s);
+  }
+  WiFi.scanDelete();
+
+  String mac = getHardwareMac();
+  String suffix = mac.length() >= 5 ? mac.substring(mac.length() - 5) : "IR";
+  suffix.replace(":", "");
+  suffix.toUpperCase();
+  String apName = "SpaceIR-" + suffix;
+
+  IPAddress apIp(192, 168, 4, 1);
+  WiFi.softAPConfig(apIp, apIp, IPAddress(255, 255, 255, 0));
+  WiFi.softAP(apName.c_str());
+  delay(100);
+
+  gPortalDns.begin(53);
+  gPortalHttp.begin();
+  gPortalActive = true;
+  blinkLed(5, 70, 70);
+  Serial.printf("[Portal] SoftAP '%s' started at http://192.168.4.1/ (scanned %u Wi-Fi networks)\n",
+                apName.c_str(), static_cast<unsigned int>(gScannedSsids.size()));
+}
+
+void pollPortalDns() {
+  int pktSize = gPortalDns.parsePacket();
+  if (pktSize < 12 || pktSize > 512) {
+    if (pktSize > 0) gPortalDns.flush();
+    return;
+  }
+  uint8_t buf[512];
+  int len = gPortalDns.read(buf, sizeof(buf));
+  if (len < 12) return;
+  // Only respond to standard queries (QR=0)
+  if (buf[2] & 0x80) return;
+
+  // Build minimal A-record response pointing any domain to 192.168.4.1
+  uint8_t resp[512];
+  if (len + 16 > static_cast<int>(sizeof(resp))) return;
+  memcpy(resp, buf, len);
+  resp[2] = 0x81;  // Response, Recursion Desired
+  resp[3] = 0x80;  // Recursion Available, No Error
+  resp[6] = 0x00;
+  resp[7] = 0x01;  // ANCOUNT = 1
+  resp[8] = 0x00; resp[9] = 0x00;
+  resp[10] = 0x00; resp[11] = 0x00;
+
+  // Answer section: pointer to QNAME (0xC00C), TYPE=A(1), CLASS=IN(1), TTL=60, RDLENGTH=4, IP=192.168.4.1
+  const uint8_t ans[16] = {
+      0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01,
+      0x00, 0x00, 0x00, 0x3C, 0x00, 0x04,
+      192, 168, 4, 1};
+  memcpy(resp + len, ans, 16);
+
+  gPortalDns.beginPacket(gPortalDns.remoteIP(), gPortalDns.remotePort());
+  gPortalDns.write(resp, len + 16);
+  gPortalDns.endPacket();
+}
+
+String buildPortalHtml() {
+  String opts = "<option value=\"\">-- 选择附近 2.4GHz Wi-Fi --</option>";
+  for (const auto& s : gScannedSsids) {
+    opts += "<option value=\"" + htmlEscape(s) + "\">" + htmlEscape(s) + "</option>";
+  }
+  String curSsid = (cfg.wifiSsid == "YOUR_WIFI_SSID") ? "" : cfg.wifiSsid;
+  String html;
+  html.reserve(3200);
+  html += "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
+          "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'>"
+          "<title>SpaceIR 配网</title><style>"
+          "body{font-family:-apple-system,sans-serif;background:#f1f5f9;color:#0f172a;margin:0;padding:18px}"
+          ".card{max-width:420px;margin:0 auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 4px 20px rgba(15,23,42,.08)}"
+          "h2{margin:0 0 6px;font-size:18px}.sub{font-size:12px;color:#64748b;margin-bottom:16px}"
+          "label{display:block;font-size:12px;font-weight:600;margin:12px 0 5px;color:#334155}"
+          "input,select,textarea{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:15px}"
+          "textarea{font-family:monospace;font-size:11px;min-height:70px}"
+          "button{width:100%;margin-top:18px;padding:12px;border:none;border-radius:12px;background:#2563eb;color:#fff;font-size:15px;font-weight:700;cursor:pointer}"
+          "details{margin-top:14px;border-top:1px dashed #e2e8f0;padding-top:10px}summary{font-size:12px;color:#2563eb;cursor:pointer}"
+          "</style></head><body><div class='card'>"
+          "<h2>📡 SpaceIR 红外设备配网</h2>"
+          "<div class='sub'>固件 v" + String(kFirmwareVersion) + " · MAC: " + getHardwareMac() + "</div>"
+          "<form method='POST' action='/save'>"
+          "<label>选择周围 Wi-Fi（仅支持 2.4GHz）</label>"
+          "<select onchange=\"if(this.value)document.getElementById('ssid').value=this.value\">" + opts + "</select>"
+          "<label>Wi-Fi 名称 (SSID)</label>"
+          "<input id='ssid' name='ssid' required value='" + htmlEscape(curSsid) + "' placeholder='输入 2.4GHz Wi-Fi 名称'>"
+          "<label>Wi-Fi 密码</label>"
+          "<input name='pass' type='password' placeholder='输入 Wi-Fi 密码（留空不改）'>"
+          "<label>设备显示名称（可选）</label>"
+          "<input name='name' value='" + htmlEscape(cfg.deviceName) + "' placeholder='例如：客厅、主卧'>"
+          "<details><summary>高级设置（服务器地址 / mTLS 证书）</summary>"
+          "<label>服务器域名</label><input name='host' value='" + htmlEscape(cfg.serverHost) + "'>"
+          "<label>端口</label><input name='port' type='number' value='" + String(cfg.serverPort) + "'>"
+          "<label>客户端证书 PEM（留空保留现有）</label><textarea name='cert' placeholder='-----BEGIN CERTIFICATE-----'></textarea>"
+          "<label>客户端私钥 PEM（留空保留现有）</label><textarea name='key' placeholder='-----BEGIN PRIVATE KEY-----'></textarea>"
+          "</details>"
+          "<button type='submit'>保存并连接 Wi-Fi</button>"
+          "</form></div></body></html>";
+  return html;
+}
+
+void pollPortalHttp() {
+  WiFiClient client = gPortalHttp.accept();
+  if (!client) return;
+  client.setTimeout(2000);
+
+  String reqLine = client.readStringUntil('\n');
+  reqLine.trim();
+  if (reqLine.length() == 0) {
+    client.stop();
+    return;
+  }
+
+  int sp1 = reqLine.indexOf(' ');
+  int sp2 = reqLine.indexOf(' ', sp1 + 1);
+  String method = (sp1 > 0) ? reqLine.substring(0, sp1) : "GET";
+  String path = (sp1 > 0 && sp2 > sp1) ? reqLine.substring(sp1 + 1, sp2) : "/";
+
+  int contentLen = 0;
+  while (client.connected()) {
+    String h = client.readStringUntil('\n');
+    h.trim();
+    if (h.length() == 0) break;
+    if (h.startsWith("Content-Length:") || h.startsWith("content-length:")) {
+      contentLen = h.substring(15).toInt();
+    }
+  }
+
+  if (method == "POST" && path == "/save") {
+    String body;
+    if (contentLen > 0 && contentLen <= 8192) {
+      body.reserve(contentLen);
+      uint32_t t0 = millis();
+      while (static_cast<int>(body.length()) < contentLen && millis() - t0 < 2000) {
+        while (client.available() && static_cast<int>(body.length()) < contentLen) {
+          body += static_cast<char>(client.read());
+        }
+        delay(1);
+      }
+    }
+
+    String ssid = getFormField(body, "ssid");
+    String pass = getFormField(body, "pass");
+    String name = getFormField(body, "name");
+    String host = getFormField(body, "host");
+    String portStr = getFormField(body, "port");
+    String cert = getFormField(body, "cert");
+    String key = getFormField(body, "key");
+    ssid.trim(); host.trim(); name.trim();
+
+    if (ssid.length() > 0) {
+      cfg.wifiSsid = ssid;
+      saveStringPref("wifi_ssid", cfg.wifiSsid);
+    }
+    if (pass.length() > 0) {
+      cfg.wifiPassword = pass;
+      saveStringPref("wifi_pass", cfg.wifiPassword);
+    }
+    if (name.length() > 0) {
+      cfg.deviceName = name;
+      saveStringPref("dev_name", cfg.deviceName);
+    }
+    if (host.length() > 0) {
+      cfg.serverHost = host;
+      saveStringPref("srv_host", cfg.serverHost);
+    }
+    long p = portStr.toInt();
+    if (p >= 1 && p <= 65535) {
+      cfg.serverPort = static_cast<uint16_t>(p);
+      saveUShortPref("srv_port", cfg.serverPort);
+    }
+    if (cert.indexOf("BEGIN CERTIFICATE") >= 0) {
+      cfg.clientCertPem = cert;
+      saveStringPref("cli_cert", cfg.clientCertPem);
+    }
+    if (key.indexOf("PRIVATE KEY") >= 0) {
+      cfg.clientKeyPem = key;
+      saveStringPref("cli_key", cfg.clientKeyPem);
+    }
+
+    String okHtml = "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
+                    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    "<style>body{font-family:-apple-system,sans-serif;text-align:center;padding:48px 20px;background:#f1f5f9;color:#0f172a}"
+                    ".box{max-width:360px;margin:0 auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 4px 16px rgba(0,0,0,.08)}</style>"
+                    "</head><body><div class='box'><h2>✅ 配置已保存</h2>"
+                    "<p>设备正在重启并连接 Wi-Fi：<b>" + htmlEscape(cfg.wifiSsid) + "</b></p>"
+                    "<p style='font-size:13px;color:#64748b'>请切回正常 Wi-Fi 并打开 PWA 查看设备上线。</p></div></body></html>";
+    client.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " +
+                 String(okHtml.length()) + "\r\n\r\n" + okHtml);
+    client.flush();
+    delay(200);
+    client.stop();
+    Serial.printf("[Portal] Saved config via web portal (SSID=%s). Rebooting...\n", cfg.wifiSsid.c_str());
+    delay(800);
+    ESP.restart();
+    return;
+  }
+
+  if (path == "/" || path.startsWith("/index")) {
+    String page = buildPortalHtml();
+    client.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
+                 String(page.length()) + "\r\n\r\n" + page);
+  } else {
+    // Standard Captive Portal redirect so iPhone/Android auto-pop the config sheet
+    client.print("HTTP/1.1 302 Found\r\nLocation: http://192.168.4.1/\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+  }
+  client.flush();
+  client.stop();
+}
+
+void pollBootButton() {
+  if (digitalRead(BOOT_BTN_PIN) == LOW) {
+    if (gBootHoldStartMs == 0) {
+      gBootHoldStartMs = millis();
+    } else if (millis() - gBootHoldStartMs >= 5000 && !gPortalActive) {
+      gBootHoldStartMs = 0;
+      Serial.println("[BTN] BOOT held 5s -> entering SoftAP provisioning portal!");
+      startProvisioningPortal();
+    }
+  } else {
+    gBootHoldStartMs = 0;
+  }
+}
+
 // ================= Arduino Entry =================
 
 void setup() {
   setCpuFrequencyMhz(80);  // 80MHz lowers heat & power while keeping Wi-Fi + hardware RMT rock-solid
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, HIGH);  // OFF
+  pinMode(BOOT_BTN_PIN, INPUT_PULLUP);
 
   Serial.begin(115200);
   delay(800);
@@ -1637,7 +1949,7 @@ void setup() {
 
   loadConfig();
   printConfig();
-  Serial.println("Type 'help' in Serial Monitor to configure Wi-Fi / Server / Heartbeat / Cert.");
+  Serial.println("Type 'help' in Serial Monitor (or hold BOOT 5s for SoftAP web config).");
 
   rmtInit();
 #if ENABLE_IR_RX
@@ -1645,11 +1957,31 @@ void setup() {
   Serial.printf("[IR] Receiver ready on GPIO %d (on-demand in learn mode)\n", IR_RX_PIN);
 #endif
 
-  ensureWifi();
+  if (cfg.wifiSsid.length() == 0 || cfg.wifiSsid == "YOUR_WIFI_SSID") {
+    Serial.println("[WiFi] No Wi-Fi configured -> auto-starting SoftAP provisioning portal.");
+    startProvisioningPortal();
+  } else {
+    ensureWifi();
+  }
 }
 
 void loop() {
   pollSerialCli();
+  pollBootButton();
+
+  if (gPortalActive) {
+    pollPortalDns();
+    pollPortalHttp();
+    // Slow double-blink LED hint while in provisioning portal
+    static uint32_t lastBlink = 0;
+    if (millis() - lastBlink > 1500) {
+      lastBlink = millis();
+      blinkLed(1, 60, 0);
+    }
+    delay(2);
+    return;
+  }
+
   ensureWifi();
 
   if (WiFi.status() == WL_CONNECTED) {
