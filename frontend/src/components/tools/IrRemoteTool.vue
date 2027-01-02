@@ -1167,6 +1167,8 @@
                 :class="[`color-${btn.color || 'default'}`]"
                 :style="{ gridColumn: `span ${btn.span || 1}` }"
                 :title="btn.type === 'raw' ? `RAW ${btn.freqKhz || 38}kHz` : `${btn.protocol.toUpperCase()} ${btn.code}`"
+                @touchstart.prevent
+                @contextmenu.prevent
                 @pointerdown.prevent="startButtonHold(btn)"
                 @pointerup="stopButtonHold"
                 @pointerleave="stopButtonHold"
@@ -3217,6 +3219,12 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   overflow-x: hidden;
   touch-action: manipulation;
+}
+
+.ir-page button {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .ir-page button {
