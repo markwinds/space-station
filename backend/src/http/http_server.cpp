@@ -3,6 +3,7 @@
 #include "cert/certificate_service.hpp"
 #include "embedded_assets.hpp"
 #include "http/static_asset_utils.hpp"
+#include "ir/ir_presets.hpp"
 #include "logging/logger.hpp"
 #include "serial/serial_websocket.hpp"
 #include "serial/browser_serial_share_websocket.hpp"
@@ -4344,6 +4345,217 @@ void HttpServer::RegisterRoutes()
                 const auto signals = body.contains("signals") ? body["signals"] : nlohmann::json::array();
                 auto matches = ir_service_.MatchPresets(signals);
                 callback(JsonResponse({{"ok", true}, {"matches", std::move(matches)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/identify",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const std::string query = body.value("query", std::string{});
+                const std::string image_data_url = body.value("imageDataUrl", std::string{});
+                const std::string requested_profile_id = body.value("profileId", std::string{});
+                const bool use_ai = body.value("useAi", !image_data_url.empty() || !requested_profile_id.empty());
+
+                if (query.empty() && image_data_url.empty())
+                {
+                    callback(JsonResponse({{"ok", false}, {"message", "请输入型号/品牌，或上传空调/遥控器照片"}}, drogon::k400BadRequest));
+                    return;
+                }
+
+                // Pure local offline match when no image and AI not requested
+                if (!use_ai && image_data_url.empty())
+                {
+                    auto local = ir::IrPresetLibrary::MatchByQuery(query, 6);
+                    nlohmann::json arr = nlohmann::json::array();
+                    for (const auto& m : local) arr.push_back(m.ToJson());
+                    callback(JsonResponse({
+                        {"ok", true},
+                        {"mode", "local"},
+                        {"reason", arr.empty() ? "本地型号库未匹配，可配置 AI 模型后重试或直接按原装遥控器录入" : "已通过本地离线型号库匹配"},
+                        {"matches", std::move(arr)},
+                    }));
+                    return;
+                }
+
+                // Resolve AI profile (specified profileId or first available profile)
+                std::optional<nlohmann::json> stored_profile;
+                if (!requested_profile_id.empty())
+                {
+                    stored_profile = config_store_.LoadAiProfileSecret(requested_profile_id);
+                }
+                else
+                {
+                    const auto profiles = config_store_.LoadAiProfiles();
+                    if (profiles.is_array() && !profiles.empty())
+                    {
+                        const auto first_id = profiles[0].value("id", std::string{});
+                        if (!first_id.empty()) stored_profile = config_store_.LoadAiProfileSecret(first_id);
+                    }
+                }
+
+                if (!stored_profile.has_value())
+                {
+                    if (!query.empty() && image_data_url.empty())
+                    {
+                        auto local = ir::IrPresetLibrary::MatchByQuery(query, 6);
+                        nlohmann::json arr = nlohmann::json::array();
+                        for (const auto& m : local) arr.push_back(m.ToJson());
+                        callback(JsonResponse({
+                            {"ok", true},
+                            {"mode", "local"},
+                            {"reason", "未配置 AI 模型，已自动降级为本地离线型号库匹配"},
+                            {"matches", std::move(arr)},
+                        }));
+                        return;
+                    }
+                    callback(JsonResponse({{"ok", false}, {"message", "拍照识别需要先在「设置 → AI 模型」中配置一个支持视觉的模型"}}, drogon::k400BadRequest));
+                    return;
+                }
+
+                auto profile = ai::AiService::ProfileFromJson(*stored_profile);
+                profile.temperature = 0.1;
+                profile.max_tokens = 600;
+
+                std::ostringstream catalog;
+                for (const auto& p : ir::IrPresetLibrary::All())
+                {
+                    catalog << "- " << p.id << ": " << p.name << " [" << p.brand << ", " << p.category << ", proto=" << p.protocol << "]\n";
+                }
+
+                const std::string sys_prompt =
+                    "你是红外遥控器协议识别专家。请根据用户提供的电器/遥控器型号文字和/或照片（铭牌、遥控器正背面），"
+                    "识别出品牌、具体型号，并从下面支持的 presetId 列表中选出最可能的 1~3 个候选（按可能性从高到低排序）。\n"
+                    "支持的 presetId 列表：\n" + catalog.str() +
+                    "\n请严格只输出一个 JSON 对象，不要 markdown 代码块，格式如下：\n"
+                    "{\"brand\":\"识别出的品牌\",\"model\":\"识别出的型号\",\"reason\":\"一句话说明判断依据\",\"presetIds\":[\"preset_id_1\",\"preset_id_2\"]}";
+
+                nlohmann::json user_content = nlohmann::json::array();
+                std::string user_text = query.empty()
+                                            ? "请识别照片中的空调/电视/风扇或其遥控器型号，并推荐最匹配的红外协议 presetId。"
+                                            : ("用户输入型号/描述：" + query + "\n请结合输入信息（及照片如有）识别并推荐最匹配的 presetId。");
+                user_content.push_back({{"type", "text"}, {"text", user_text}});
+                if (!image_data_url.empty())
+                {
+                    user_content.push_back({
+                        {"type", "image_url"},
+                        {"image_url", {{"url", image_data_url}}},
+                    });
+                }
+
+                nlohmann::json req_body = {
+                    {"model", profile.model},
+                    {"stream", true},
+                    {"temperature", 0.1},
+                    {"max_tokens", 600},
+                    {"messages", nlohmann::json::array({
+                        {{"role", "system"}, {"content", sys_prompt}},
+                        {{"role", "user"}, {"content", std::move(user_content)}},
+                    })},
+                };
+
+                auto cb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(callback));
+                const bool started = ai_service_.RunAsync([this, profile = std::move(profile), req_body = std::move(req_body), query, cb]() {
+                    std::string full_text;
+                    std::string err_msg;
+                    ai::AiStreamCallbacks cbs;
+                    cbs.emit = [&](const std::string& ev, const nlohmann::json& payload) -> bool {
+                        if (ev == "delta" && payload.contains("content") && payload["content"].is_string())
+                        {
+                            full_text += payload["content"].get<std::string>();
+                        }
+                        else if (ev == "error")
+                        {
+                            err_msg = payload.value("message", std::string{"AI 识别请求失败"});
+                        }
+                        return true;
+                    };
+                    ai_service_.StreamChat(profile, req_body, cbs);
+
+                    if (!err_msg.empty() && full_text.empty())
+                    {
+                        (*cb)(JsonResponse({{"ok", false}, {"message", err_msg}}, drogon::k502BadGateway));
+                        return;
+                    }
+
+                    nlohmann::json parsed;
+                    const auto lb = full_text.find('{');
+                    const auto rb = full_text.rfind('}');
+                    if (lb != std::string::npos && rb != std::string::npos && rb > lb)
+                    {
+                        parsed = nlohmann::json::parse(full_text.substr(lb, rb - lb + 1), nullptr, false);
+                    }
+
+                    std::string brand;
+                    std::string model;
+                    std::string reason;
+                    nlohmann::json matches_arr = nlohmann::json::array();
+
+                    if (parsed.is_object())
+                    {
+                        brand = parsed.value("brand", std::string{});
+                        model = parsed.value("model", std::string{});
+                        reason = parsed.value("reason", std::string{});
+                        if (parsed.contains("presetIds") && parsed["presetIds"].is_array())
+                        {
+                            int rank = 0;
+                            for (const auto& pid : parsed["presetIds"])
+                            {
+                                if (!pid.is_string()) continue;
+                                if (const auto* preset = ir::IrPresetLibrary::FindById(pid.get<std::string>()))
+                                {
+                                    ir::PresetMatchResult r;
+                                    r.preset = preset;
+                                    r.score = 200 - rank * 20;
+                                    r.exact_hits = rank == 0 ? 1 : 0;
+                                    r.address_hits = 1;
+                                    r.total_signals = 1;
+                                    if (!model.empty()) r.matched_keys.push_back("AI 识别: " + brand + " " + model);
+                                    else if (!brand.empty()) r.matched_keys.push_back("AI 识别: " + brand);
+                                    matches_arr.push_back(r.ToJson());
+                                    ++rank;
+                                }
+                            }
+                        }
+                    }
+
+                    if (matches_arr.empty())
+                    {
+                        const std::string fallback_q = brand + " " + model + " " + query;
+                        for (const auto& m : ir::IrPresetLibrary::MatchByQuery(fallback_q, 4))
+                        {
+                            matches_arr.push_back(m.ToJson());
+                        }
+                    }
+
+                    if (reason.empty())
+                    {
+                        reason = matches_arr.empty() ? "AI 未能匹配到内置红外方案，建议直接按原装遥控器录入" : "AI 已完成识别";
+                    }
+
+                    (*cb)(JsonResponse({
+                        {"ok", true},
+                        {"mode", "ai"},
+                        {"brand", brand},
+                        {"model", model},
+                        {"reason", reason},
+                        {"matches", std::move(matches_arr)},
+                    }));
+                });
+
+                if (!started)
+                {
+                    (*cb)(JsonResponse({{"ok", false}, {"message", "AI 识别任务队列繁忙，请稍后再试"}}, drogon::k503ServiceUnavailable));
+                }
             }
             catch (const std::exception& error)
             {

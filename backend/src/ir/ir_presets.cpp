@@ -730,4 +730,148 @@ std::vector<PresetMatchResult> IrPresetLibrary::Match(
     if (results.size() > max_results) results.resize(max_results);
     return results;
 }
+
+std::vector<PresetMatchResult> IrPresetLibrary::MatchByQuery(const std::string& query, size_t max_results)
+{
+    const auto q = ToUpper(query);
+    if (q.empty()) return {};
+
+    // Known real-world remote/AC model prefixes -> preset IDs + bonus score
+    struct ModelHint
+    {
+        const char* keyword;
+        const char* preset_id;
+        int bonus;
+        const char* note;
+    };
+    static const ModelHint kHints[] = {
+        {"YAP0F", "preset_ac_gree_yap0f", 220, "格力 YAP0F 系列 (128位)"},
+        {"YAP1F", "preset_ac_gree_yap0f", 220, "格力 YAP1F 系列 (128位)"},
+        {"YAW1F", "preset_ac_gree_std", 220, "格力 YAW1F 系列 (64位)"},
+        {"YBOFB", "preset_ac_gree_std", 220, "格力 YBOFB 系列 (64位)"},
+        {"YB1F", "preset_ac_gree_std", 200, "格力 YB1F 系列 (64位)"},
+        {"YT1F", "preset_ac_gree_std", 200, "格力 YT1F 系列 (64位)"},
+        {"KFR-35GW", "preset_ac_gree_yap0f", 60, "常见挂机空调型号"},
+        {"R51M", "preset_ac_coolix", 220, "美的 R51M (Coolix)"},
+        {"R51D", "preset_ac_coolix", 220, "美的 R51D (Coolix)"},
+        {"RG57", "preset_ac_midea", 220, "美的 RG57 系列"},
+        {"RG10", "preset_ac_midea", 220, "美的 RG10 系列"},
+        {"RN02", "preset_ac_midea", 200, "美的 RN02 系列"},
+        {"华凌", "preset_ac_coolix", 180, "华凌空调 (美的系)"},
+        {"华凌", "preset_ac_midea", 170, "华凌空调 (美的系)"},
+        {"ARC433", "preset_ac_daikin", 220, "大金 ARC433 系列"},
+        {"ARC480", "preset_ac_daikin", 220, "大金 ARC480 系列"},
+        {"ARC470", "preset_ac_daikin", 220, "大金 ARC470 系列"},
+        {"YR-M", "preset_ac_haier", 220, "海尔 YR-M 系列"},
+        {"YR-H", "preset_ac_haier", 220, "海尔 YR-H 系列"},
+        {"YR-W", "preset_ac_haier", 220, "海尔 YR-W 系列"},
+        {"A75C", "preset_ac_panasonic", 220, "松下 A75C 系列"},
+        {"CWA75C", "preset_ac_panasonic", 220, "松下 CWA75C 系列"},
+        {"GYKQ", "preset_ac_tcl", 220, "TCL GYKQ 系列"},
+        {"KM09", "preset_ac_mitsubishi", 220, "三菱电机 KM09 系列"},
+        {"MP04", "preset_ac_mitsubishi", 220, "三菱电机 MP04 系列"},
+        {"RKT502", "preset_ac_mitsubishi_heavy", 220, "三菱重工 RKT502 系列"},
+        {"RAR-", "preset_ac_hitachi", 220, "日立 RAR 系列"},
+        {"WH-", "preset_ac_toshiba", 200, "东芝 WH 系列"},
+        {"AR-R", "preset_ac_fujitsu", 220, "富士通 AR-R 系列"},
+        {"KK-Y", "preset_tv_konka_02", 240, "康佳 KK-Y 16位电视遥控器"},
+        {"EN2B", "preset_tv_hisense", 220, "海信 EN2B 电视遥控器"},
+        {"CN3A", "preset_tv_hisense", 220, "海信 CN3A 电视遥控器"},
+        {"BN59", "preset_tv_samsung", 220, "三星 BN59 电视遥控器"},
+        {"AKB", "preset_tv_lg", 220, "LG AKB 电视遥控器"},
+        {"RM-ED", "preset_tv_sony", 220, "索尼 RM-ED 电视遥控器"},
+        {"RMF-", "preset_tv_sony", 220, "索尼 RMF 电视遥控器"},
+        {"RC802", "preset_tv_tcl", 220, "TCL RC802 电视遥控器"},
+        {"YK-84", "preset_tv_skyworth", 220, "创维 YK-84 电视遥控器"},
+    };
+
+    std::vector<PresetMatchResult> results;
+    for (const auto& preset : All())
+    {
+        int score = 0;
+        std::vector<std::string> matched_keys;
+
+        const auto name_u = ToUpper(preset.name);
+        const auto brand_u = ToUpper(preset.brand);
+        const auto proto_u = ToUpper(preset.protocol);
+        const auto model_u = ToUpper(preset.model);
+
+        for (const auto& h : kHints)
+        {
+            if (preset.id == h.preset_id && q.find(ToUpper(h.keyword)) != std::string::npos)
+            {
+                score += h.bonus;
+                matched_keys.push_back(h.note);
+            }
+        }
+
+        // Token matching against name / brand / protocol / model
+        std::istringstream iss(q);
+        std::string tok;
+        while (iss >> tok)
+        {
+            if (tok.size() < 2) continue;
+            if (brand_u.find(tok) != std::string::npos)
+            {
+                score += 100;
+                if (matched_keys.empty()) matched_keys.push_back("品牌匹配: " + preset.brand);
+            }
+            else if (name_u.find(tok) != std::string::npos)
+            {
+                score += 90;
+                if (matched_keys.empty()) matched_keys.push_back("名称匹配");
+            }
+            else if (proto_u == tok || (!model_u.empty() && model_u == tok))
+            {
+                score += 110;
+                matched_keys.push_back("协议匹配: " + proto_u);
+            }
+        }
+
+        // Also support substring check without spaces (e.g. "格力空调" or "康佳电视")
+        if (score == 0)
+        {
+            auto containsEither = [&](const std::string& field) {
+                return !field.empty() && (field.find(q) != std::string::npos || q.find(field) != std::string::npos);
+            };
+            if (containsEither(brand_u) || containsEither(name_u) || containsEither(proto_u))
+            {
+                score += 80;
+                matched_keys.push_back("关键词匹配");
+            }
+        }
+
+        // Category hints ("电视" / "TV" / "空调" / "风扇" / "机顶盒")
+        if (score > 0)
+        {
+            const bool mentions_tv = (q.find("电视") != std::string::npos || q.find("TV") != std::string::npos);
+            const bool mentions_ac = (q.find("空调") != std::string::npos || q.find("AC") != std::string::npos || q.find("KFR") != std::string::npos);
+            const bool mentions_fan = (q.find("风扇") != std::string::npos || q.find("FAN") != std::string::npos);
+            if (mentions_tv && preset.category == "tv") score += 40;
+            if (mentions_ac && preset.category == "ac") score += 40;
+            if (mentions_fan && preset.category == "fan") score += 40;
+            if (mentions_tv && preset.category == "ac") score -= 30;
+            if (mentions_ac && preset.category == "tv") score -= 30;
+
+            if (score > 0)
+            {
+                PresetMatchResult r;
+                r.preset = &preset;
+                r.score = score;
+                r.exact_hits = score >= 180 ? 1 : 0;
+                r.address_hits = 1;
+                r.total_signals = 1;
+                r.matched_keys = std::move(matched_keys);
+                results.push_back(std::move(r));
+            }
+        }
+    }
+
+    std::sort(results.begin(), results.end(), [](const PresetMatchResult& a, const PresetMatchResult& b) {
+        if (a.score != b.score) return a.score > b.score;
+        return a.preset->name < b.preset->name;
+    });
+    if (results.size() > max_results) results.resize(max_results);
+    return results;
+}
 } // namespace spacestation::ir

@@ -9,26 +9,114 @@
         <div class="subview-title">🎯 智能录入新遥控器</div>
       </div>
 
-      <!-- Listening Hero -->
-      <div class="wizard-hero" :class="{ active: wizardListening }">
-        <div class="wizard-pulse-wrap">
-          <span class="wizard-pulse-ring" />
-          <span class="wizard-pulse-core">📡</span>
-        </div>
-        <div class="wizard-hero-text">
-          <div class="wizard-hero-title">
-            {{ wizardListening ? "正在聆听红外信号…" : "未连接可用接收设备" }}
-          </div>
-          <div class="wizard-hero-sub">
-            对着 ESP32 按原装遥控器<strong>任意 1~3 个键</strong>，自动识别品牌并匹配整套遥控器
-          </div>
-        </div>
+      <!-- Mode Switcher: IR Remote Capture vs Photo / Model Lookup -->
+      <div class="seg-2 wizard-mode-seg">
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: wizardMode === 'ir' }"
+          @click="switchWizardMode('ir')"
+        >
+          📡 按遥控器录入
+        </button>
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: wizardMode === 'model' }"
+          @click="switchWizardMode('model')"
+        >
+          📷 拍照 / 输型号
+        </button>
       </div>
+
+      <!-- ===== Mode A: IR Remote Capture ===== -->
+      <template v-if="wizardMode === 'ir'">
+        <!-- Listening Hero -->
+        <div class="wizard-hero" :class="{ active: wizardListening }">
+          <div class="wizard-pulse-wrap">
+            <span class="wizard-pulse-ring" />
+            <span class="wizard-pulse-core">📡</span>
+          </div>
+          <div class="wizard-hero-text">
+            <div class="wizard-hero-title">
+              {{ wizardListening ? "正在聆听红外信号…" : "未连接可用接收设备" }}
+            </div>
+            <div class="wizard-hero-sub">
+              对着 ESP32 按原装遥控器<strong>任意 1~3 个键</strong>，自动识别品牌并匹配整套遥控器
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- ===== Mode B: Model / Photo Smart Identify ===== -->
+      <template v-else>
+        <div class="model-id-box">
+          <div class="field">
+            <label class="field-label">输入空调 / 电视 / 遥控器型号或品牌</label>
+            <n-input
+              v-model:value="idQuery"
+              clearable
+              placeholder="例如：YAP0F20、格力 KFR-35GW、美的 RG57、康佳 KK-Y"
+              @keyup.enter="handleRunIdentify"
+            />
+          </div>
+
+          <div class="field">
+            <label class="field-label">上传铭牌或遥控器照片（可选，需配置支持视觉的 AI 模型）</label>
+            <input
+              ref="idPhotoInputRef"
+              type="file"
+              accept="image/*"
+              style="display: none"
+              @change="handleIdPhotoSelected"
+            />
+            <div v-if="idPhotoPreview" class="id-photo-preview-wrap">
+              <img :src="idPhotoPreview" alt="预览" class="id-photo-preview" />
+              <n-button size="tiny" quaternary type="error" @click="clearIdPhoto">移除照片</n-button>
+            </div>
+            <div v-else class="id-photo-trigger" @click="triggerIdPhotoSelect">
+              <span>📷</span>
+              <span>点击拍照或从相册选择照片（自动压缩上传）</span>
+            </div>
+          </div>
+
+          <div class="id-ai-row">
+            <template v-if="aiProfiles.length > 0">
+              <n-checkbox v-model:checked="idUseAi" size="small">使用 AI 智能识别</n-checkbox>
+              <n-select
+                v-if="idUseAi"
+                v-model:value="idProfileId"
+                size="tiny"
+                style="width: 170px"
+                :options="aiProfiles.map((p) => ({ label: p.name || p.model, value: p.id }))"
+              />
+            </template>
+            <span v-else class="id-ai-hint">
+              未配置 AI 模型，当前使用纯本地离线型号库（可在「设置 → AI」配置模型开启拍照识图）
+            </span>
+          </div>
+
+          <n-button
+            block
+            type="primary"
+            :loading="idRunning"
+            :disabled="!idQuery.trim() && !idPhotoPreview"
+            @click="handleRunIdentify"
+          >
+            🔍 开始识别并匹配遥控器
+          </n-button>
+
+          <div v-if="idReason" class="id-reason-bar">
+            <span class="id-mode-badge">{{ idResultMode === "ai" ? "AI 识别" : "本地型号库" }}</span>
+            <span>{{ idReason }}</span>
+          </div>
+        </div>
+      </template>
 
       <!-- Receiver Device & Target Binding Row -->
       <div class="wizard-config-bar">
         <div class="wizard-cfg-item">
-          <span class="wizard-cfg-label">接收设备</span>
+          <span class="wizard-cfg-label">{{ wizardMode === "ir" ? "接收/试发设备" : "试发/绑定设备" }}</span>
           <n-select
             v-if="onlineDevices.length > 0"
             v-model:value="wizardDeviceId"
@@ -44,8 +132,8 @@
         </n-checkbox>
       </div>
 
-      <!-- Captured Signals Strip -->
-      <div class="wizard-section">
+      <!-- Captured Signals Strip (IR Mode Only) -->
+      <div v-if="wizardMode === 'ir'" class="wizard-section">
         <div class="wizard-section-head">
           <span class="wizard-section-title">
             已采集按键 ({{ wizardCaptures.length }})
@@ -88,7 +176,7 @@
       </div>
 
       <!-- Smart Match Candidates -->
-      <div v-if="wizardCaptures.length > 0" class="wizard-section">
+      <div v-if="wizardCaptures.length > 0 || (wizardMode === 'model' && (wizardMatches.length > 0 || idReason))" class="wizard-section">
         <div class="wizard-section-head">
           <span class="wizard-section-title">
             智能匹配候选
@@ -176,16 +264,26 @@
         </div>
 
         <!-- Zero Matches Fallback -->
-        <div v-else-if="!wizardMatching" class="wizard-nomatch-card">
-          <div class="wizard-nomatch-title">暂未在离线码库中匹配到现成型号</div>
+        <div v-else-if="!wizardMatching && !idRunning" class="wizard-nomatch-card">
+          <div class="wizard-nomatch-title">暂未匹配到现成型号</div>
           <div class="wizard-nomatch-sub">
-            可能是小众品牌或非标编码。你可以清空重试，或直接将已采集的 {{ wizardCaptures.length }} 个按键转为自定义遥控器，后续逐键补录即可。
+            <template v-if="wizardMode === 'ir'">
+              可能是小众品牌或非标编码。你可以清空重试，或直接将已采集的 {{ wizardCaptures.length }} 个按键转为自定义遥控器，后续逐键补录即可。
+            </template>
+            <template v-else>
+              未找到对应预置方案。建议切回「📡 按遥控器录入」直接抓包识别，或换个关键词/更清晰的照片重试。
+            </template>
           </div>
           <div class="wizard-nomatch-actions">
-            <n-button secondary @click="resetWizardSession">清空重试</n-button>
-            <n-button type="primary" :loading="wizardConverting" @click="handleWizardConvertCustom">
-              转为自定义遥控器（带入 {{ wizardCaptures.length }} 键）
-            </n-button>
+            <template v-if="wizardMode === 'ir'">
+              <n-button secondary @click="resetWizardSession">清空重试</n-button>
+              <n-button type="primary" :loading="wizardConverting" @click="handleWizardConvertCustom">
+                转为自定义遥控器（带入 {{ wizardCaptures.length }} 键）
+              </n-button>
+            </template>
+            <template v-else>
+              <n-button type="primary" secondary @click="switchWizardMode('ir')">切到按遥控器录入</n-button>
+            </template>
           </div>
         </div>
       </div>
@@ -774,8 +872,8 @@
               </div>
             </div>
           </div>
-          <n-button block type="primary" :disabled="onlineDevices.length === 0" @click="openWizardView()">
-            {{ onlineDevices.length > 0 ? "开始录入遥控器" : "请先上线一台带接收头的 ESP32" }}
+          <n-button block type="primary" @click="openWizardView()">
+            开始录入 / 拍照识别遥控器
           </n-button>
         </div>
 
@@ -1031,7 +1129,9 @@ import {
   deleteIrDevice,
   deleteIrTemplate,
   deleteIrTemplateButton,
+  fetchAiProfiles,
   fetchIrState,
+  identifyIrByModelOrImage,
   matchIrPresets,
   quickBuildIrRemote,
   renameIrDevice,
@@ -1042,6 +1142,7 @@ import {
   setIrLearnMode,
   triggerIrOta,
   uploadIrFirmwarePackage,
+  type AiProfile,
   type IrAcFan,
   type IrAcMode,
   type IrAcState,
@@ -1079,6 +1180,7 @@ const sending = ref(false);
 const savingOrder = ref(false);
 
 // --- Smart Enrollment Wizard State ---
+const wizardMode = ref<"ir" | "model">("ir");
 const wizardDeviceId = ref<string>("");
 const wizardListening = ref<boolean>(false);
 const wizardAutoBind = ref<boolean>(true);
@@ -1088,6 +1190,17 @@ const wizardMatching = ref<boolean>(false);
 const wizardShowRaw = ref<boolean>(false);
 const wizardBuildingId = ref<string>("");
 const wizardConverting = ref<boolean>(false);
+
+// --- Model / Photo Identification State ---
+const aiProfiles = ref<AiProfile[]>([]);
+const idQuery = ref<string>("");
+const idPhotoPreview = ref<string>("");
+const idPhotoInputRef = ref<HTMLInputElement | null>(null);
+const idUseAi = ref<boolean>(false);
+const idProfileId = ref<string>("");
+const idRunning = ref<boolean>(false);
+const idReason = ref<string>("");
+const idResultMode = ref<"local" | "ai">("local");
 
 // --- Single-Key Capture State inside addBtn ---
 const btnCapturing = ref<boolean>(false);
@@ -1661,7 +1774,7 @@ async function closeSubView() {
   subView.value = null;
 }
 
-async function openWizardView() {
+async function openWizardView(initialMode?: "ir" | "model") {
   const targetDev =
     (activeDevice.value?.online ? activeDevice.value.deviceId : "") ||
     onlineDevices.value[0]?.deviceId ||
@@ -1671,9 +1784,23 @@ async function openWizardView() {
   wizardMatches.value = [];
   wizardShowRaw.value = false;
   wizardAutoBind.value = !!activeDevice.value;
+  idQuery.value = "";
+  idPhotoPreview.value = "";
+  idReason.value = "";
+  wizardMode.value = initialMode || (targetDev ? "ir" : "model");
   subView.value = "wizard";
 
-  if (targetDev) {
+  // Load configured AI profiles silently for optional vision/model identification
+  void fetchAiProfiles()
+    .then((list) => {
+      aiProfiles.value = list || [];
+      if (aiProfiles.value.length > 0 && !idProfileId.value) {
+        idProfileId.value = aiProfiles.value[0].id;
+      }
+    })
+    .catch(() => {});
+
+  if (wizardMode.value === "ir" && targetDev) {
     try {
       await setIrLearnMode(targetDev, true);
       wizardListening.value = true;
@@ -1683,6 +1810,96 @@ async function openWizardView() {
     }
   } else {
     wizardListening.value = false;
+  }
+}
+
+async function switchWizardMode(mode: "ir" | "model") {
+  if (wizardMode.value === mode) return;
+  wizardMode.value = mode;
+  wizardMatches.value = [];
+  idReason.value = "";
+  if (mode === "ir") {
+    if (wizardDeviceId.value) {
+      try {
+        await setIrLearnMode(wizardDeviceId.value, true);
+        wizardListening.value = true;
+      } catch {
+        wizardListening.value = false;
+      }
+    }
+  } else {
+    if (wizardListening.value && wizardDeviceId.value) {
+      wizardListening.value = false;
+      try {
+        await setIrLearnMode(wizardDeviceId.value, false);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function triggerIdPhotoSelect() {
+  idPhotoInputRef.value?.click();
+}
+
+function clearIdPhoto() {
+  idPhotoPreview.value = "";
+}
+
+function handleIdPhotoSelected(ev: Event) {
+  const input = ev.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1024;
+      let w = img.width;
+      let h = img.height;
+      if (w > maxDim || h > maxDim) {
+        const scale = maxDim / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, w, h);
+        idPhotoPreview.value = canvas.toDataURL("image/jpeg", 0.82);
+        if (aiProfiles.value.length > 0) idUseAi.value = true;
+      }
+    };
+    img.src = String(reader.result || "");
+  };
+  reader.readAsDataURL(file);
+}
+
+async function handleRunIdentify() {
+  const q = idQuery.value.trim();
+  const img = idPhotoPreview.value;
+  if (!q && !img) return;
+  idRunning.value = true;
+  idReason.value = "";
+  try {
+    const wantAi = !!img || (idUseAi.value && aiProfiles.value.length > 0);
+    const res = await identifyIrByModelOrImage({
+      query: q,
+      imageDataUrl: img || undefined,
+      profileId: wantAi ? idProfileId.value : undefined,
+      useAi: wantAi,
+    });
+    idResultMode.value = res.mode;
+    idReason.value = res.reason || "";
+    wizardMatches.value = res.matches || [];
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "识别失败");
+  } finally {
+    idRunning.value = false;
   }
 }
 
@@ -3878,5 +4095,84 @@ onBeforeUnmount(() => {
 .cli-input-row {
   display: flex;
   gap: 8px;
+}
+
+/* ==================== Model / Photo Identification ==================== */
+.wizard-mode-seg {
+  margin-bottom: 12px;
+}
+
+.model-id-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.id-photo-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 12px;
+  border-radius: 12px;
+  border: 1px dashed rgba(37, 99, 235, 0.4);
+  background: rgba(37, 99, 235, 0.05);
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.id-photo-preview-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.id-photo-preview {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.id-ai-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.id-ai-hint {
+  font-size: 11px;
+  opacity: 0.72;
+  line-height: 1.45;
+}
+
+.id-reason-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.1);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.id-mode-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #10b981;
+  color: #fff;
 }
 </style>

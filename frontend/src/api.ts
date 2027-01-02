@@ -3096,6 +3096,27 @@ export async function matchIrPresets(signals: IrCapturePayload[]): Promise<{
   }
 }
 
+export async function identifyIrByModelOrImage(payload: {
+  query?: string;
+  imageDataUrl?: string;
+  profileId?: string;
+  useAi?: boolean;
+}): Promise<{
+  ok: boolean;
+  mode: "local" | "ai";
+  brand?: string;
+  model?: string;
+  reason?: string;
+  matches: IrPresetMatch[];
+}> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/identify", payload, { timeout: 60000 });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "识别型号失败"));
+  }
+}
+
 export async function quickBuildIrRemote(payload: {
   presetId: string;
   deviceId?: string;

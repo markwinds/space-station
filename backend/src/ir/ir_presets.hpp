@@ -64,5 +64,6 @@ class IrPresetLibrary
     static const std::vector<IrPreset>& All();
     static const IrPreset* FindById(const std::string& id);
     static std::vector<PresetMatchResult> Match(const std::vector<CapturedSignalInput>& signals, size_t max_results = 6);
+    static std::vector<PresetMatchResult> MatchByQuery(const std::string& query, size_t max_results = 6);
 };
 } // namespace spacestation::ir
