@@ -58,6 +58,8 @@ class HttpServer
 
   private:
     void RegisterRoutes();
+    nlohmann::json ExecuteIrAction(const nlohmann::json& action);
+    nlohmann::json ExecuteIrScene(const std::string& scene_id);
     nlohmann::json BuildRuntimeStatusJson(const AppConfig& saved_config) const;
     void HandleStaticAsset(const drogon::HttpRequestPtr& req,
                            const std::string& request_path,

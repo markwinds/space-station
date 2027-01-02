@@ -2952,6 +2952,43 @@ export interface IrOtaStatusEvent {
   message: string;
 }
 
+export interface IrSceneAction {
+  bindingId?: string;
+  deviceId?: string;
+  label: string;
+  type: "ac" | "key" | "raw";
+  protocol: string;
+  state?: Partial<IrAcState>;
+  code?: string;
+  bits?: number;
+  freqKhz?: number;
+  timings?: number[];
+}
+
+export interface IrScene {
+  id: string;
+  name: string;
+  icon: string;
+  actions: IrSceneAction[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IrSchedule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: "once" | "daily" | "weekdays" | "weekends";
+  timeHhmm: string;
+  tzOffsetMin: number;
+  targetType: "scene" | "ac" | "action";
+  target: Record<string, unknown>;
+  lastRunAt: string;
+  nextRunAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export async function fetchIrState(limit = 80): Promise<{
   ok: boolean;
   devices: IrDeviceInfo[];
@@ -2959,6 +2996,8 @@ export async function fetchIrState(limit = 80): Promise<{
   bindings: IrDeviceBinding[];
   logs: IrLogEntry[];
   firmware?: IrFirmwareInfo;
+  scenes?: IrScene[];
+  schedules?: IrSchedule[];
 }> {
   try {
     const { data } = await axios.get("/api/tools/ir/state", { params: { limit } });
@@ -3188,6 +3227,74 @@ export async function triggerIrOta(deviceId: string, onlyIfNewer = false): Promi
     return data;
   } catch (error) {
     throw new Error(extractAxiosErrorMessage(error, "触发 OTA 升级失败"));
+  }
+}
+
+export async function createIrScene(payload: {
+  name: string;
+  icon?: string;
+  actions: IrSceneAction[];
+}): Promise<{ ok: boolean; scene: IrScene }> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/scenes", payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "创建场景失败"));
+  }
+}
+
+export async function deleteIrScene(id: string): Promise<void> {
+  try {
+    await axios.delete(`/api/tools/ir/scenes/${encodeURIComponent(id)}`);
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除场景失败"));
+  }
+}
+
+export async function runIrScene(id: string): Promise<{ ok: boolean; name?: string; actionCount?: number }> {
+  try {
+    const { data } = await axios.post(`/api/tools/ir/scenes/${encodeURIComponent(id)}/run`);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "执行场景失败"));
+  }
+}
+
+export async function createIrSchedule(payload: {
+  name: string;
+  kind: "once" | "daily" | "weekdays" | "weekends";
+  delayMinutes?: number;
+  timeHhmm?: string;
+  tzOffsetMin?: number;
+  targetType: "scene" | "ac" | "action";
+  target: Record<string, unknown>;
+  enabled?: boolean;
+}): Promise<{ ok: boolean; schedule: IrSchedule }> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/schedules", payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "创建定时任务失败"));
+  }
+}
+
+export async function updateIrSchedule(
+  id: string,
+  payload: { enabled: boolean },
+): Promise<{ ok: boolean; schedule: IrSchedule }> {
+  try {
+    const { data } = await axios.put(`/api/tools/ir/schedules/${encodeURIComponent(id)}`, payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "更新定时任务失败"));
+  }
+}
+
+export async function deleteIrSchedule(id: string): Promise<void> {
+  try {
+    await axios.delete(`/api/tools/ir/schedules/${encodeURIComponent(id)}`);
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "删除定时任务失败"));
   }
 }
 

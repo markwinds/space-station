@@ -80,6 +80,20 @@ class IrService
     std::filesystem::path GetFirmwareBinaryPath() const;
     static int CompareVersions(const std::string& a, const std::string& b);
 
+    // --- One-Tap Scenes ---
+    nlohmann::json ListScenes() const;
+    nlohmann::json GetScene(const std::string& id) const;
+    nlohmann::json CreateScene(const nlohmann::json& payload);
+    nlohmann::json UpdateScene(const std::string& id, const nlohmann::json& payload);
+    void DeleteScene(const std::string& id);
+
+    // --- Cloud Schedules (Countdown / Recurring) ---
+    nlohmann::json ListSchedules() const;
+    nlohmann::json CreateSchedule(const nlohmann::json& payload);
+    nlohmann::json UpdateSchedule(const std::string& id, const nlohmann::json& payload);
+    void DeleteSchedule(const std::string& id);
+    std::vector<nlohmann::json> CollectDueSchedulesAndAdvance();
+
   private:
     void OpenAndMigrateLocked();
     void SeedBuiltinTemplatesLocked();

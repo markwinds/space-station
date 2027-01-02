@@ -306,6 +306,28 @@ void IrService::OpenAndMigrateLocked()
             payload_json TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS ir_scenes (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT '⚡',
+            actions_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ir_schedules (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            kind TEXT NOT NULL,
+            time_hhmm TEXT NOT NULL DEFAULT '',
+            tz_offset_min INTEGER NOT NULL DEFAULT 480,
+            target_type TEXT NOT NULL,
+            target_json TEXT NOT NULL DEFAULT '{}',
+            last_run_at TEXT NOT NULL DEFAULT '',
+            next_run_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         PRAGMA user_version = 3;
     )SQL");
 }
@@ -1302,5 +1324,422 @@ nlohmann::json IrService::SetFirmwareAutoUpgrade(bool enabled)
     }
     EmitEvent({{"type", "firmware_changed"}, {"firmware", meta}});
     return meta;
+}
+
+// --- One-Tap Scenes ---
+
+namespace
+{
+std::string FormatUtcTimePoint(std::time_t t)
+{
+    std::tm utc_tm{};
+#if defined(_WIN32)
+    gmtime_s(&utc_tm, &t);
+#else
+    gmtime_r(&t, &utc_tm);
+#endif
+    std::ostringstream oss;
+    oss << std::put_time(&utc_tm, "%Y-%m-%dT%H:%M:%SZ");
+    return oss.str();
+}
+
+// Compute the next UTC run timestamp for recurring schedules ("daily" | "weekdays" | "weekends")
+std::string ComputeNextRecurringRunUtc(const std::string& kind, const std::string& time_hhmm, int tz_offset_min, std::time_t after_utc)
+{
+    int hour = 0;
+    int minute = 0;
+    if (time_hhmm.size() < 4) return "";
+    const auto colon = time_hhmm.find(':');
+    if (colon == std::string::npos) return "";
+    try
+    {
+        hour = std::stoi(time_hhmm.substr(0, colon));
+        minute = std::stoi(time_hhmm.substr(colon + 1));
+    }
+    catch (...)
+    {
+        return "";
+    }
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return "";
+
+    const std::time_t offset_sec = static_cast<std::time_t>(tz_offset_min) * 60;
+    const std::time_t local_now = after_utc + offset_sec;
+    std::tm local_tm{};
+#if defined(_WIN32)
+    gmtime_s(&local_tm, &local_now);
+#else
+    gmtime_r(&local_now, &local_tm);
+#endif
+    // Start of local today (00:00:00 in local time represented as UTC epoch + offset)
+    const int sec_today = local_tm.tm_hour * 3600 + local_tm.tm_min * 60 + local_tm.tm_sec;
+    const std::time_t local_midnight = local_now - sec_today;
+    const int target_sec = hour * 3600 + minute * 60;
+
+    for (int day = 0; day <= 8; ++day)
+    {
+        const std::time_t cand_local = local_midnight + static_cast<std::time_t>(day) * 86400 + target_sec;
+        if (cand_local <= local_now) continue;
+        std::tm ctm{};
+#if defined(_WIN32)
+        gmtime_s(&ctm, &cand_local);
+#else
+        gmtime_r(&cand_local, &ctm);
+#endif
+        const int wday = ctm.tm_wday; // 0=Sun, 1=Mon..5=Fri, 6=Sat
+        const bool ok = (kind == "daily") ||
+                        (kind == "weekdays" && wday >= 1 && wday <= 5) ||
+                        (kind == "weekends" && (wday == 0 || wday == 6));
+        if (ok)
+        {
+            return FormatUtcTimePoint(cand_local - offset_sec);
+        }
+    }
+    return "";
+}
+
+nlohmann::json RowToSceneJson(sqlite3_stmt* stmt)
+{
+    auto actions = ParseJsonOrDefault(SafeColumnText(stmt, 3), nlohmann::json::array());
+    if (!actions.is_array()) actions = nlohmann::json::array();
+    return {
+        {"id", SafeColumnText(stmt, 0)},
+        {"name", SafeColumnText(stmt, 1)},
+        {"icon", SafeColumnText(stmt, 2)},
+        {"actions", std::move(actions)},
+        {"createdAt", SafeColumnText(stmt, 4)},
+        {"updatedAt", SafeColumnText(stmt, 5)},
+    };
+}
+
+nlohmann::json RowToScheduleJson(sqlite3_stmt* stmt)
+{
+    auto target = ParseJsonOrDefault(SafeColumnText(stmt, 7), nlohmann::json::object());
+    if (!target.is_object()) target = nlohmann::json::object();
+    return {
+        {"id", SafeColumnText(stmt, 0)},
+        {"name", SafeColumnText(stmt, 1)},
+        {"enabled", sqlite3_column_int(stmt, 2) != 0},
+        {"kind", SafeColumnText(stmt, 3)},
+        {"timeHhmm", SafeColumnText(stmt, 4)},
+        {"tzOffsetMin", sqlite3_column_int(stmt, 5)},
+        {"targetType", SafeColumnText(stmt, 6)},
+        {"target", std::move(target)},
+        {"lastRunAt", SafeColumnText(stmt, 8)},
+        {"nextRunAt", SafeColumnText(stmt, 9)},
+        {"createdAt", SafeColumnText(stmt, 10)},
+        {"updatedAt", SafeColumnText(stmt, 11)},
+    };
+}
+} // namespace
+
+nlohmann::json IrService::ListScenes() const
+{
+    std::lock_guard lock(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    const char* sql = "SELECT id, name, icon, actions_json, created_at, updated_at FROM ir_scenes ORDER BY created_at ASC;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        while (sqlite3_step(stmt) == SQLITE_ROW) arr.push_back(RowToSceneJson(stmt));
+        sqlite3_finalize(stmt);
+    }
+    return arr;
+}
+
+nlohmann::json IrService::GetScene(const std::string& id) const
+{
+    std::lock_guard lock(mutex_);
+    const char* sql = "SELECT id, name, icon, actions_json, created_at, updated_at FROM ir_scenes WHERE id = ?1;";
+    sqlite3_stmt* stmt = nullptr;
+    nlohmann::json res;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW) res = RowToSceneJson(stmt);
+        sqlite3_finalize(stmt);
+    }
+    return res;
+}
+
+nlohmann::json IrService::CreateScene(const nlohmann::json& payload)
+{
+    if (!payload.is_object()) throw std::invalid_argument("请求体必须是 JSON 对象");
+    const auto name = Trim(payload.value("name", std::string{}));
+    if (name.empty()) throw std::invalid_argument("场景名称不能为空");
+    const auto icon = Trim(payload.value("icon", std::string{"⚡"}));
+    const auto actions = payload.contains("actions") && payload["actions"].is_array() ? payload["actions"] : nlohmann::json::array();
+    if (actions.empty()) throw std::invalid_argument("场景至少需要包含 1 个动作");
+
+    const auto id = GenerateId("scn");
+    const auto now = FormatUtcNow();
+    const auto actions_str = actions.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql = "INSERT INTO ir_scenes (id, name, icon, actions_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6);";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db_));
+        sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, icon.empty() ? "⚡" : icon.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, actions_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 6, now.c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
+    }
+    auto created = GetScene(id);
+    EmitEvent({{"type", "scenes_changed"}, {"scenes", ListScenes()}});
+    return created;
+}
+
+nlohmann::json IrService::UpdateScene(const std::string& id, const nlohmann::json& payload)
+{
+    auto existing = GetScene(id);
+    if (existing.is_null()) throw std::invalid_argument("找不到场景: " + id);
+    const auto name = payload.contains("name") ? Trim(payload.value("name", std::string{})) : existing["name"].get<std::string>();
+    if (name.empty()) throw std::invalid_argument("场景名称不能为空");
+    const auto icon = payload.contains("icon") ? Trim(payload.value("icon", std::string{"⚡"})) : existing["icon"].get<std::string>();
+    const auto actions = payload.contains("actions") && payload["actions"].is_array() ? payload["actions"] : existing["actions"];
+    const auto now = FormatUtcNow();
+    const auto actions_str = actions.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql = "UPDATE ir_scenes SET name = ?1, icon = ?2, actions_json = ?3, updated_at = ?4 WHERE id = ?5;";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db_));
+        sqlite3_bind_text(stmt, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, icon.empty() ? "⚡" : icon.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, actions_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, id.c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
+    }
+    auto updated = GetScene(id);
+    EmitEvent({{"type", "scenes_changed"}, {"scenes", ListScenes()}});
+    return updated;
+}
+
+void IrService::DeleteScene(const std::string& id)
+{
+    {
+        std::lock_guard lock(mutex_);
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM ir_scenes WHERE id = ?1;", -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+    }
+    EmitEvent({{"type", "scenes_changed"}, {"scenes", ListScenes()}});
+}
+
+// --- Cloud Schedules ---
+
+nlohmann::json IrService::ListSchedules() const
+{
+    std::lock_guard lock(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    const char* sql =
+        "SELECT id, name, enabled, kind, time_hhmm, tz_offset_min, target_type, target_json, last_run_at, next_run_at, created_at, updated_at "
+        "FROM ir_schedules ORDER BY enabled DESC, next_run_at ASC, created_at DESC;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+    {
+        while (sqlite3_step(stmt) == SQLITE_ROW) arr.push_back(RowToScheduleJson(stmt));
+        sqlite3_finalize(stmt);
+    }
+    return arr;
+}
+
+nlohmann::json IrService::CreateSchedule(const nlohmann::json& payload)
+{
+    if (!payload.is_object()) throw std::invalid_argument("请求体必须是 JSON 对象");
+    const auto name = Trim(payload.value("name", std::string{}));
+    if (name.empty()) throw std::invalid_argument("定时任务名称不能为空");
+    const auto kind = Trim(payload.value("kind", std::string{"once"}));
+    if (kind != "once" && kind != "daily" && kind != "weekdays" && kind != "weekends")
+    {
+        throw std::invalid_argument("定时类型仅支持 once/daily/weekdays/weekends");
+    }
+    const auto target_type = Trim(payload.value("targetType", std::string{"ac"}));
+    const auto target = payload.contains("target") && payload["target"].is_object() ? payload["target"] : nlohmann::json::object();
+    const int tz_offset_min = payload.value("tzOffsetMin", 480);
+    const auto time_hhmm = Trim(payload.value("timeHhmm", std::string{}));
+    const bool enabled = payload.value("enabled", true);
+
+    const std::time_t now_t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::string next_run_at;
+    if (kind == "once")
+    {
+        const int delay_min = payload.value("delayMinutes", 0);
+        if (delay_min > 0)
+        {
+            next_run_at = FormatUtcTimePoint(now_t + static_cast<std::time_t>(delay_min) * 60);
+        }
+        else if (!time_hhmm.empty())
+        {
+            next_run_at = ComputeNextRecurringRunUtc("daily", time_hhmm, tz_offset_min, now_t);
+        }
+        else
+        {
+            next_run_at = Trim(payload.value("nextRunAt", std::string{}));
+        }
+        if (next_run_at.empty()) throw std::invalid_argument("一次性定时需要指定倒计时分钟数或执行时间");
+    }
+    else
+    {
+        next_run_at = ComputeNextRecurringRunUtc(kind, time_hhmm, tz_offset_min, now_t);
+        if (next_run_at.empty()) throw std::invalid_argument("周期定时时间格式应为 HH:MM");
+    }
+
+    const auto id = GenerateId("sch");
+    const auto now = FormatUtcNow();
+    const auto target_str = target.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql = R"SQL(
+            INSERT INTO ir_schedules
+            (id, name, enabled, kind, time_hhmm, tz_offset_min, target_type, target_json, last_run_at, next_run_at, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, ?10, ?11);
+        )SQL";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db_));
+        sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 3, enabled ? 1 : 0);
+        sqlite3_bind_text(stmt, 4, kind.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, time_hhmm.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 6, tz_offset_min);
+        sqlite3_bind_text(stmt, 7, target_type.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 8, target_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 9, next_run_at.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 10, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 11, now.c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
+    }
+
+    auto all = ListSchedules();
+    EmitEvent({{"type", "schedules_changed"}, {"schedules", all}});
+    for (const auto& item : all)
+    {
+        if (item.value("id", "") == id) return item;
+    }
+    return nlohmann::json::object();
+}
+
+nlohmann::json IrService::UpdateSchedule(const std::string& id, const nlohmann::json& payload)
+{
+    nlohmann::json existing;
+    for (const auto& item : ListSchedules())
+    {
+        if (item.value("id", "") == id) { existing = item; break; }
+    }
+    if (existing.is_null()) throw std::invalid_argument("找不到定时任务: " + id);
+
+    const bool enabled = payload.contains("enabled") ? payload.value("enabled", true) : existing.value("enabled", true);
+    const auto kind = existing.value("kind", std::string{"once"});
+    const auto time_hhmm = existing.value("timeHhmm", std::string{});
+    const int tz_offset_min = existing.value("tzOffsetMin", 480);
+    std::string next_run_at = existing.value("nextRunAt", std::string{});
+
+    // When re-enabling a recurring or HH:MM schedule, recompute next_run_at from now
+    if (enabled && !time_hhmm.empty())
+    {
+        const std::time_t now_t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        next_run_at = ComputeNextRecurringRunUtc(kind == "once" ? "daily" : kind, time_hhmm, tz_offset_min, now_t);
+    }
+
+    const auto now = FormatUtcNow();
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql = "UPDATE ir_schedules SET enabled = ?1, next_run_at = ?2, updated_at = ?3 WHERE id = ?4;";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db_));
+        sqlite3_bind_int(stmt, 1, enabled ? 1 : 0);
+        sqlite3_bind_text(stmt, 2, next_run_at.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+    auto all = ListSchedules();
+    EmitEvent({{"type", "schedules_changed"}, {"schedules", all}});
+    for (const auto& item : all)
+    {
+        if (item.value("id", "") == id) return item;
+    }
+    return nlohmann::json::object();
+}
+
+void IrService::DeleteSchedule(const std::string& id)
+{
+    {
+        std::lock_guard lock(mutex_);
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, "DELETE FROM ir_schedules WHERE id = ?1;", -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+    }
+    EmitEvent({{"type", "schedules_changed"}, {"schedules", ListSchedules()}});
+}
+
+std::vector<nlohmann::json> IrService::CollectDueSchedulesAndAdvance()
+{
+    const std::time_t now_t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    const auto now_iso = FormatUtcTimePoint(now_t);
+    std::vector<nlohmann::json> due;
+
+    {
+        std::lock_guard lock(mutex_);
+        const char* sql =
+            "SELECT id, name, enabled, kind, time_hhmm, tz_offset_min, target_type, target_json, last_run_at, next_run_at, created_at, updated_at "
+            "FROM ir_schedules WHERE enabled = 1 AND next_run_at != '' AND next_run_at <= ?1;";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
+        {
+            sqlite3_bind_text(stmt, 1, now_iso.c_str(), -1, SQLITE_TRANSIENT);
+            while (sqlite3_step(stmt) == SQLITE_ROW) due.push_back(RowToScheduleJson(stmt));
+            sqlite3_finalize(stmt);
+        }
+
+        for (const auto& item : due)
+        {
+            const auto id = item.value("id", std::string{});
+            const auto kind = item.value("kind", std::string{"once"});
+            const auto time_hhmm = item.value("timeHhmm", std::string{});
+            const int tz = item.value("tzOffsetMin", 480);
+            const bool next_enabled = (kind != "once");
+            const std::string next_run =
+                next_enabled ? ComputeNextRecurringRunUtc(kind, time_hhmm, tz, now_t + 2) : std::string{};
+
+            sqlite3_stmt* ustmt = nullptr;
+            const char* usql = "UPDATE ir_schedules SET enabled = ?1, last_run_at = ?2, next_run_at = ?3, updated_at = ?4 WHERE id = ?5;";
+            if (sqlite3_prepare_v2(db_, usql, -1, &ustmt, nullptr) == SQLITE_OK)
+            {
+                sqlite3_bind_int(ustmt, 1, next_enabled ? 1 : 0);
+                sqlite3_bind_text(ustmt, 2, now_iso.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(ustmt, 3, next_run.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(ustmt, 4, now_iso.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(ustmt, 5, id.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_step(ustmt);
+                sqlite3_finalize(ustmt);
+            }
+        }
+    }
+
+    if (!due.empty())
+    {
+        EmitEvent({{"type", "schedules_changed"}, {"schedules", ListSchedules()}});
+    }
+    return due;
 }
 } // namespace spacestation::ir

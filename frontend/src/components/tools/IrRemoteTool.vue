@@ -377,11 +377,11 @@
       </div>
     </div>
 
-    <!-- Sub-view: Add Single Button to Locked Template (With Integrated 1-Key IR Capture) -->
+    <!-- Sub-view: Add or In-Place Edit Single Button (With Integrated 1-Key IR Capture) -->
     <div v-else-if="subView === 'addBtn'" class="ir-card subview-card">
       <div class="subview-header">
         <button class="back-btn" @click="closeSubView">← 返回</button>
-        <div class="subview-title">添加单个按键</div>
+        <div class="subview-title">{{ editingButtonId ? "编辑按键（原地覆盖）" : "添加单个按键" }}</div>
       </div>
       <div class="form-stack">
         <div class="locked-tpl-bar">
@@ -542,6 +542,241 @@
       </div>
     </div>
 
+    <!-- Sub-view: Cloud Schedules & One-Tap Scenes -->
+    <div v-else-if="subView === 'automation'" class="ir-card subview-card">
+      <div class="subview-header">
+        <button class="back-btn" @click="closeSubView">← 返回</button>
+        <div class="subview-title">⚡ 一键场景 & 云端定时</div>
+      </div>
+
+      <div class="form-stack">
+        <!-- Quick Countdown AC Off -->
+        <div v-if="allAcBindings.length > 0" class="auto-block">
+          <div class="auto-block-title">⏱ 快速倒计时关空调</div>
+          <div class="field">
+            <n-select
+              v-model:value="quickOffBindingId"
+              size="small"
+              :options="allAcBindings.map((b) => ({ label: `${deviceNameByMac(b.deviceMac)} - ${b.name}`, value: b.id }))"
+            />
+          </div>
+          <div class="quick-delay-row">
+            <button
+              v-for="mins in [30, 60, 120, 180]"
+              :key="mins"
+              type="button"
+              class="test-send-pill"
+              :disabled="savingSchedule"
+              @click="handleQuickCountdownOff(mins)"
+            >
+              {{ mins < 60 ? `${mins} 分钟后关` : `${mins / 60} 小时后关` }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Cloud Schedules List & Creator -->
+        <div class="auto-block">
+          <div class="section-header">
+            <div class="auto-block-title">🗓 云端定时任务 ({{ schedules.length }})</div>
+            <n-button size="tiny" type="primary" secondary @click="showNewScheduleForm = !showNewScheduleForm">
+              {{ showNewScheduleForm ? "收起" : "+ 新建定时" }}
+            </n-button>
+          </div>
+
+          <div v-if="showNewScheduleForm" class="auto-form-card">
+            <div class="field">
+              <label class="field-label">定时名称</label>
+              <n-input v-model:value="scheduleForm.name" size="small" placeholder="例如：下班前开客厅空调、睡前关机" />
+            </div>
+            <div class="field">
+              <label class="field-label">重复周期</label>
+              <div class="seg-4">
+                <button
+                  v-for="opt in scheduleKindOptions"
+                  :key="opt.value"
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: scheduleForm.kind === opt.value }"
+                  @click="scheduleForm.kind = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label">执行时间（本地时间 HH:MM）</label>
+              <input v-model="scheduleForm.timeHhmm" type="time" class="native-time-input" />
+            </div>
+            <div class="field">
+              <label class="field-label">执行动作</label>
+              <div class="seg-2">
+                <button
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: scheduleForm.targetType === 'ac' }"
+                  @click="scheduleForm.targetType = 'ac'"
+                >
+                  控制空调
+                </button>
+                <button
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: scheduleForm.targetType === 'scene' }"
+                  @click="scheduleForm.targetType = 'scene'"
+                >
+                  执行一键场景
+                </button>
+              </div>
+            </div>
+            <template v-if="scheduleForm.targetType === 'ac'">
+              <div class="field">
+                <label class="field-label">目标空调</label>
+                <n-select
+                  v-model:value="scheduleForm.bindingId"
+                  size="small"
+                  :options="allAcBindings.map((b) => ({ label: `${deviceNameByMac(b.deviceMac)} - ${b.name}`, value: b.id }))"
+                />
+              </div>
+              <div class="field">
+                <label class="field-label">开关与温度</label>
+                <div class="seg-3">
+                  <button type="button" class="seg-btn" :class="{ active: !scheduleForm.acPower }" @click="scheduleForm.acPower = false">关机</button>
+                  <button type="button" class="seg-btn" :class="{ active: scheduleForm.acPower && scheduleForm.acMode === 'cool' }" @click="scheduleForm.acPower = true; scheduleForm.acMode = 'cool'">制冷</button>
+                  <button type="button" class="seg-btn" :class="{ active: scheduleForm.acPower && scheduleForm.acMode === 'heat' }" @click="scheduleForm.acPower = true; scheduleForm.acMode = 'heat'">制热</button>
+                </div>
+              </div>
+              <div v-if="scheduleForm.acPower" class="field">
+                <label class="field-label">目标温度 (°C)</label>
+                <n-input-number v-model:value="scheduleForm.acTemp" :min="16" :max="30" size="small" style="width: 100%" />
+              </div>
+            </template>
+            <template v-else>
+              <div class="field">
+                <label class="field-label">选择场景</label>
+                <n-select
+                  v-model:value="scheduleForm.sceneId"
+                  size="small"
+                  :options="scenes.map((s) => ({ label: `${s.icon} ${s.name}`, value: s.id }))"
+                />
+              </div>
+            </template>
+            <n-button block size="small" type="primary" :loading="savingSchedule" @click="handleCreateSchedule">
+              保存定时任务
+            </n-button>
+          </div>
+
+          <div v-if="schedules.length === 0" class="ir-empty">暂无云端定时任务</div>
+          <div v-else class="auto-list">
+            <div v-for="sch in schedules" :key="sch.id" class="auto-item">
+              <div class="auto-item-info">
+                <div class="auto-item-title">
+                  <strong>{{ sch.name }}</strong>
+                  <span class="tpl-badge">{{ scheduleKindLabel(sch.kind) }}</span>
+                  <span v-if="sch.timeHhmm" class="tpl-badge proto">{{ sch.timeHhmm }}</span>
+                </div>
+                <div class="auto-item-sub">
+                  <span v-if="sch.enabled && sch.nextRunAt">下次执行：{{ formatDateTime(sch.nextRunAt) }}</span>
+                  <span v-else>已停用 / 已完成</span>
+                </div>
+              </div>
+              <div class="auto-item-actions">
+                <n-switch
+                  :value="sch.enabled"
+                  size="small"
+                  @update:value="(v) => handleToggleSchedule(sch.id, v)"
+                />
+                <n-popconfirm @positive-click="handleDeleteSchedule(sch.id)">
+                  <template #trigger>
+                    <n-button size="tiny" quaternary type="error">删除</n-button>
+                  </template>
+                  删除定时「{{ sch.name }}」？
+                </n-popconfirm>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- One-Tap Scenes List & Creator -->
+        <div class="auto-block">
+          <div class="section-header">
+            <div class="auto-block-title">⚡ 一键场景 ({{ scenes.length }})</div>
+            <n-button size="tiny" type="primary" secondary @click="showNewSceneForm = !showNewSceneForm">
+              {{ showNewSceneForm ? "收起" : "+ 新建场景" }}
+            </n-button>
+          </div>
+
+          <div v-if="showNewSceneForm" class="auto-form-card">
+            <div class="field">
+              <label class="field-label">场景名称</label>
+              <n-input v-model:value="sceneForm.name" size="small" placeholder="例如：晚安、回家、一键全关" />
+            </div>
+            <div class="field">
+              <label class="field-label">图标</label>
+              <div class="scene-icon-row">
+                <button
+                  v-for="ic in ['🌙', '🏠', '☀️', '🎬', '❄️', '🔥', '⏻', '⚡']"
+                  :key="ic"
+                  type="button"
+                  class="icon-opt"
+                  :class="{ active: sceneForm.icon === ic }"
+                  @click="sceneForm.icon = ic"
+                >
+                  {{ ic }}
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label">添加动作到场景</label>
+              <div class="scene-add-row">
+                <n-select
+                  v-model:value="sceneActionPicker"
+                  size="small"
+                  filterable
+                  placeholder="选择设备遥控动作..."
+                  :options="sceneActionCatalogOptions"
+                />
+                <n-button size="small" secondary :disabled="!sceneActionPicker" @click="appendPickedSceneAction">+ 加入</n-button>
+              </div>
+            </div>
+            <div v-if="sceneForm.actions.length > 0" class="scene-picked-list">
+              <span v-for="(act, aIdx) in sceneForm.actions" :key="aIdx" class="tpl-btn-chip">
+                {{ aIdx + 1 }}. {{ act.label }}
+                <button type="button" class="chip-x" @click="sceneForm.actions.splice(aIdx, 1)">×</button>
+              </span>
+            </div>
+            <n-button block size="small" type="primary" :loading="savingScene" @click="handleCreateScene">
+              保存一键场景
+            </n-button>
+          </div>
+
+          <div v-if="scenes.length === 0" class="ir-empty">暂无一键场景（可组合开关多台空调与电视）</div>
+          <div v-else class="auto-list">
+            <div v-for="scn in scenes" :key="scn.id" class="auto-item">
+              <div class="auto-item-info">
+                <div class="auto-item-title">
+                  <span>{{ scn.icon }}</span>
+                  <strong>{{ scn.name }}</strong>
+                  <span class="tpl-badge">{{ scn.actions.length }} 个动作</span>
+                </div>
+                <div class="auto-item-sub">
+                  {{ scn.actions.map((a) => a.label).join(" → ") }}
+                </div>
+              </div>
+              <div class="auto-item-actions">
+                <n-button size="tiny" type="primary" secondary @click="handleRunScene(scn)">执行</n-button>
+                <n-popconfirm @positive-click="handleDeleteScene(scn.id)">
+                  <template #trigger>
+                    <n-button size="tiny" quaternary type="error">删除</n-button>
+                  </template>
+                  删除场景「{{ scn.name }}」？
+                </n-popconfirm>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Sub-view: Wireless Remote CLI Terminal -->
     <div v-else-if="subView === 'cli'" class="ir-card subview-card">
       <div class="subview-header">
@@ -644,6 +879,30 @@
               <span class="dot" />
               <span>暂无 ESP32 设备，插电连网后将自动出现</span>
             </div>
+          </div>
+        </div>
+
+        <!-- Quick Scenes & Cloud Schedules Strip -->
+        <div class="ir-remote-tabs-wrap">
+          <div class="h-scroll">
+            <button
+              v-for="scn in scenes"
+              :key="scn.id"
+              type="button"
+              class="scene-quick-pill"
+              @click="handleRunScene(scn)"
+            >
+              <span>{{ scn.icon }}</span>
+              <span>{{ scn.name }}</span>
+            </button>
+            <button
+              type="button"
+              class="scene-quick-pill manage"
+              @click="openAutomationView"
+            >
+              <span>⏱</span>
+              <span>{{ activeSchedulesCount > 0 ? `场景 · 定时 (${activeSchedulesCount})` : "场景 / 定时" }}</span>
+            </button>
           </div>
         </div>
 
@@ -831,9 +1090,21 @@
           <div class="ac-header">
             <div class="ac-header-left">
               <div class="ac-title">{{ activeBinding.name }}</div>
-              <div class="ac-subtitle">{{ activeDevice?.name }} · {{ activeBinding.buttons.length }} 个按键</div>
+              <div class="ac-subtitle">
+                {{ activeDevice?.name }} · {{ activeBinding.buttons.length }} 个按键
+                <span v-if="!customEditMode && activeBinding.buttons.length > 0"> · 长按可连发</span>
+              </div>
             </div>
             <div class="ac-header-actions">
+              <n-button
+                v-if="activeBinding.buttons.length > 0"
+                size="tiny"
+                :type="customEditMode ? 'primary' : 'default'"
+                secondary
+                @click="customEditMode = !customEditMode"
+              >
+                {{ customEditMode ? "完成" : "编辑" }}
+              </n-button>
               <n-button size="tiny" secondary @click="openManualAddButton(activeBinding.templateId)">+ 按键</n-button>
               <n-popconfirm @positive-click="handleUnbind(activeBinding.id)">
                 <template #trigger>
@@ -845,23 +1116,67 @@
           </div>
 
           <div v-if="activeBinding.buttons.length === 0" class="ir-empty">
-            此模板暂无按键，可点击右上角「+ 按键」或前往「遥控器库」学习抓包录入。
+            此模板暂无按键，可点击右上角「+ 按键」录入。
           </div>
           <div v-else class="custom-btn-grid">
-            <button
-              v-for="btn in activeBinding.buttons"
-              :key="btn.id"
-              class="custom-btn-trigger"
-              :class="[`color-${btn.color || 'default'}`]"
-              :style="{ gridColumn: `span ${btn.span || 1}` }"
-              :title="btn.type === 'raw' ? `RAW ${btn.freqKhz || 38}kHz` : `${btn.protocol.toUpperCase()} ${btn.code}`"
-              :disabled="sending"
-              @click="handleSendCustomButton(btn)"
-            >
-              <span class="custom-btn-label">
-                <span v-if="btn.icon" class="btn-icon">{{ btn.icon }}</span>{{ btn.label }}
-              </span>
-            </button>
+            <template v-for="(btn, bIdx) in activeBinding.buttons" :key="btn.id">
+              <!-- Edit Mode Tile: Reorder / In-Place Edit & Recapture / Delete -->
+              <div
+                v-if="customEditMode"
+                class="custom-btn-edit-tile"
+                :class="[`color-${btn.color || 'default'}`]"
+                :style="{ gridColumn: `span ${btn.span || 1}` }"
+              >
+                <div class="edit-tile-bar">
+                  <button
+                    type="button"
+                    class="edit-mini-btn"
+                    :disabled="bIdx === 0"
+                    title="前移"
+                    @click="handleMoveTemplateButton(activeBinding.templateId, bIdx, bIdx - 1)"
+                  >←</button>
+                  <button
+                    type="button"
+                    class="edit-mini-btn"
+                    :disabled="bIdx === activeBinding.buttons.length - 1"
+                    title="后移"
+                    @click="handleMoveTemplateButton(activeBinding.templateId, bIdx, bIdx + 1)"
+                  >→</button>
+                  <button
+                    type="button"
+                    class="edit-mini-btn primary"
+                    title="编辑或重新采集"
+                    @click="openEditButton(activeBinding.templateId, btn)"
+                  >✎</button>
+                  <n-popconfirm @positive-click="handleDeleteTemplateButton(activeBinding.templateId, btn.id)">
+                    <template #trigger>
+                      <button type="button" class="edit-mini-btn danger" title="删除">×</button>
+                    </template>
+                    确认删除按键「{{ btn.label }}」？
+                  </n-popconfirm>
+                </div>
+                <div class="edit-tile-body" @click="openEditButton(activeBinding.templateId, btn)">
+                  <span v-if="btn.icon" class="btn-icon">{{ btn.icon }}</span>{{ btn.label }}
+                </div>
+              </div>
+
+              <!-- Normal Mode Button: Tap or Long-Press Auto-Repeat -->
+              <button
+                v-else
+                class="custom-btn-trigger"
+                :class="[`color-${btn.color || 'default'}`]"
+                :style="{ gridColumn: `span ${btn.span || 1}` }"
+                :title="btn.type === 'raw' ? `RAW ${btn.freqKhz || 38}kHz` : `${btn.protocol.toUpperCase()} ${btn.code}`"
+                @pointerdown.prevent="startButtonHold(btn)"
+                @pointerup="stopButtonHold"
+                @pointerleave="stopButtonHold"
+                @pointercancel="stopButtonHold"
+              >
+                <span class="custom-btn-label">
+                  <span v-if="btn.icon" class="btn-icon">{{ btn.icon }}</span>{{ btn.label }}
+                </span>
+              </button>
+            </template>
           </div>
         </div>
       </template>
@@ -1131,9 +1446,13 @@ import {
   bindIrTemplate,
   clearIrLogs,
   copyIrBindingState,
+  createIrScene,
+  createIrSchedule,
   createIrTemplate,
   deleteIrBinding,
   deleteIrDevice,
+  deleteIrScene,
+  deleteIrSchedule,
   deleteIrTemplate,
   deleteIrTemplateButton,
   fetchAiProfiles,
@@ -1143,11 +1462,14 @@ import {
   quickBuildIrRemote,
   renameIrDevice,
   reorderIrDevices,
+  runIrScene,
   sendIrCliCommand,
   sendIrCommand,
   setIrFirmwareAutoUpgrade,
   setIrLearnMode,
   triggerIrOta,
+  updateIrSchedule,
+  updateIrTemplate,
   uploadIrFirmwarePackage,
   type AiProfile,
   type IrAcFan,
@@ -1163,6 +1485,9 @@ import {
   type IrPresetMatch,
   type IrPresetTestButton,
   type IrRemoteTemplate,
+  type IrScene,
+  type IrSceneAction,
+  type IrSchedule,
 } from "@/api";
 
 const message = useMessage();
@@ -1222,7 +1547,7 @@ function triggerHaptic(ms = 15) {
   }
 }
 
-type SubView = null | "wizard" | "bind" | "copy" | "createTpl" | "addBtn" | "renameDev" | "cli";
+type SubView = null | "wizard" | "bind" | "copy" | "createTpl" | "addBtn" | "renameDev" | "cli" | "automation";
 const subView = ref<SubView>(null);
 
 const activeTab = ref<"control" | "library" | "devices">("control");
@@ -1231,6 +1556,45 @@ const templates = ref<IrRemoteTemplate[]>([]);
 const bindings = ref<IrDeviceBinding[]>([]);
 const logs = ref<IrLogEntry[]>([]);
 const captures = ref<IrCapturePayload[]>([]);
+const scenes = ref<IrScene[]>([]);
+const schedules = ref<IrSchedule[]>([]);
+
+// --- Edit Mode, In-Place Edit, Long-Press Repeat & Real tx_ack State ---
+const customEditMode = ref<boolean>(false);
+const editingButtonId = ref<string>("");
+let holdDelayTimer: number | null = null;
+let holdRepeatTimer: number | null = null;
+const pendingTxMap = new Map<string, { label: string; timer: number }>();
+
+// --- Automation (Scenes & Schedules) Form State ---
+const quickOffBindingId = ref<string>("");
+const showNewScheduleForm = ref<boolean>(false);
+const savingSchedule = ref<boolean>(false);
+const scheduleForm = reactive({
+  name: "",
+  kind: "daily" as "once" | "daily" | "weekdays" | "weekends",
+  timeHhmm: "18:30",
+  targetType: "ac" as "ac" | "scene",
+  bindingId: "",
+  acPower: true,
+  acMode: "heat" as IrAcMode,
+  acTemp: 23,
+  sceneId: "",
+});
+const scheduleKindOptions: Array<{ label: string; value: "once" | "daily" | "weekdays" | "weekends" }> = [
+  { label: "每天", value: "daily" },
+  { label: "工作日", value: "weekdays" },
+  { label: "周末", value: "weekends" },
+  { label: "仅一次", value: "once" },
+];
+const showNewSceneForm = ref<boolean>(false);
+const savingScene = ref<boolean>(false);
+const sceneActionPicker = ref<string>("");
+const sceneForm = reactive({
+  name: "",
+  icon: "🌙",
+  actions: [] as IrSceneAction[],
+});
 
 const selectedDeviceId = ref<string>("");
 const activeBindingId = ref<string>("");
@@ -1575,6 +1939,8 @@ async function loadState() {
     bindings.value = data.bindings || [];
     logs.value = data.logs || [];
     if (data.firmware) firmwareInfo.value = data.firmware;
+    if (data.scenes) scenes.value = data.scenes;
+    if (data.schedules) schedules.value = data.schedules;
     if (!selectedDeviceId.value && devices.value.length > 0) selectedDeviceId.value = devices.value[0].deviceId;
     if (!learnDeviceId.value && onlineDevices.value.length > 0) learnDeviceId.value = onlineDevices.value[0].deviceId;
     if (!activeBindingId.value && deviceBindings.value.length > 0) activeBindingId.value = deviceBindings.value[0].id;
@@ -1631,8 +1997,24 @@ function connectWs() {
         } else {
           message.info(`云端识别：${cap.protocol || "UNKNOWN"}${cap.code ? ` ${cap.code}` : ""}`);
         }
-      } else if (msg.type === "tx_ack" && msg.payload && msg.payload.ok === false) {
-        message.error(msg.payload.message || "设备发射失败");
+      } else if (msg.type === "tx_ack" && msg.payload) {
+        const reqId = String(msg.payload.requestId || "");
+        const pending = reqId ? pendingTxMap.get(reqId) : undefined;
+        if (pending) {
+          window.clearTimeout(pending.timer);
+          pendingTxMap.delete(reqId);
+          if (msg.payload.ok === false) {
+            message.error(msg.payload.message || `发射失败：${pending.label}`);
+          } else {
+            message.success(`✓ 已发射：${pending.label}`, { duration: 1200 });
+          }
+        } else if (msg.payload.ok === false) {
+          message.error(msg.payload.message || "设备发射失败");
+        }
+      } else if (msg.type === "scenes_changed" && Array.isArray(msg.scenes)) {
+        scenes.value = msg.scenes;
+      } else if (msg.type === "schedules_changed" && Array.isArray(msg.schedules)) {
+        schedules.value = msg.schedules;
       } else if (msg.type === "firmware_changed" && msg.firmware) {
         firmwareInfo.value = msg.firmware;
       } else if (msg.type === "ota_status" && msg.deviceId) {
@@ -1679,6 +2061,19 @@ function connectWs() {
   };
 }
 
+function registerPendingTxAck(requestId: string | undefined, label: string, silent = false) {
+  if (!requestId) {
+    if (!silent) message.success(`已下发：${label}`, { duration: 1200 });
+    return;
+  }
+  if (silent) return;
+  const timer = window.setTimeout(() => {
+    pendingTxMap.delete(requestId);
+    message.warning(`已下发「${label}」，但设备未在 3.5s 内确认回执`, { duration: 2200 });
+  }, 3500);
+  pendingTxMap.set(requestId, { label, timer });
+}
+
 async function sendAcPatch(patch: Partial<IrAcState>) {
   if (!activeBinding.value) return;
   triggerHaptic(15);
@@ -1697,7 +2092,8 @@ async function sendAcPatch(patch: Partial<IrAcState>) {
       const idx = bindings.value.findIndex((b) => b.id === res.binding!.id);
       if (idx >= 0) bindings.value[idx] = res.binding;
     }
-    message.success(nextState.power ? `已发送：${modeLabelMap[nextState.mode]} ${nextState.temp}°C` : "已发送：关机");
+    const label = nextState.power ? `${modeLabelMap[nextState.mode]} ${nextState.temp}°C` : "关机";
+    registerPendingTxAck(res.requestId, label);
   } catch (err) {
     message.error(err instanceof Error ? err.message : "发送失败");
   } finally {
@@ -1705,10 +2101,9 @@ async function sendAcPatch(patch: Partial<IrAcState>) {
   }
 }
 
-async function handleSendCustomButton(btn: IrCustomButton) {
+async function handleSendCustomButton(btn: IrCustomButton, silent = false) {
   if (!activeBinding.value) return;
   triggerHaptic(15);
-  sending.value = true;
   try {
     const payload: Record<string, unknown> = {
       bindingId: activeBinding.value.id,
@@ -1723,13 +2118,32 @@ async function handleSendCustomButton(btn: IrCustomButton) {
       payload.freqKhz = btn.freqKhz || 38;
       payload.timings = btn.timings || [];
     }
-    await sendIrCommand(payload);
-    message.success(`已发送：${btn.label}`);
+    const res = await sendIrCommand(payload);
+    registerPendingTxAck(res.requestId, btn.label, silent);
   } catch (err) {
-    message.error(err instanceof Error ? err.message : "发送失败");
-  } finally {
-    sending.value = false;
+    if (!silent) message.error(err instanceof Error ? err.message : "发送失败");
   }
+}
+
+function stopButtonHold() {
+  if (holdDelayTimer !== null) {
+    window.clearTimeout(holdDelayTimer);
+    holdDelayTimer = null;
+  }
+  if (holdRepeatTimer !== null) {
+    window.clearInterval(holdRepeatTimer);
+    holdRepeatTimer = null;
+  }
+}
+
+function startButtonHold(btn: IrCustomButton) {
+  stopButtonHold();
+  void handleSendCustomButton(btn, false);
+  holdDelayTimer = window.setTimeout(() => {
+    holdRepeatTimer = window.setInterval(() => {
+      void handleSendCustomButton(btn, true);
+    }, 260);
+  }, 420);
 }
 
 function openBindView() {
@@ -2146,6 +2560,7 @@ async function handleWizardConvertCustom() {
 }
 
 function openManualAddButton(templateId: string) {
+  editingButtonId.value = "";
   btnForm.templateId = templateId || templates.value[0]?.id || "";
   btnForm.label = "";
   btnForm.type = "key";
@@ -2164,6 +2579,42 @@ function openManualAddButton(templateId: string) {
   btnShowRaw.value = false;
   btnShowManual.value = false;
   subView.value = "addBtn";
+}
+
+function openEditButton(templateId: string, btn: IrCustomButton) {
+  editingButtonId.value = btn.id;
+  btnForm.templateId = templateId;
+  btnForm.label = btn.label || "";
+  btnForm.type = btn.type === "raw" ? "raw" : "key";
+  btnForm.protocol = btn.protocol || "nec";
+  btnForm.code = btn.code || "";
+  btnForm.bits = btn.bits || 32;
+  btnForm.freqKhz = btn.freqKhz || 38;
+  btnForm.timingsText = (btn.timings || []).join(", ");
+  btnForm.span = btn.span || 1;
+  btnForm.icon = btn.icon || "";
+  btnForm.color = btn.color || "default";
+  btnCapturing.value = false;
+  btnCaptureDeviceId.value = (activeDevice.value?.online ? activeDevice.value.deviceId : "") || onlineDevices.value[0]?.deviceId || "";
+  btnCapturedSummary.value =
+    btn.type === "raw" ? `当前：RAW ${btn.freqKhz || 38}kHz (${btn.timings?.length || 0}段)` : `当前：${(btn.protocol || "").toUpperCase()} ${btn.code || ""}`;
+  btnCapturedRawDump.value = "";
+  btnShowRaw.value = false;
+  btnShowManual.value = false;
+  subView.value = "addBtn";
+}
+
+async function handleMoveTemplateButton(templateId: string, fromIdx: number, toIdx: number) {
+  const tpl = templates.value.find((t) => t.id === templateId);
+  if (!tpl || toIdx < 0 || toIdx >= tpl.buttons.length || fromIdx === toIdx) return;
+  const next = [...tpl.buttons];
+  const [item] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, item);
+  try {
+    await updateIrTemplate(templateId, { buttons: next });
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "排序保存失败");
+  }
 }
 
 async function toggleSingleKeyCapture() {
@@ -2220,33 +2671,256 @@ async function handleSaveButton() {
       icon: btnForm.icon,
       color: btnForm.color,
     };
-    if (btnForm.type === "key") {
-      await addIrTemplateButton(btnForm.templateId, {
-        ...common,
-        type: "key",
-        protocol: btnForm.protocol,
-        code: btnForm.code.trim(),
-        bits: btnForm.bits,
-      });
+    const nextBtnPayload: Omit<IrCustomButton, "id"> =
+      btnForm.type === "key"
+        ? {
+            ...common,
+            type: "key",
+            protocol: btnForm.protocol,
+            code: btnForm.code.trim(),
+            bits: btnForm.bits,
+          }
+        : {
+            ...common,
+            type: "raw",
+            protocol: "raw",
+            freqKhz: btnForm.freqKhz,
+            timings: btnForm.timingsText
+              .split(/[\s,]+/)
+              .map((s) => Number.parseInt(s, 10))
+              .filter((n) => Number.isFinite(n) && n > 0),
+          };
+
+    if (editingButtonId.value) {
+      const tpl = templates.value.find((t) => t.id === btnForm.templateId);
+      if (!tpl) throw new Error("找不到目标遥控器模板");
+      const updatedButtons = tpl.buttons.map((b) =>
+        b.id === editingButtonId.value ? ({ ...nextBtnPayload, id: b.id } as IrCustomButton) : b,
+      );
+      await updateIrTemplate(btnForm.templateId, { buttons: updatedButtons });
+      editingButtonId.value = "";
+      await closeSubView();
+      message.success("按键已原地更新");
     } else {
-      const timings = btnForm.timingsText
-        .split(/[\s,]+/)
-        .map((s) => Number.parseInt(s, 10))
-        .filter((n) => Number.isFinite(n) && n > 0);
-      await addIrTemplateButton(btnForm.templateId, {
-        ...common,
-        type: "raw",
-        protocol: "raw",
-        freqKhz: btnForm.freqKhz,
-        timings,
-      });
+      await addIrTemplateButton(btnForm.templateId, nextBtnPayload);
+      await closeSubView();
+      message.success("按键已保存到公用模板");
     }
-    await closeSubView();
-    message.success("按键已保存到公用模板");
   } catch (err) {
     message.error(err instanceof Error ? err.message : "保存失败");
   } finally {
     savingBtn.value = false;
+  }
+}
+
+// --- Scenes & Cloud Schedules Helpers ---
+const allAcBindings = computed(() => bindings.value.filter((b) => b.kind === "ac"));
+const activeSchedulesCount = computed(() => schedules.value.filter((s) => s.enabled).length);
+
+const sceneActionCatalog = computed(() => {
+  const map: Record<string, IrSceneAction> = {};
+  const options: Array<{ label: string; value: string }> = [];
+  for (const b of bindings.value) {
+    const devLabel = deviceNameByMac(b.deviceMac);
+    if (b.kind === "ac") {
+      const presets: Array<{ key: string; suffix: string; state: Partial<IrAcState> }> = [
+        { key: "off", suffix: "关机", state: { power: false } },
+        { key: "cool26", suffix: "制冷 26°C", state: { power: true, mode: "cool", temp: 26 } },
+        { key: "heat23", suffix: "制热 23°C", state: { power: true, mode: "heat", temp: 23 } },
+        { key: "sleep", suffix: "睡眠 26°C", state: { power: true, mode: "cool", temp: 26, sleep: true } },
+      ];
+      for (const p of presets) {
+        const val = `ac:${b.id}:${p.key}`;
+        const label = `${devLabel} ${b.name} · ${p.suffix}`;
+        map[val] = { bindingId: b.id, deviceId: b.deviceMac, label, type: "ac", protocol: b.protocol, state: p.state };
+        options.push({ label, value: val });
+      }
+    } else {
+      for (const btn of b.buttons) {
+        const val = `btn:${b.id}:${btn.id}`;
+        const label = `${devLabel} ${b.name} · ${btn.label}`;
+        map[val] = {
+          bindingId: b.id,
+          deviceId: b.deviceMac,
+          label,
+          type: btn.type,
+          protocol: btn.protocol,
+          code: btn.code,
+          bits: btn.bits,
+          freqKhz: btn.freqKhz,
+          timings: btn.timings,
+        };
+        options.push({ label, value: val });
+      }
+    }
+  }
+  return { map, options };
+});
+const sceneActionCatalogOptions = computed(() => sceneActionCatalog.value.options);
+
+function scheduleKindLabel(kind: string) {
+  if (kind === "daily") return "每天";
+  if (kind === "weekdays") return "工作日";
+  if (kind === "weekends") return "周末";
+  return "一次性";
+}
+
+function formatDateTime(iso: string) {
+  try {
+    return iso ? new Date(iso).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+  } catch {
+    return iso;
+  }
+}
+
+function openAutomationView() {
+  quickOffBindingId.value =
+    (activeBinding.value?.kind === "ac" ? activeBinding.value.id : "") || allAcBindings.value[0]?.id || "";
+  scheduleForm.bindingId = quickOffBindingId.value;
+  scheduleForm.sceneId = scenes.value[0]?.id || "";
+  showNewScheduleForm.value = false;
+  showNewSceneForm.value = false;
+  subView.value = "automation";
+}
+
+function appendPickedSceneAction() {
+  const act = sceneActionCatalog.value.map[sceneActionPicker.value];
+  if (!act) return;
+  sceneForm.actions.push({ ...act });
+  sceneActionPicker.value = "";
+}
+
+async function handleCreateScene() {
+  if (!sceneForm.name.trim() || sceneForm.actions.length === 0) {
+    message.warning("请输入场景名称并至少添加 1 个动作");
+    return;
+  }
+  savingScene.value = true;
+  try {
+    await createIrScene({ name: sceneForm.name.trim(), icon: sceneForm.icon, actions: sceneForm.actions });
+    sceneForm.name = "";
+    sceneForm.actions = [];
+    showNewSceneForm.value = false;
+    message.success("一键场景已保存");
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "保存失败");
+  } finally {
+    savingScene.value = false;
+  }
+}
+
+async function handleRunScene(scn: IrScene) {
+  triggerHaptic(18);
+  try {
+    await runIrScene(scn.id);
+    message.success(`已触发场景「${scn.icon} ${scn.name}」(${scn.actions.length} 个动作)`);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "执行失败");
+  }
+}
+
+async function handleDeleteScene(id: string) {
+  try {
+    await deleteIrScene(id);
+    message.success("场景已删除");
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "删除失败");
+  }
+}
+
+async function handleQuickCountdownOff(mins: number) {
+  const bnd = allAcBindings.value.find((b) => b.id === quickOffBindingId.value);
+  if (!bnd) {
+    message.warning("请先选择一台空调");
+    return;
+  }
+  savingSchedule.value = true;
+  try {
+    const label = mins < 60 ? `${mins}分钟后关${bnd.name}` : `${mins / 60}小时后关${bnd.name}`;
+    await createIrSchedule({
+      name: label,
+      kind: "once",
+      delayMinutes: mins,
+      tzOffsetMin: -new Date().getTimezoneOffset(),
+      targetType: "ac",
+      target: {
+        bindingId: bnd.id,
+        deviceId: bnd.deviceMac,
+        type: "ac",
+        protocol: bnd.protocol,
+        state: { power: false },
+      },
+    });
+    message.success(`已设定：${label}`);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "创建倒计时失败");
+  } finally {
+    savingSchedule.value = false;
+  }
+}
+
+async function handleCreateSchedule() {
+  if (!scheduleForm.name.trim() || !scheduleForm.timeHhmm) {
+    message.warning("请填写定时名称和执行时间");
+    return;
+  }
+  let target: Record<string, unknown> = {};
+  if (scheduleForm.targetType === "scene") {
+    if (!scheduleForm.sceneId) {
+      message.warning("请选择要执行的场景");
+      return;
+    }
+    target = { sceneId: scheduleForm.sceneId };
+  } else {
+    const bnd = allAcBindings.value.find((b) => b.id === scheduleForm.bindingId);
+    if (!bnd) {
+      message.warning("请选择目标空调");
+      return;
+    }
+    target = {
+      bindingId: bnd.id,
+      deviceId: bnd.deviceMac,
+      type: "ac",
+      protocol: bnd.protocol,
+      state: scheduleForm.acPower
+        ? { power: true, mode: scheduleForm.acMode, temp: scheduleForm.acTemp }
+        : { power: false },
+    };
+  }
+  savingSchedule.value = true;
+  try {
+    await createIrSchedule({
+      name: scheduleForm.name.trim(),
+      kind: scheduleForm.kind,
+      timeHhmm: scheduleForm.timeHhmm,
+      tzOffsetMin: -new Date().getTimezoneOffset(),
+      targetType: scheduleForm.targetType,
+      target,
+    });
+    scheduleForm.name = "";
+    showNewScheduleForm.value = false;
+    message.success("云端定时已保存");
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "创建失败");
+  } finally {
+    savingSchedule.value = false;
+  }
+}
+
+async function handleToggleSchedule(id: string, enabled: boolean) {
+  try {
+    await updateIrSchedule(id, { enabled });
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "切换失败");
+  }
+}
+
+async function handleDeleteSchedule(id: string) {
+  try {
+    await deleteIrSchedule(id);
+    message.success("定时任务已删除");
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "删除失败");
   }
 }
 
@@ -2515,6 +3189,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unmounted = true;
+  stopButtonHold();
+  for (const [, p] of pendingTxMap) window.clearTimeout(p.timer);
+  pendingTxMap.clear();
   if (wizardActiveLearnDevId.value) {
     void setIrLearnMode(wizardActiveLearnDevId.value, false).catch(() => {});
   }
@@ -4242,5 +4919,188 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: #10b981;
   color: #fff;
+}
+
+/* ==================== Scenes, Schedules & Edit-Mode Tiles ==================== */
+.scene-quick-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  background: rgba(37, 99, 235, 0.08);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.scene-quick-pill.manage {
+  border-style: dashed;
+  border-color: rgba(148, 163, 184, 0.5);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.custom-btn-edit-tile {
+  border-radius: 12px;
+  border: 1px dashed rgba(37, 99, 235, 0.5);
+  background: rgba(37, 99, 235, 0.06);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.edit-tile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.edit-mini-btn {
+  flex: 1;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: var(--ss-surface, #fff);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+
+.edit-mini-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.edit-mini-btn.primary {
+  color: #2563eb;
+  border-color: rgba(37, 99, 235, 0.4);
+}
+
+.edit-mini-btn.danger {
+  color: #dc2626;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.edit-tile-body {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+
+.auto-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.auto-block-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.quick-delay-row,
+.scene-icon-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scene-icon-row .icon-opt {
+  width: 36px;
+}
+
+.auto-form-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--ss-surface, #fff);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.seg-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.native-time-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: var(--ss-surface, #fff);
+  color: inherit;
+  font-size: 15px;
+}
+
+.scene-add-row {
+  display: flex;
+  gap: 8px;
+}
+
+.scene-picked-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.auto-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--ss-surface, #fff);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.auto-item-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.auto-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.auto-item-sub {
+  font-size: 11px;
+  opacity: 0.72;
+  margin-top: 3px;
+  line-height: 1.4;
+}
+
+.auto-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 </style>

@@ -1059,6 +1059,31 @@ void HttpServer::Start()
                 ir_device_websocket_controller_->EvictStaleDevices();
             }
         });
+        drogon::app().getLoop()->runEvery(10.0, [this]() {
+            try
+            {
+                const auto due = ir_service_.CollectDueSchedulesAndAdvance();
+                for (const auto& sch : due)
+                {
+                    const auto name = sch.value("name", std::string{"定时任务"});
+                    const auto target_type = sch.value("targetType", std::string{});
+                    const auto target = sch.contains("target") ? sch["target"] : nlohmann::json::object();
+                    ir_service_.RecordLog("scheduler", "sys", "触发云端定时: " + name, sch);
+                    if (target_type == "scene")
+                    {
+                        const auto scene_id = target.value("sceneId", std::string{});
+                        if (!scene_id.empty()) ExecuteIrScene(scene_id);
+                    }
+                    else
+                    {
+                        ExecuteIrAction(target);
+                    }
+                }
+            }
+            catch (...)
+            {
+            }
+        });
     });
     server_thread_ = std::thread([] { drogon::app().run(); });
 }
@@ -4048,6 +4073,8 @@ void HttpServer::RegisterRoutes()
                     {"bindings", ir_service_.ListBindings()},
                     {"logs", ir_service_.ListLogs(limit)},
                     {"firmware", ir_service_.GetFirmwareInfo()},
+                    {"scenes", ir_service_.ListScenes()},
+                    {"schedules", ir_service_.ListSchedules()},
                 }));
             }
             catch (const std::exception& error)
@@ -4719,6 +4746,138 @@ void HttpServer::RegisterRoutes()
         },
         {drogon::Get});
 
+    // --- IR Scenes ---
+    drogon::app().registerHandler(
+        "/api/tools/ir/scenes",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            if (req->method() == drogon::Get)
+            {
+                callback(JsonResponse({{"ok", true}, {"scenes", ir_service_.ListScenes()}}));
+                return;
+            }
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                auto created = ir_service_.CreateScene(body);
+                callback(JsonResponse({{"ok", true}, {"scene", std::move(created)}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get, drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/scenes/{1}",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               std::string scene_id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                if (req->method() == drogon::Delete)
+                {
+                    ir_service_.DeleteScene(scene_id);
+                    callback(JsonResponse({{"ok", true}}));
+                    return;
+                }
+                nlohmann::json body;
+                if (!ParseJsonBody(req, body, callback)) return;
+                auto updated = ir_service_.UpdateScene(scene_id, body);
+                callback(JsonResponse({{"ok", true}, {"scene", std::move(updated)}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Put, drogon::Delete});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/scenes/{1}/run",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               std::string scene_id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                auto res = ExecuteIrScene(scene_id);
+                const auto status = res.value("ok", false) ? drogon::k200OK : drogon::k400BadRequest;
+                callback(JsonResponse(res, status));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    // --- IR Cloud Schedules ---
+    drogon::app().registerHandler(
+        "/api/tools/ir/schedules",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            if (req->method() == drogon::Get)
+            {
+                callback(JsonResponse({{"ok", true}, {"schedules", ir_service_.ListSchedules()}}));
+                return;
+            }
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                auto created = ir_service_.CreateSchedule(body);
+                callback(JsonResponse({{"ok", true}, {"schedule", std::move(created)}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get, drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/schedules/{1}",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback,
+               std::string schedule_id) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                if (req->method() == drogon::Delete)
+                {
+                    ir_service_.DeleteSchedule(schedule_id);
+                    callback(JsonResponse({{"ok", true}}));
+                    return;
+                }
+                nlohmann::json body;
+                if (!ParseJsonBody(req, body, callback)) return;
+                auto updated = ir_service_.UpdateSchedule(schedule_id, body);
+                callback(JsonResponse({{"ok", true}, {"schedule", std::move(updated)}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Put, drogon::Delete});
+
     drogon::app().registerHandler(
         "/api/tools/ir/devices/order",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
@@ -5265,5 +5424,80 @@ void HttpServer::HandleStaticAsset(const drogon::HttpRequestPtr& req,
     }
 
     callback(drogon::HttpResponse::newNotFoundResponse());
+}
+
+nlohmann::json HttpServer::ExecuteIrAction(const nlohmann::json& action)
+{
+    if (!action.is_object() || !ir_device_websocket_controller_)
+    {
+        return {{"ok", false}, {"message", "无效动作或 IR WebSocket 未初始化"}};
+    }
+    std::string device_id = action.value("deviceId", action.value("deviceMac", std::string{}));
+    const std::string binding_id = action.value("bindingId", std::string{});
+    const std::string cmd_type = action.value("type", std::string{});
+
+    nlohmann::json wire_cmd = action;
+    wire_cmd.erase("bindingId");
+    wire_cmd.erase("deviceId");
+    wire_cmd.erase("deviceMac");
+    wire_cmd.erase("label");
+
+    if (!binding_id.empty())
+    {
+        auto binding = ir_service_.GetBinding(binding_id);
+        if (!binding.is_null())
+        {
+            if (device_id.empty()) device_id = binding.value("deviceMac", std::string{});
+            if (cmd_type == "ac" && action.contains("state") && action["state"].is_object())
+            {
+                auto merged = binding["state"];
+                if (!merged.is_object()) merged = nlohmann::json::object();
+                for (const auto& [k, v] : action["state"].items()) merged[k] = v;
+                auto updated = ir_service_.UpdateBindingAcState(binding_id, merged);
+                wire_cmd = {
+                    {"type", "ac"},
+                    {"protocol", updated.value("protocol", std::string{"gree"})},
+                    {"state", updated["state"]},
+                };
+            }
+        }
+    }
+
+    return ir_device_websocket_controller_->SendCommand(device_id, wire_cmd);
+}
+
+nlohmann::json HttpServer::ExecuteIrScene(const std::string& scene_id)
+{
+    auto scene = ir_service_.GetScene(scene_id);
+    if (scene.is_null()) return {{"ok", false}, {"message", "找不到场景: " + scene_id}};
+    const auto actions = scene.contains("actions") && scene["actions"].is_array() ? scene["actions"] : nlohmann::json::array();
+    if (actions.empty()) return {{"ok", false}, {"message", "该场景没有任何动作"}};
+
+    const auto name = scene.value("name", std::string{"场景"});
+    ir_service_.RecordLog("scene", "sys", "执行一键场景: " + name + " (" + std::to_string(actions.size()) + " 个动作)", scene);
+
+    int dispatched = 0;
+    for (size_t i = 0; i < actions.size(); ++i)
+    {
+        const auto act = actions[i];
+        if (i == 0)
+        {
+            if (ExecuteIrAction(act).value("ok", false)) ++dispatched;
+        }
+        else
+        {
+            ++dispatched;
+            drogon::app().getLoop()->runAfter(static_cast<double>(i) * 0.35, [this, act]() {
+                try
+                {
+                    ExecuteIrAction(act);
+                }
+                catch (...)
+                {
+                }
+            });
+        }
+    }
+    return {{"ok", true}, {"name", name}, {"actionCount", actions.size()}, {"dispatched", dispatched}};
 }
 } // namespace spacestation
