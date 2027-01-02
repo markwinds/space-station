@@ -204,10 +204,21 @@ DecodedIrSignal IrDecoder::Decode(const std::vector<uint16_t>& timings, int freq
         results.rawlen = static_cast<uint16_t>(timings.size() + 1);
         results.overflow = false;
 
+        // Timings from ESP32 resultToRawArray() already compensated kMarkExcess once;
+        // pass max_skip=0, noise_floor=0 and use 0 extra mark excess via IRrecv::decode.
         if (host_irrecv.decode(&results) && results.decode_type != decode_type_t::UNKNOWN)
         {
-            out.protocol = typeToString(results.decode_type, results.repeat);
-            out.bits = static_cast<int>(results.bits);
+            // Gree 128-bit (YAP0F20 / Kelvinator) sends 4 blocks (~279 pulses), whereas
+            // true 64-bit Gree (YAW1F) only sends 2 blocks (~139 pulses). When a 279-pulse
+            // Gree frame falls back from decodeKelvinator to decodeGree due to timing jitter
+            // or minor variant tail bits, promote it back to 128-bit KELVINATOR (yap0f).
+            const bool is_gree_128_fallback =
+                (results.decode_type == decode_type_t::GREE && timings.size() >= 220);
+
+            out.protocol = is_gree_128_fallback
+                               ? std::string{"KELVINATOR"}
+                               : typeToString(results.decode_type, results.repeat);
+            out.bits = is_gree_128_fallback ? 128 : static_cast<int>(results.bits);
             out.code = resultToHexidecimal(&results);
 
             if (results.decode_type == decode_type_t::SONY) out.freq_khz = 40;
@@ -217,6 +228,8 @@ DecodedIrSignal IrDecoder::Decode(const std::vector<uint16_t>& timings, int freq
             stdAc::state_t ac{};
             if (IRAcUtils::decodeToState(&results, &ac))
             {
+                const bool is_128_gree =
+                    (results.decode_type == decode_type_t::KELVINATOR || is_gree_128_fallback);
                 out.kind = "ac";
                 out.ac_state = {
                     {"power", ac.power},
@@ -229,7 +242,7 @@ DecodedIrSignal IrDecoder::Decode(const std::vector<uint16_t>& timings, int freq
                     {"light", ac.light},
                     {"sleep", ac.sleep >= 0},
                     {"quiet", ac.quiet},
-                    {"model", results.decode_type == decode_type_t::KELVINATOR ? "yap0f" : "yaw1f"},
+                    {"model", is_128_gree ? "yap0f" : "yaw1f"},
                 };
                 const std::string ac_desc = IRAcUtils::resultAcToString(&results);
                 out.description = ac_desc.empty()
