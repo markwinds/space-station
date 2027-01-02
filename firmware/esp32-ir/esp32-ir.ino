@@ -48,7 +48,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.8.0";
+static const char* kFirmwareVersion = "1.8.1";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -1771,13 +1771,19 @@ void pollPortalDns() {
 }
 
 String buildPortalHtml() {
-  String opts = "<option value=\"\">-- 选择附近 2.4GHz Wi-Fi --</option>";
-  for (const auto& s : gScannedSsids) {
-    opts += "<option value=\"" + htmlEscape(s) + "\">" + htmlEscape(s) + "</option>";
-  }
   String curSsid = (cfg.wifiSsid == "YOUR_WIFI_SSID") ? "" : cfg.wifiSsid;
+  bool curInList = false;
+  String opts;
+  for (const auto& s : gScannedSsids) {
+    bool sel = (curSsid.length() > 0 && s == curSsid);
+    if (sel) curInList = true;
+    opts += "<option value=\"" + htmlEscape(s) + "\"" + (sel ? " selected" : "") + ">" + htmlEscape(s) + "</option>";
+  }
+  bool useManualInit = gScannedSsids.empty() || (curSsid.length() > 0 && !curInList);
+  opts += "<option value=\"__manual__\"" + String(useManualInit ? " selected" : "") + ">✏️ 手动输入其他 Wi-Fi...</option>";
+
   String html;
-  html.reserve(3200);
+  html.reserve(3800);
   html += "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
           "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'>"
           "<title>SpaceIR 配网</title><style>"
@@ -1785,20 +1791,26 @@ String buildPortalHtml() {
           ".card{max-width:420px;margin:0 auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 4px 20px rgba(15,23,42,.08)}"
           "h2{margin:0 0 6px;font-size:18px}.sub{font-size:12px;color:#64748b;margin-bottom:16px}"
           "label{display:block;font-size:12px;font-weight:600;margin:12px 0 5px;color:#334155}"
-          "input,select,textarea{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:15px}"
+          "input,select,textarea{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:15px;background:#fff}"
           "textarea{font-family:monospace;font-size:11px;min-height:70px}"
-          "button{width:100%;margin-top:18px;padding:12px;border:none;border-radius:12px;background:#2563eb;color:#fff;font-size:15px;font-weight:700;cursor:pointer}"
+          ".pw-wrap{position:relative;display:flex;align-items:center}"
+          ".pw-wrap input{padding-right:44px}"
+          ".pw-eye{position:absolute;right:8px;width:32px;height:32px;margin:0;padding:0;border:none;background:transparent;color:#64748b;font-size:17px;cursor:pointer;display:flex;align-items:center;justify-content:center}"
+          ".btn-submit{width:100%;margin-top:18px;padding:12px;border:none;border-radius:12px;background:#2563eb;color:#fff;font-size:15px;font-weight:700;cursor:pointer}"
           "details{margin-top:14px;border-top:1px dashed #e2e8f0;padding-top:10px}summary{font-size:12px;color:#2563eb;cursor:pointer}"
           "</style></head><body><div class='card'>"
           "<h2>📡 SpaceIR 红外设备配网</h2>"
           "<div class='sub'>固件 v" + String(kFirmwareVersion) + " · MAC: " + getHardwareMac() + "</div>"
-          "<form method='POST' action='/save'>"
-          "<label>选择周围 Wi-Fi（仅支持 2.4GHz）</label>"
-          "<select onchange=\"if(this.value)document.getElementById('ssid').value=this.value\">" + opts + "</select>"
-          "<label>Wi-Fi 名称 (SSID)</label>"
-          "<input id='ssid' name='ssid' required value='" + htmlEscape(curSsid) + "' placeholder='输入 2.4GHz Wi-Fi 名称'>"
+          "<form method='POST' action='/save' onsubmit=\"var s=document.getElementById('sel');if(s.value!=='__manual__'){document.getElementById('ssid').value=s.value;}\">"
+          "<label>Wi-Fi 网络（仅支持 2.4GHz）</label>"
+          "<select id='sel' onchange=\"var m=this.value==='__manual__';var w=document.getElementById('manualWrap');w.style.display=m?'block':'none';if(!m){document.getElementById('ssid').value=this.value;}else{document.getElementById('ssid').value='';document.getElementById('ssid').focus();}\">" + opts + "</select>"
+          "<div id='manualWrap' style='display:" + String(useManualInit ? "block" : "none") + "'>"
+          "<label>手动输入 Wi-Fi 名称</label>"
+          "<input id='ssid' name='ssid' value='" + htmlEscape(curSsid) + "' placeholder='输入 2.4GHz Wi-Fi 名称'>"
+          "</div>"
           "<label>Wi-Fi 密码</label>"
-          "<input name='pass' type='password' placeholder='输入 Wi-Fi 密码（留空不改）'>"
+          "<div class='pw-wrap'><input id='pass' name='pass' type='password' placeholder='输入 Wi-Fi 密码（留空不改）'>"
+          "<button type='button' class='pw-eye' aria-label='显示密码' onclick=\"var p=document.getElementById('pass');var show=p.type==='password';p.type=show?'text':'password';this.textContent=show?'🙈':'👁️';\">👁️</button></div>"
           "<label>设备显示名称（可选）</label>"
           "<input name='name' value='" + htmlEscape(cfg.deviceName) + "' placeholder='例如：客厅、主卧'>"
           "<details><summary>高级设置（服务器地址 / mTLS 证书）</summary>"
@@ -1807,7 +1819,7 @@ String buildPortalHtml() {
           "<label>客户端证书 PEM（留空保留现有）</label><textarea name='cert' placeholder='-----BEGIN CERTIFICATE-----'></textarea>"
           "<label>客户端私钥 PEM（留空保留现有）</label><textarea name='key' placeholder='-----BEGIN PRIVATE KEY-----'></textarea>"
           "</details>"
-          "<button type='submit'>保存并连接 Wi-Fi</button>"
+          "<button type='submit' class='btn-submit'>保存并连接 Wi-Fi</button>"
           "</form></div></body></html>";
   return html;
 }

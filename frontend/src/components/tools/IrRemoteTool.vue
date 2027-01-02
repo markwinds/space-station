@@ -1425,6 +1425,15 @@ function connectWs() {
       const msg = JSON.parse(ev.data);
       if (msg.type === "devices" && Array.isArray(msg.devices)) {
         devices.value = msg.devices;
+        for (const d of devices.value) {
+          const st = otaStatusByDevice[d.deviceId];
+          if (st && d.online && (st.state === "rebooting" || (st.version && d.firmware && compareVersions(d.firmware, st.version) >= 0))) {
+            delete otaStatusByDevice[d.deviceId];
+            if (st.state === "rebooting") {
+              message.success(`「${d.name || d.deviceId}」已成功升级至 v${d.firmware}`);
+            }
+          }
+        }
         if (!selectedDeviceId.value && devices.value.length > 0) selectedDeviceId.value = devices.value[0].deviceId;
         if (!learnDeviceId.value && onlineDevices.value.length > 0) learnDeviceId.value = onlineDevices.value[0].deviceId;
       } else if (msg.type === "templates_changed") {
