@@ -1,10 +1,9 @@
 <template>
   <div class="ir-page">
-    <!-- Hidden native switch for iOS 17.4+ Safari/PWA Taptic Engine haptic feedback -->
-    <div class="haptic-host" aria-hidden="true">
-      <input id="ir-haptic-switch" type="checkbox" switch />
-      <label ref="hapticLabelRef" for="ir-haptic-switch" />
-    </div>
+    <!-- Offscreen (non-zero layout box) native switch for iOS 17.4+ Safari/PWA Taptic Engine haptic feedback -->
+    <label ref="hapticLabelRef" class="haptic-host" aria-hidden="true">
+      <input type="checkbox" switch />
+    </label>
 
     <!-- ==================== INLINE SUB-VIEWS (Mobile-Friendly, No Floating Modals) ==================== -->
 
@@ -2502,11 +2501,9 @@ onBeforeUnmount(() => {
 
 .haptic-host {
   position: fixed;
-  width: 0;
-  height: 0;
-  opacity: 0;
-  pointer-events: none;
-  overflow: hidden;
+  top: -200px;
+  left: -200px;
+  opacity: 0.01;
 }
 
 .ir-page button {
