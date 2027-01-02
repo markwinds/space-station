@@ -1,5 +1,11 @@
 <template>
   <div class="ir-page">
+    <!-- Hidden native switch for iOS 17.4+ Safari/PWA Taptic Engine haptic feedback -->
+    <div class="haptic-host" aria-hidden="true">
+      <input id="ir-haptic-switch" type="checkbox" switch />
+      <label ref="hapticLabelRef" for="ir-haptic-switch" />
+    </div>
+
     <!-- ==================== INLINE SUB-VIEWS (Mobile-Friendly, No Floating Modals) ==================== -->
 
     <!-- Sub-view: Smart Remote Enrollment Wizard (1-to-3 Keys Auto-Build) -->
@@ -1159,6 +1165,20 @@ import {
 } from "@/api";
 
 const message = useMessage();
+const hapticLabelRef = ref<HTMLLabelElement | null>(null);
+
+function triggerHaptic(ms = 15) {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(ms);
+      return;
+    }
+    // iOS 17.4+ Safari / PWA: toggling a native <input type="checkbox" switch> via label triggers Taptic Engine
+    hapticLabelRef.value?.click();
+  } catch {
+    // ignore unsupported environments
+  }
+}
 
 type SubView = null | "wizard" | "bind" | "copy" | "createTpl" | "addBtn" | "renameDev" | "cli";
 const subView = ref<SubView>(null);
@@ -1619,6 +1639,7 @@ function connectWs() {
 
 async function sendAcPatch(patch: Partial<IrAcState>) {
   if (!activeBinding.value) return;
+  triggerHaptic(15);
   const nextState: IrAcState = { ...acState.value, ...patch };
   activeBinding.value.state = nextState;
   sending.value = true;
@@ -1644,6 +1665,7 @@ async function sendAcPatch(patch: Partial<IrAcState>) {
 
 async function handleSendCustomButton(btn: IrCustomButton) {
   if (!activeBinding.value) return;
+  triggerHaptic(15);
   sending.value = true;
   try {
     const payload: Record<string, unknown> = {
@@ -1946,6 +1968,7 @@ async function handleWizardTestKey(tb: IrPresetTestButton) {
     message.warning("请先选择在线设备");
     return;
   }
+  triggerHaptic(15);
   sending.value = true;
   try {
     await sendIrCommand({
@@ -1969,6 +1992,7 @@ async function handleWizardTestAc(m: IrPresetMatch) {
     message.warning("请先选择在线设备");
     return;
   }
+  triggerHaptic(15);
   sending.value = true;
   try {
     await sendIrCommand({
@@ -2474,6 +2498,15 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   overflow-x: hidden;
   touch-action: manipulation;
+}
+
+.haptic-host {
+  position: fixed;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
 }
 
 .ir-page button {
