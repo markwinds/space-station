@@ -1,10 +1,5 @@
 <template>
   <div class="ir-page">
-    <!-- Offscreen (non-zero layout box) native switch for iOS 17.4+ Safari/PWA Taptic Engine haptic feedback -->
-    <label ref="hapticLabelRef" class="haptic-host" aria-hidden="true">
-      <input type="checkbox" switch />
-    </label>
-
     <!-- ==================== INLINE SUB-VIEWS (Mobile-Friendly, No Floating Modals) ==================== -->
 
     <!-- Sub-view: Smart Remote Enrollment Wizard (1-to-3 Keys Auto-Build) -->
@@ -604,6 +599,15 @@
         <button class="main-tab" :class="{ active: activeTab === 'devices' }" @click="activeTab = 'devices'">
           设备 ({{ onlineDevicesCount }}/{{ devices.length }})
         </button>
+        <button
+          type="button"
+          class="sound-toggle-btn"
+          :class="{ muted: !soundEnabled }"
+          :title="soundEnabled ? '按键音效已开启（点击静音）' : '按键音效已静音（点击开启）'"
+          @click="toggleSound"
+        >
+          {{ soundEnabled ? "🔊" : "🔇" }}
+        </button>
       </div>
 
       <!-- ==================== TAB 1: CONTROL ==================== -->
@@ -1164,16 +1168,57 @@ import {
 } from "@/api";
 
 const message = useMessage();
-const hapticLabelRef = ref<HTMLLabelElement | null>(null);
+
+const SOUND_STORAGE_KEY = "space_station_ir_sound";
+const soundEnabled = ref<boolean>(
+  typeof localStorage === "undefined" ? true : localStorage.getItem(SOUND_STORAGE_KEY) !== "0",
+);
+let audioCtx: AudioContext | null = null;
+
+function playClickSound() {
+  if (!soundEnabled.value || typeof window === "undefined") return;
+  try {
+    const AudioCtor =
+      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!audioCtx) audioCtx = new AudioCtor();
+    if (audioCtx.state === "suspended") void audioCtx.resume();
+
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(1150, now);
+    osc.frequency.exponentialRampToValueAtTime(380, now + 0.018);
+
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.022);
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.025);
+  } catch {
+    // ignore audio restrictions
+  }
+}
+
+function toggleSound() {
+  soundEnabled.value = !soundEnabled.value;
+  try {
+    localStorage.setItem(SOUND_STORAGE_KEY, soundEnabled.value ? "1" : "0");
+  } catch {
+    // ignore
+  }
+  if (soundEnabled.value) playClickSound();
+}
 
 function triggerHaptic(ms = 15) {
+  playClickSound();
   try {
     if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
       navigator.vibrate(ms);
-      return;
     }
-    // iOS 17.4+ Safari / PWA: toggling a native <input type="checkbox" switch> via label triggers Taptic Engine
-    hapticLabelRef.value?.click();
   } catch {
     // ignore unsupported environments
   }
@@ -2499,13 +2544,6 @@ onBeforeUnmount(() => {
   touch-action: manipulation;
 }
 
-.haptic-host {
-  position: fixed;
-  top: -200px;
-  left: -200px;
-  opacity: 0.01;
-}
-
 .ir-page button {
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
@@ -2645,11 +2683,28 @@ onBeforeUnmount(() => {
 /* Main Tabs */
 .ir-main-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
   gap: 6px;
   padding: 4px;
   border-radius: 14px;
   background: rgba(148, 163, 184, 0.14);
+}
+
+.sound-toggle-btn {
+  width: 36px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  border-radius: 10px;
+  font-size: 15px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sound-toggle-btn.muted {
+  opacity: 0.45;
 }
 
 .main-tab {
