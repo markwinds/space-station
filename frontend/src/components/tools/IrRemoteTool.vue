@@ -1182,6 +1182,7 @@ const savingOrder = ref(false);
 // --- Smart Enrollment Wizard State ---
 const wizardMode = ref<"ir" | "model">("ir");
 const wizardDeviceId = ref<string>("");
+const wizardActiveLearnDevId = ref<string>("");
 const wizardListening = ref<boolean>(false);
 const wizardAutoBind = ref<boolean>(true);
 const wizardCaptures = ref<IrCapturePayload[]>([]);
@@ -1754,14 +1755,36 @@ async function handleDeleteTemplate(id: string) {
   }
 }
 
-async function closeSubView() {
-  if (subView.value === "wizard" && wizardListening.value && wizardDeviceId.value) {
+async function setWizardLearnDevice(targetDevId: string) {
+  const prev = wizardActiveLearnDevId.value;
+  if (prev && prev !== targetDevId) {
+    wizardActiveLearnDevId.value = "";
     wizardListening.value = false;
     try {
-      await setIrLearnMode(wizardDeviceId.value, false);
+      await setIrLearnMode(prev, false);
     } catch {
-      // ignore on exit
+      // ignore
     }
+  }
+  if (!targetDevId) {
+    wizardListening.value = false;
+    return;
+  }
+  if (wizardActiveLearnDevId.value === targetDevId && wizardListening.value) return;
+  try {
+    await setIrLearnMode(targetDevId, true);
+    wizardActiveLearnDevId.value = targetDevId;
+    wizardListening.value = true;
+  } catch (err) {
+    wizardActiveLearnDevId.value = "";
+    wizardListening.value = false;
+    message.error(err instanceof Error ? err.message : "开启接收失败");
+  }
+}
+
+async function closeSubView() {
+  if (subView.value === "wizard") {
+    await setWizardLearnDevice("");
   }
   if (subView.value === "addBtn" && btnCapturing.value && btnCaptureDeviceId.value) {
     btnCapturing.value = false;
@@ -1801,15 +1824,9 @@ async function openWizardView(initialMode?: "ir" | "model") {
     .catch(() => {});
 
   if (wizardMode.value === "ir" && targetDev) {
-    try {
-      await setIrLearnMode(targetDev, true);
-      wizardListening.value = true;
-    } catch (err) {
-      wizardListening.value = false;
-      message.error(err instanceof Error ? err.message : "开启接收失败");
-    }
+    await setWizardLearnDevice(targetDev);
   } else {
-    wizardListening.value = false;
+    await setWizardLearnDevice("");
   }
 }
 
@@ -1819,23 +1836,9 @@ async function switchWizardMode(mode: "ir" | "model") {
   wizardMatches.value = [];
   idReason.value = "";
   if (mode === "ir") {
-    if (wizardDeviceId.value) {
-      try {
-        await setIrLearnMode(wizardDeviceId.value, true);
-        wizardListening.value = true;
-      } catch {
-        wizardListening.value = false;
-      }
-    }
+    await setWizardLearnDevice(wizardDeviceId.value);
   } else {
-    if (wizardListening.value && wizardDeviceId.value) {
-      wizardListening.value = false;
-      try {
-        await setIrLearnMode(wizardDeviceId.value, false);
-      } catch {
-        // ignore
-      }
-    }
+    await setWizardLearnDevice("");
   }
 }
 
@@ -1904,23 +1907,11 @@ async function handleRunIdentify() {
 }
 
 async function handleWizardDeviceChange(nextDevId: string) {
-  const prevDev = wizardDeviceId.value;
-  if (prevDev && prevDev !== nextDevId && wizardListening.value) {
-    try {
-      await setIrLearnMode(prevDev, false);
-    } catch {
-      // ignore
-    }
-  }
   wizardDeviceId.value = nextDevId;
-  if (nextDevId) {
-    try {
-      await setIrLearnMode(nextDevId, true);
-      wizardListening.value = true;
-    } catch (err) {
-      wizardListening.value = false;
-      message.error(err instanceof Error ? err.message : "切换接收设备失败");
-    }
+  if (wizardMode.value === "ir") {
+    await setWizardLearnDevice(nextDevId);
+  } else {
+    await setWizardLearnDevice("");
   }
 }
 
@@ -2458,8 +2449,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unmounted = true;
-  if (wizardListening.value && wizardDeviceId.value) {
-    void setIrLearnMode(wizardDeviceId.value, false).catch(() => {});
+  if (wizardActiveLearnDevId.value) {
+    void setIrLearnMode(wizardActiveLearnDevId.value, false).catch(() => {});
   }
   if (btnCapturing.value && btnCaptureDeviceId.value) {
     void setIrLearnMode(btnCaptureDeviceId.value, false).catch(() => {});
