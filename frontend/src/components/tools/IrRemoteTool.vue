@@ -597,19 +597,10 @@
           场景{{ activeSchedulesCount > 0 ? ` (${activeSchedulesCount})` : "" }}
         </button>
         <button class="main-tab" :class="{ active: activeTab === 'library' }" @click="activeTab = 'library'">
-          码库 ({{ templates.length }})
+          模板 ({{ templates.length }})
         </button>
         <button class="main-tab" :class="{ active: activeTab === 'devices' }" @click="activeTab = 'devices'">
           设备 ({{ onlineDevicesCount }}/{{ devices.length }})
-        </button>
-        <button
-          type="button"
-          class="sound-toggle-btn"
-          :class="{ muted: !soundEnabled }"
-          :title="soundEnabled ? '按键音效已开启（点击静音）' : '按键音效已静音（点击开启）'"
-          @click="toggleSound"
-        >
-          {{ soundEnabled ? "🔊" : "🔇" }}
         </button>
       </div>
 
@@ -833,7 +824,12 @@
         <div v-else-if="activeBinding && activeBinding.kind === 'custom'" class="ir-card">
           <div class="ac-header">
             <div class="ac-header-left">
-              <div class="ac-title">{{ activeBinding.name }}</div>
+              <div class="ac-title">
+                {{ activeBinding.name }}
+                <span v-if="repeatingBtnId && repeatCount > 0" class="repeat-live-badge">
+                  连发 ×{{ repeatCount }}
+                </span>
+              </div>
               <div class="ac-subtitle">
                 {{ activeDevice?.name }} · {{ activeBinding.buttons.length }} 个按键
                 <span v-if="!customEditMode && activeBinding.buttons.length > 0"> · 长按可连发</span>
@@ -908,7 +904,14 @@
               <button
                 v-else
                 class="custom-btn-trigger"
-                :class="[`color-${btn.color || 'default'}`, { repeating: repeatingBtnId === btn.id }]"
+                :class="[
+                  `color-${btn.color || 'default'}`,
+                  {
+                    pressed: pressingBtnId === btn.id,
+                    repeating: repeatingBtnId === btn.id,
+                    flashing: flashingBtnId === btn.id,
+                  },
+                ]"
                 :style="{ gridColumn: `span ${btn.span || 1}` }"
                 :title="btn.type === 'raw' ? `RAW ${btn.freqKhz || 38}kHz` : `${btn.protocol.toUpperCase()} ${btn.code}`"
                 @contextmenu.prevent
@@ -1323,8 +1326,17 @@
         </div>
       </template>
 
-      <!-- ==================== TAB 3: DEVICES, OTA & LOGS ==================== -->
+      <!-- ==================== TAB 4: DEVICES, OTA & LOGS ==================== -->
       <template v-else>
+        <!-- Quick Preferences Card (Button Sound Toggle) -->
+        <div class="ir-card pref-inline-card">
+          <div class="pref-inline-info">
+            <span class="pref-inline-title">{{ soundEnabled ? "🔊 按键音效已开启" : "🔇 按键音效已静音" }}</span>
+            <span class="pref-inline-sub">点按遥控器按钮时的清脆反馈音</span>
+          </div>
+          <n-switch :value="soundEnabled" size="small" @update:value="toggleSound" />
+        </div>
+
         <!-- Signed Wi-Fi OTA Firmware Management Card -->
         <div class="ir-card ota-card">
           <div class="section-header">
@@ -2191,13 +2203,30 @@ async function handleSendCustomButton(btn: IrCustomButton, silent = false) {
   }
 }
 
+const pressingBtnId = ref<string>("");
 const repeatingBtnId = ref<string>("");
+const repeatCount = ref<number>(0);
+const flashingBtnId = ref<string>("");
+let flashTimer: number | null = null;
 let pressActive = false;
 let pressMoved = false;
 let pressDidRepeat = false;
 let pressStartX = 0;
 let pressStartY = 0;
 let lastTouchEndAt = 0;
+
+function flashButton(btnId: string) {
+  flashingBtnId.value = "";
+  if (flashTimer !== null) window.clearTimeout(flashTimer);
+  // Trigger reflow on next tick so repeated flashes re-animate crisply
+  window.setTimeout(() => {
+    flashingBtnId.value = btnId;
+    flashTimer = window.setTimeout(() => {
+      flashingBtnId.value = "";
+      flashTimer = null;
+    }, 220);
+  }, 0);
+}
 
 function stopButtonHold() {
   if (holdDelayTimer !== null) {
@@ -2208,7 +2237,9 @@ function stopButtonHold() {
     window.clearInterval(holdRepeatTimer);
     holdRepeatTimer = null;
   }
+  pressingBtnId.value = "";
   repeatingBtnId.value = "";
+  repeatCount.value = 0;
 }
 
 function cancelButtonPress() {
@@ -2222,6 +2253,7 @@ function beginButtonPress(btn: IrCustomButton, x: number, y: number) {
   pressActive = true;
   pressMoved = false;
   pressDidRepeat = false;
+  pressingBtnId.value = btn.id;
   pressStartX = x;
   pressStartY = y;
 
@@ -2229,23 +2261,31 @@ function beginButtonPress(btn: IrCustomButton, x: number, y: number) {
     if (!pressActive || pressMoved) return;
     pressDidRepeat = true;
     repeatingBtnId.value = btn.id;
+    repeatCount.value = 1;
+    flashButton(btn.id);
     void handleSendCustomButton(btn, true);
     holdRepeatTimer = window.setInterval(() => {
       if (!pressActive || pressMoved) {
         stopButtonHold();
         return;
       }
+      repeatCount.value += 1;
+      flashButton(btn.id);
       void handleSendCustomButton(btn, true);
-    }, 250);
-  }, 400);
+    }, 240);
+  }, 380);
 }
 
 function finishButtonPress(btn: IrCustomButton) {
   const shouldTap = pressActive && !pressMoved && !pressDidRepeat;
+  const repeatedTimes = pressDidRepeat ? repeatCount.value : 0;
   pressActive = false;
   stopButtonHold();
   if (shouldTap) {
+    flashButton(btn.id);
     void handleSendCustomButton(btn, false);
+  } else if (repeatedTimes > 0) {
+    message.success(`✓ 已连发 ${repeatedTimes} 次：${btn.label}`, { duration: 1200 });
   }
 }
 
@@ -3531,28 +3571,11 @@ onBeforeUnmount(() => {
 /* Main Tabs */
 .ir-main-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
-  gap: 4px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
   padding: 4px;
   border-radius: 14px;
   background: rgba(148, 163, 184, 0.14);
-}
-
-.sound-toggle-btn {
-  width: 36px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  border-radius: 10px;
-  font-size: 15px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sound-toggle-btn.muted {
-  opacity: 0.45;
 }
 
 .main-tab {
@@ -5347,8 +5370,73 @@ onBeforeUnmount(() => {
   font-size: 16px;
 }
 
+/* Tactile Press & Flash Animations for All Remote Buttons */
+.ir-page button {
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.15s ease, filter 0.12s ease;
+}
+
+.ac-power-btn:active,
+.ac-temp-btn:active,
+.ac-pill:active,
+.ac-toggle:active,
+.custom-btn-trigger:active,
+.custom-btn-trigger.pressed {
+  transform: scale(0.93);
+  filter: brightness(0.94);
+}
+
 .custom-btn-trigger.repeating {
-  transform: scale(0.95);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.45);
+  transform: scale(0.94);
+  box-shadow: 0 0 0 2.5px rgba(37, 99, 235, 0.6);
+}
+
+.custom-btn-trigger.flashing {
+  animation: ir-btn-pulse 0.22s ease-out;
+}
+
+@keyframes ir-btn-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 8px rgba(37, 99, 235, 0);
+  }
+}
+
+.repeat-live-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.pref-inline-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.pref-inline-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pref-inline-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pref-inline-sub {
+  font-size: 11px;
+  opacity: 0.68;
 }
 </style>
