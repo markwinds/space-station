@@ -48,7 +48,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.8.1";
+static const char* kFirmwareVersion = "1.8.2";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -1915,8 +1915,13 @@ void pollPortalHttp() {
     client.flush();
     delay(200);
     client.stop();
+    gPortalActive = false;
+    gPortalDns.stop();
+    gPortalHttp.stop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
     Serial.printf("[Portal] Saved config via web portal (SSID=%s). Rebooting...\n", cfg.wifiSsid.c_str());
-    delay(800);
+    delay(600);
     ESP.restart();
     return;
   }
@@ -1958,6 +1963,11 @@ void setup() {
   Serial.begin(115200);
   delay(800);
   Serial.println("\n=== Space Station ESP32-C3 IR Remote ===");
+
+  // Never persist SoftAP state in ESP-IDF Wi-Fi NVS across reboots
+  WiFi.persistent(false);
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
 
   loadConfig();
   printConfig();
