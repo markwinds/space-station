@@ -854,14 +854,12 @@
               class="custom-btn-trigger"
               :class="[`color-${btn.color || 'default'}`]"
               :style="{ gridColumn: `span ${btn.span || 1}` }"
+              :title="btn.type === 'raw' ? `RAW ${btn.freqKhz || 38}kHz` : `${btn.protocol.toUpperCase()} ${btn.code}`"
               :disabled="sending"
               @click="handleSendCustomButton(btn)"
             >
               <span class="custom-btn-label">
                 <span v-if="btn.icon" class="btn-icon">{{ btn.icon }}</span>{{ btn.label }}
-              </span>
-              <span class="custom-btn-meta">
-                {{ btn.type === "raw" ? `RAW ${btn.freqKhz || 38}kHz` : `${btn.protocol.toUpperCase()} ${btn.code}` }}
               </span>
             </button>
           </div>
@@ -3176,14 +3174,8 @@ onBeforeUnmount(() => {
 }
 
 .custom-btn-label {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
-}
-
-.custom-btn-meta {
-  font-size: 11px;
-  opacity: 0.65;
-  word-break: break-all;
 }
 
 .section-header {
