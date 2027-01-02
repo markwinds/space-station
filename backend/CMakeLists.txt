@@ -101,6 +101,7 @@ add_executable(space-station
         src/http/http_server.cpp
         src/http/static_asset_utils.cpp
         src/ir/ir_decoder.cpp
+        src/ir/ir_presets.cpp
         src/ir/ir_service.cpp
         src/ir/ir_websocket.cpp
         src/logging/logger.cpp

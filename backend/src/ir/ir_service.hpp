@@ -34,6 +34,13 @@ class IrService
     nlohmann::json AddTemplateButton(const std::string& template_id, const nlohmann::json& button);
     nlohmann::json DeleteTemplateButton(const std::string& template_id, const std::string& button_id);
 
+    // --- Smart Preset Matching & Quick Build ---
+    nlohmann::json MatchPresets(const nlohmann::json& signals) const;
+    nlohmann::json QuickBuildFromPreset(const std::string& preset_id,
+                                        const std::string& device_mac,
+                                        const std::string& custom_name = {},
+                                        const nlohmann::json& initial_ac_state = nullptr);
+
     // --- Device <-> Template Many-to-Many Bindings (Per-Device State) ---
     nlohmann::json ListBindings(const std::string& device_mac = {}) const;
     nlohmann::json GetBinding(const std::string& binding_id) const;

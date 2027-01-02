@@ -60,11 +60,10 @@ bool TryDecodeKonka(const std::vector<uint16_t>& t, DecodedIrSignal& out)
     const int addr = static_cast<int>((code >> 8) & 0xFF);
     const int cmd = static_cast<int>(code & 0xFF);
     std::ostringstream desc;
-    desc << "康佳 KONKA 16位电视按键 · 地址 " << FormatHex(addr, 8) << " · 键码 " << FormatHex(cmd, 8)
-         << "（建议存为 Raw 波形精准重放）";
+    desc << "康佳 KONKA 16位电视按键 · 地址 " << FormatHex(addr, 8) << " · 键码 " << FormatHex(cmd, 8);
 
     out.protocol = "KONKA";
-    out.kind = "raw";
+    out.kind = "key";
     out.bits = 16;
     out.code = FormatHex(code, 16);
     out.description = desc.str();

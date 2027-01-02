@@ -40,7 +40,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.5.1";
+static const char* kFirmwareVersion = "1.6.0";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -699,6 +699,29 @@ bool executeUniversalAc(const String& proto, JsonObject state, String& outMsg) {
   return true;
 }
 
+// Konka 16-bit TV protocol via hardware RMT (3000/3000 hdr, 500/1500=0, 500/2500=1, 500/4000+500 end, 2 frames)
+bool rmtSendKonka(uint16_t code) {
+  // Each frame: 2 (hdr) + 32 (16 bits) + 3 (500, 4000, 500) = 37 timings
+  // 2 frames + 1 inter-frame gap (22750us) = 75 timings
+  uint16_t timings[75];
+  size_t idx = 0;
+  for (int rep = 0; rep < 2; ++rep) {
+    if (rep > 0) {
+      timings[idx++] = 22750;
+    }
+    timings[idx++] = 3000;
+    timings[idx++] = 3000;
+    for (int bit = 15; bit >= 0; --bit) {
+      timings[idx++] = 520;
+      timings[idx++] = ((code >> bit) & 1U) ? 2480 : 1480;
+    }
+    timings[idx++] = 520;
+    timings[idx++] = 3980;
+    timings[idx++] = 520;
+  }
+  return rmtSendRawArray(timings, idx, 38000);
+}
+
 bool executeKey(const String& proto, const String& codeStr, uint16_t bits, String& outMsg) {
   uint64_t code = strtoull(codeStr.c_str(), nullptr, 0);
   if (proto.equalsIgnoreCase("nec")) {
@@ -707,13 +730,27 @@ bool executeKey(const String& proto, const String& codeStr, uint16_t bits, Strin
     Serial.println("[IR TX] " + outMsg);
     return ok;
   }
-  if (proto.equalsIgnoreCase("sony"))           irsend.sendSony(code, bits);
+  if (proto.equalsIgnoreCase("konka")) {
+    bool ok = rmtSendKonka(static_cast<uint16_t>(code));
+    outMsg = "Key(RMT) konka " + codeStr + " (16b)";
+    Serial.println("[IR TX] " + outMsg);
+    return ok;
+  }
+  if (proto.equalsIgnoreCase("sony"))           irsend.sendSony(code, bits, 2);
   else if (proto.equalsIgnoreCase("samsung"))   irsend.sendSAMSUNG(code, bits);
   else if (proto.equalsIgnoreCase("lg"))        irsend.sendLG(code, bits);
   else if (proto.equalsIgnoreCase("rc5"))       irsend.sendRC5(code, bits);
   else if (proto.equalsIgnoreCase("rc6"))       irsend.sendRC6(code, bits);
   else if (proto.equalsIgnoreCase("panasonic")) irsend.sendPanasonic64(code, bits);
   else {
+    String upper = proto;
+    upper.toUpperCase();
+    decode_type_t dt = strToDecodeType(upper.c_str());
+    if (dt != decode_type_t::UNKNOWN && irsend.send(dt, code, bits)) {
+      outMsg = "Key(" + upper + ") " + codeStr + " (" + String(bits) + "b)";
+      Serial.println("[IR TX] " + outMsg);
+      return true;
+    }
     outMsg = "Unsupported key protocol: " + proto;
     return false;
   }

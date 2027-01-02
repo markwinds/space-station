@@ -1,4 +1,5 @@
 #include "ir/ir_service.hpp"
+#include "ir/ir_presets.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -12,7 +13,7 @@ namespace spacestation::ir
 {
 namespace
 {
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
 
 std::string FormatUtcNow()
 {
@@ -272,6 +273,8 @@ void IrService::OpenAndMigrateLocked()
         CREATE TABLE IF NOT EXISTS ir_remote_templates (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
+            brand TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'custom',
             kind TEXT NOT NULL,
             protocol TEXT NOT NULL,
             model TEXT NOT NULL DEFAULT '',
@@ -300,65 +303,36 @@ void IrService::OpenAndMigrateLocked()
             payload_json TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
-        PRAGMA user_version = 2;
+        PRAGMA user_version = 3;
     )SQL");
 }
 
 void IrService::SeedBuiltinTemplatesLocked()
 {
-    struct BuiltinTpl
-    {
-        const char* id;
-        const char* name;
-        const char* kind;
-        const char* protocol;
-        const char* model;
-        int sort_order;
-    };
-
-    static const BuiltinTpl kBuiltins[] = {
-        {"tpl_gree_yap0f", "格力空调 (YAP0F20 128位)", "ac", "gree", "yap0f", 0},
-        {"tpl_gree_std", "格力空调 (通用 64位)", "ac", "gree", "yaw1f", 1},
-        {"tpl_midea_ac", "美的空调", "ac", "midea", "", 2},
-        {"tpl_coolix_ac", "美的/华凌系空调 (Coolix)", "ac", "coolix", "", 3},
-        {"tpl_daikin_ac", "大金空调", "ac", "daikin", "", 4},
-        {"tpl_haier_ac", "海尔空调", "ac", "haier", "", 5},
-        {"tpl_panasonic_ac", "松下空调", "ac", "panasonic", "", 6},
-        {"tpl_tcl_ac", "TCL 空调", "ac", "tcl", "", 7},
-        {"tpl_mitsubishi_ac", "三菱电机空调", "ac", "mitsubishi_ac", "", 8},
-        {"tpl_mitsubishi_heavy", "三菱重工空调", "ac", "mitsubishi_heavy_152", "", 9},
-        {"tpl_hitachi_ac", "日立空调", "ac", "hitachi_ac", "", 10},
-        {"tpl_toshiba_ac", "东芝空调", "ac", "toshiba_ac", "", 11},
-        {"tpl_fujitsu_ac", "富士通空调", "ac", "fujitsu_ac", "", 12},
-        {"tpl_kelon_ac", "科龙 / 海信空调", "ac", "kelon", "", 13},
-        {"tpl_sharp_ac", "夏普空调", "ac", "sharp_ac", "", 14},
-        {"tpl_samsung_ac", "三星空调", "ac", "samsung_ac", "", 15},
-        {"tpl_lg_ac", "LG 空调", "ac", "lg", "", 16},
-        {"tpl_carrier_ac", "开利空调", "ac", "carrier_ac64", "", 17},
-        {"tpl_tv_nec", "通用电视 (NEC/学习)", "custom", "nec", "", 18},
-        {"tpl_tv_konka", "康佳电视 (Konka/学习)", "custom", "raw", "", 19},
-        {"tpl_fan_nec", "通用电风扇 (学习)", "custom", "nec", "", 20},
-    };
-
     const auto now = FormatUtcNow();
     const char* sql = R"SQL(
         INSERT OR IGNORE INTO ir_remote_templates
-        (id, name, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, '[]', 1, ?6, ?7, ?8);
+        (id, name, brand, category, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11);
     )SQL";
-    for (const auto& item : kBuiltins)
+    int order = 0;
+    for (const auto& preset : IrPresetLibrary::All())
     {
+        const auto buttons_str = preset.ToButtonsJson().dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK)
         {
-            sqlite3_bind_text(stmt, 1, item.id, -1, SQLITE_STATIC);
-            sqlite3_bind_text(stmt, 2, item.name, -1, SQLITE_STATIC);
-            sqlite3_bind_text(stmt, 3, item.kind, -1, SQLITE_STATIC);
-            sqlite3_bind_text(stmt, 4, item.protocol, -1, SQLITE_STATIC);
-            sqlite3_bind_text(stmt, 5, item.model, -1, SQLITE_STATIC);
-            sqlite3_bind_int(stmt, 6, item.sort_order);
-            sqlite3_bind_text(stmt, 7, now.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(stmt, 8, now.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 1, preset.id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, preset.name.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 3, preset.brand.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 4, preset.category.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 5, preset.kind.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 6, preset.protocol.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 7, preset.model.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 8, buttons_str.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int(stmt, 9, order++);
+            sqlite3_bind_text(stmt, 10, now.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 11, now.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_step(stmt);
             sqlite3_finalize(stmt);
         }
@@ -367,19 +341,21 @@ void IrService::SeedBuiltinTemplatesLocked()
 
 nlohmann::json IrService::RowToTemplateJson(sqlite3_stmt* stmt) const
 {
-    auto buttons = ParseJsonOrDefault(SafeColumnText(stmt, 5), nlohmann::json::array());
+    auto buttons = ParseJsonOrDefault(SafeColumnText(stmt, 7), nlohmann::json::array());
     if (!buttons.is_array()) buttons = nlohmann::json::array();
     return {
         {"id", SafeColumnText(stmt, 0)},
         {"name", SafeColumnText(stmt, 1)},
-        {"kind", SafeColumnText(stmt, 2)},
-        {"protocol", SafeColumnText(stmt, 3)},
-        {"model", SafeColumnText(stmt, 4)},
+        {"brand", SafeColumnText(stmt, 2)},
+        {"category", SafeColumnText(stmt, 3)},
+        {"kind", SafeColumnText(stmt, 4)},
+        {"protocol", SafeColumnText(stmt, 5)},
+        {"model", SafeColumnText(stmt, 6)},
         {"buttons", std::move(buttons)},
-        {"isBuiltin", sqlite3_column_int(stmt, 6) != 0},
-        {"sortOrder", sqlite3_column_int(stmt, 7)},
-        {"createdAt", SafeColumnText(stmt, 8)},
-        {"updatedAt", SafeColumnText(stmt, 9)},
+        {"isBuiltin", sqlite3_column_int(stmt, 8) != 0},
+        {"sortOrder", sqlite3_column_int(stmt, 9)},
+        {"createdAt", SafeColumnText(stmt, 10)},
+        {"updatedAt", SafeColumnText(stmt, 11)},
     };
 }
 
@@ -422,7 +398,7 @@ nlohmann::json IrService::ListTemplates() const
     std::lock_guard lock(mutex_);
     nlohmann::json items = nlohmann::json::array();
     const char* sql =
-        "SELECT id, name, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at "
+        "SELECT id, name, brand, category, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at "
         "FROM ir_remote_templates ORDER BY sort_order ASC, created_at ASC;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -438,7 +414,7 @@ nlohmann::json IrService::GetTemplate(const std::string& id) const
 {
     std::lock_guard lock(mutex_);
     const char* sql =
-        "SELECT id, name, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at "
+        "SELECT id, name, brand, category, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at "
         "FROM ir_remote_templates WHERE id = ?1;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -463,6 +439,8 @@ nlohmann::json IrService::CreateTemplate(const nlohmann::json& payload)
 
     const auto protocol = Trim(payload.value("protocol", std::string{kind == "ac" ? "gree" : "nec"}));
     const auto model = Trim(payload.value("model", std::string{protocol == "gree" ? "yap0f" : ""}));
+    const auto brand = Trim(payload.value("brand", std::string{}));
+    const auto category = Trim(payload.value("category", std::string{kind == "ac" ? "ac" : "custom"}));
 
     nlohmann::json buttons = nlohmann::json::array();
     if (payload.contains("buttons") && payload["buttons"].is_array())
@@ -478,8 +456,8 @@ nlohmann::json IrService::CreateTemplate(const nlohmann::json& payload)
         std::lock_guard lock(mutex_);
         const char* sql = R"SQL(
             INSERT INTO ir_remote_templates
-            (id, name, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_remote_templates), ?7, ?8);
+            (id, name, brand, category, kind, protocol, model, buttons_json, is_builtin, sort_order, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM ir_remote_templates), ?9, ?10);
         )SQL";
         sqlite3_stmt* stmt = nullptr;
         if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK)
@@ -488,12 +466,14 @@ nlohmann::json IrService::CreateTemplate(const nlohmann::json& payload)
         }
         sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 3, kind.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 4, protocol.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 5, model.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 6, buttons_str.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 7, now.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(stmt, 8, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 3, brand.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 4, category.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 5, kind.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 6, protocol.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 7, model.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 8, buttons_str.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 9, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 10, now.c_str(), -1, SQLITE_TRANSIENT);
         const int rc = sqlite3_step(stmt);
         sqlite3_finalize(stmt);
         if (rc != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db_));
@@ -592,6 +572,71 @@ nlohmann::json IrService::DeleteTemplateButton(const std::string& template_id, c
         }
     }
     return UpdateTemplate(template_id, {{"buttons", filtered}});
+}
+
+nlohmann::json IrService::MatchPresets(const nlohmann::json& signals) const
+{
+    std::vector<CapturedSignalInput> inputs;
+    if (signals.is_array())
+    {
+        for (const auto& s : signals)
+        {
+            if (!s.is_object()) continue;
+            CapturedSignalInput in;
+            in.protocol = s.value("protocol", std::string{});
+            in.kind = s.value("kind", std::string{});
+            in.code = s.value("code", std::string{});
+            in.bits = s.value("bits", 0);
+            if (s.contains("acState") && s["acState"].is_object()) in.ac_state = s["acState"];
+            inputs.push_back(std::move(in));
+        }
+    }
+
+    auto matches = IrPresetLibrary::Match(inputs, 6);
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& m : matches) arr.push_back(m.ToJson());
+    return arr;
+}
+
+nlohmann::json IrService::QuickBuildFromPreset(
+    const std::string& preset_id,
+    const std::string& device_mac,
+    const std::string& custom_name,
+    const nlohmann::json& initial_ac_state)
+{
+    const auto* preset = IrPresetLibrary::FindById(preset_id);
+    if (!preset) throw std::invalid_argument("找不到预置遥控器型号: " + preset_id);
+
+    // Reuse the built-in template if it exists, otherwise create a fresh template from the preset
+    nlohmann::json tpl = GetTemplate(preset->id);
+    if (tpl.is_null())
+    {
+        tpl = CreateTemplate({
+            {"name", custom_name.empty() ? preset->name : custom_name},
+            {"brand", preset->brand},
+            {"category", preset->category},
+            {"kind", preset->kind},
+            {"protocol", preset->protocol},
+            {"model", preset->model},
+            {"buttons", preset->ToButtonsJson()},
+        });
+    }
+
+    nlohmann::json binding = nullptr;
+    const auto clean_mac = Trim(device_mac);
+    if (!clean_mac.empty())
+    {
+        binding = BindTemplateToDevice(clean_mac, tpl["id"].get<std::string>(), custom_name);
+        if (preset->kind == "ac" && initial_ac_state.is_object() && !initial_ac_state.empty())
+        {
+            binding = UpdateBindingAcState(binding["id"].get<std::string>(), initial_ac_state);
+        }
+    }
+
+    return {
+        {"template", std::move(tpl)},
+        {"binding", std::move(binding)},
+    };
 }
 
 // --- Bindings (Many-to-Many Device <-> Template with Per-Device State) ---
@@ -778,9 +823,9 @@ void IrService::EnsureDeviceHasDefaultBinding(const std::string& mac)
             sqlite3_finalize(stmt);
         }
     }
-    if (count == 0 && !GetTemplate("tpl_gree_yap0f").is_null())
+    if (count == 0 && !GetTemplate("preset_ac_gree_yap0f").is_null())
     {
-        BindTemplateToDevice(clean_mac, "tpl_gree_yap0f", "格力空调");
+        BindTemplateToDevice(clean_mac, "preset_ac_gree_yap0f", "格力空调");
     }
 }
 

@@ -4333,6 +4333,52 @@ void HttpServer::RegisterRoutes()
         {drogon::Post});
 
     drogon::app().registerHandler(
+        "/api/tools/ir/match",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const auto signals = body.contains("signals") ? body["signals"] : nlohmann::json::array();
+                auto matches = ir_service_.MatchPresets(signals);
+                callback(JsonResponse({{"ok", true}, {"matches", std::move(matches)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/quick-build",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const std::string preset_id = body.value("presetId", std::string{});
+                const std::string device_id = body.value("deviceId", std::string{});
+                const std::string custom_name = body.value("customName", std::string{});
+                const auto initial_ac = body.contains("initialAcState") ? body["initialAcState"] : nlohmann::json{};
+                auto res = ir_service_.QuickBuildFromPreset(preset_id, device_id, custom_name, initial_ac);
+                res["ok"] = true;
+                callback(JsonResponse(res));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
         "/api/tools/ir/devices/order",
         [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
             if (!RequireSecureRequest(req, callback)) return;

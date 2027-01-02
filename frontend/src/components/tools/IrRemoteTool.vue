@@ -2,15 +2,215 @@
   <div class="ir-page">
     <!-- ==================== INLINE SUB-VIEWS (Mobile-Friendly, No Floating Modals) ==================== -->
 
-    <!-- Sub-view: Bind Remote from Library -->
-    <div v-if="subView === 'bind'" class="ir-card subview-card">
+    <!-- Sub-view: Smart Remote Enrollment Wizard (1-to-3 Keys Auto-Build) -->
+    <div v-if="subView === 'wizard'" class="ir-card subview-card wizard-card">
       <div class="subview-header">
-        <button class="back-btn" @click="subView = null">← 返回</button>
+        <button class="back-btn" @click="closeSubView">← 返回</button>
+        <div class="subview-title">🎯 智能录入新遥控器</div>
+      </div>
+
+      <!-- Listening Hero -->
+      <div class="wizard-hero" :class="{ active: wizardListening }">
+        <div class="wizard-pulse-wrap">
+          <span class="wizard-pulse-ring" />
+          <span class="wizard-pulse-core">📡</span>
+        </div>
+        <div class="wizard-hero-text">
+          <div class="wizard-hero-title">
+            {{ wizardListening ? "正在聆听红外信号…" : "未连接可用接收设备" }}
+          </div>
+          <div class="wizard-hero-sub">
+            对着 ESP32 按原装遥控器<strong>任意 1~3 个键</strong>，自动识别品牌并匹配整套遥控器
+          </div>
+        </div>
+      </div>
+
+      <!-- Receiver Device & Target Binding Row -->
+      <div class="wizard-config-bar">
+        <div class="wizard-cfg-item">
+          <span class="wizard-cfg-label">接收设备</span>
+          <n-select
+            v-if="onlineDevices.length > 0"
+            v-model:value="wizardDeviceId"
+            size="small"
+            style="width: 148px"
+            :options="onlineDevices.map((d) => ({ label: d.name, value: d.deviceId }))"
+            @update:value="handleWizardDeviceChange"
+          />
+          <span v-else class="wizard-offline-hint">暂无在线 ESP32</span>
+        </div>
+        <n-checkbox v-model:checked="wizardAutoBind" size="small">
+          生成后自动绑定到当前设备
+        </n-checkbox>
+      </div>
+
+      <!-- Captured Signals Strip -->
+      <div class="wizard-section">
+        <div class="wizard-section-head">
+          <span class="wizard-section-title">
+            已采集按键 ({{ wizardCaptures.length }})
+          </span>
+          <div class="inline-actions">
+            <button
+              v-if="wizardCaptures.length > 0"
+              type="button"
+              class="text-link-btn"
+              @click="wizardShowRaw = !wizardShowRaw"
+            >
+              {{ wizardShowRaw ? "收起波形" : "查看波形/时间戳" }}
+            </button>
+            <button
+              v-if="wizardCaptures.length > 0"
+              type="button"
+              class="text-link-btn danger"
+              @click="resetWizardSession"
+            >
+              清空重来
+            </button>
+          </div>
+        </div>
+
+        <div v-if="wizardCaptures.length === 0" class="wizard-empty-hint">
+          等待按下原装遥控器…（空调按任意键即识别；电视/风扇多按 1~2 个不同键可精准收窄候选）
+        </div>
+        <div v-else class="wizard-chips">
+          <div v-for="(cap, idx) in wizardCaptures" :key="idx" class="wizard-chip">
+            <span class="wizard-chip-idx">#{{ idx + 1 }}</span>
+            <span class="wizard-chip-proto">{{ cap.protocol || "UNKNOWN" }}</span>
+            <span v-if="cap.code" class="wizard-chip-code">{{ cap.code }}</span>
+            <span v-else class="wizard-chip-code">{{ cap.timings?.length || 0 }}脉冲</span>
+          </div>
+        </div>
+
+        <div v-if="wizardShowRaw && wizardCaptures.length > 0" class="wizard-raw-list">
+          <pre v-for="(cap, idx) in wizardCaptures" :key="`raw-${idx}`" class="capture-raw">{{ formatCaptureDump(cap) }}</pre>
+        </div>
+      </div>
+
+      <!-- Smart Match Candidates -->
+      <div v-if="wizardCaptures.length > 0" class="wizard-section">
+        <div class="wizard-section-head">
+          <span class="wizard-section-title">
+            智能匹配候选
+            <span v-if="wizardMatching" class="wizard-matching-tag">匹配中…</span>
+            <span v-else class="wizard-count-tag">({{ wizardMatches.length }})</span>
+          </span>
+          <span v-if="wizardMatches.length > 1" class="wizard-narrow-tip">再按一个不同键可继续缩小范围</span>
+        </div>
+
+        <!-- Matched Candidate Cards -->
+        <div v-if="wizardMatches.length > 0" class="candidate-list">
+          <div
+            v-for="(m, idx) in wizardMatches"
+            :key="m.presetId"
+            class="candidate-card"
+            :class="{ top: idx === 0 }"
+          >
+            <div class="candidate-top">
+              <div class="candidate-title-wrap">
+                <div class="candidate-title">
+                  <span v-if="idx === 0" class="candidate-best">推荐</span>
+                  <strong>{{ m.name }}</strong>
+                </div>
+                <div class="candidate-badges">
+                  <span class="tpl-badge">{{ categoryLabelMap[m.category] || "自定义" }}</span>
+                  <span class="tpl-badge proto">{{ m.protocol.toUpperCase() }}</span>
+                  <span class="candidate-hit-pill" :class="{ exact: m.exactHits > 0 }">
+                    {{
+                      m.kind === "ac"
+                        ? "100% 识别空调协议"
+                        : m.exactHits > 0
+                          ? `精确命中 ${m.exactHits}/${m.totalSignals} 键`
+                          : `同品牌地址匹配`
+                    }}
+                  </span>
+                  <span class="candidate-meta-pill">
+                    {{ m.kind === "ac" ? "完整空调面板" : `${m.buttonCount} 个预置按键` }}
+                  </span>
+                </div>
+                <div v-if="m.matchedKeys && m.matchedKeys.length > 0" class="candidate-matched-keys">
+                  命中：{{ m.matchedKeys.join("、") }}
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Test Send Buttons -->
+            <div v-if="m.kind === 'custom' && m.testButtons && m.testButtons.length > 0" class="candidate-test-row">
+              <span class="candidate-test-label">试发验证：</span>
+              <button
+                v-for="tb in m.testButtons"
+                :key="tb.id"
+                type="button"
+                class="test-send-pill"
+                :disabled="sending"
+                @click="handleWizardTestKey(tb)"
+              >
+                <span v-if="tb.icon">{{ tb.icon }}</span>
+                <span>{{ tb.label }}</span>
+              </button>
+            </div>
+            <div v-else-if="m.kind === 'ac'" class="candidate-test-row">
+              <span class="candidate-test-label">试发验证：</span>
+              <button
+                type="button"
+                class="test-send-pill"
+                :disabled="sending"
+                @click="handleWizardTestAc(m)"
+              >
+                ❄️ 试发 26°C 制冷
+              </button>
+            </div>
+
+            <div class="candidate-actions">
+              <n-button
+                block
+                :type="idx === 0 ? 'primary' : 'default'"
+                :secondary="idx !== 0"
+                :loading="wizardBuildingId === m.presetId"
+                @click="handleWizardQuickBuild(m)"
+              >
+                就是它，一键生成遥控器
+              </n-button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zero Matches Fallback -->
+        <div v-else-if="!wizardMatching" class="wizard-nomatch-card">
+          <div class="wizard-nomatch-title">暂未在离线码库中匹配到现成型号</div>
+          <div class="wizard-nomatch-sub">
+            可能是小众品牌或非标编码。你可以清空重试，或直接将已采集的 {{ wizardCaptures.length }} 个按键转为自定义遥控器，后续逐键补录即可。
+          </div>
+          <div class="wizard-nomatch-actions">
+            <n-button secondary @click="resetWizardSession">清空重试</n-button>
+            <n-button type="primary" :loading="wizardConverting" @click="handleWizardConvertCustom">
+              转为自定义遥控器（带入 {{ wizardCaptures.length }} 键）
+            </n-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sub-view: Bind Remote from Library -->
+    <div v-else-if="subView === 'bind'" class="ir-card subview-card">
+      <div class="subview-header">
+        <button class="back-btn" @click="closeSubView">← 返回</button>
         <div class="subview-title">为「{{ activeDevice?.name || "" }}」添加遥控器</div>
       </div>
       <div class="form-stack">
+        <div class="bind-wizard-cta" @click="openWizardView()">
+          <div class="bind-wizard-cta-left">
+            <span class="bind-wizard-ico">🎯</span>
+            <div>
+              <div class="bind-wizard-title">不确定型号？智能录入新遥控器</div>
+              <div class="bind-wizard-sub">按原装遥控器 1~3 个键，自动识别并生成整套遥控器</div>
+            </div>
+          </div>
+          <span class="bind-wizard-arrow">→</span>
+        </div>
+
         <div class="field">
-          <label class="field-label">从公用遥控器库选择模板（支持搜索）</label>
+          <label class="field-label">或从公用遥控器库直接选择（支持搜索）</label>
           <n-select v-model:value="bindForm.templateId" filterable :options="sortedTemplateOptions" />
         </div>
         <div class="field">
@@ -26,7 +226,7 @@
     <!-- Sub-view: Copy AC State -->
     <div v-else-if="subView === 'copy'" class="ir-card subview-card">
       <div class="subview-header">
-        <button class="back-btn" @click="subView = null">← 返回</button>
+        <button class="back-btn" @click="closeSubView">← 返回</button>
         <div class="subview-title">复制空调状态到其他设备</div>
       </div>
       <div class="form-stack">
@@ -47,16 +247,16 @@
       </div>
     </div>
 
-    <!-- Sub-view: Create Remote Template -->
+    <!-- Sub-view: Create Remote Template (Manual Secondary Entry) -->
     <div v-else-if="subView === 'createTpl'" class="ir-card subview-card">
       <div class="subview-header">
-        <button class="back-btn" @click="subView = null">← 返回</button>
-        <div class="subview-title">新建公用遥控器模板</div>
+        <button class="back-btn" @click="closeSubView">← 返回</button>
+        <div class="subview-title">手动新建遥控器模板</div>
       </div>
       <div class="form-stack">
         <div class="field">
           <label class="field-label">模板名称</label>
-          <n-input v-model:value="tplForm.name" placeholder="例如：康佳电视、小米电视、格力电风扇" />
+          <n-input v-model:value="tplForm.name" placeholder="例如：客厅组合遥控、投影仪、格力电风扇" />
         </div>
         <div class="field">
           <label class="field-label">遥控器类型</label>
@@ -79,21 +279,54 @@
       </div>
     </div>
 
-    <!-- Sub-view: Add / Save Button to Template -->
+    <!-- Sub-view: Add Single Button to Locked Template (With Integrated 1-Key IR Capture) -->
     <div v-else-if="subView === 'addBtn'" class="ir-card subview-card">
       <div class="subview-header">
-        <button class="back-btn" @click="subView = null">← 返回</button>
-        <div class="subview-title">保存按键到遥控器模板</div>
+        <button class="back-btn" @click="closeSubView">← 返回</button>
+        <div class="subview-title">添加单个按键</div>
       </div>
       <div class="form-stack">
-        <div class="field">
-          <label class="field-label">目标模板（空调模板也可挂扩展键）</label>
-          <n-select v-model:value="btnForm.templateId" filterable :options="sortedTemplateOptions" />
+        <div class="locked-tpl-bar">
+          <span class="locked-tpl-label">目标遥控器</span>
+          <strong class="locked-tpl-name">{{ targetTemplateName }}</strong>
+        </div>
+
+        <!-- Integrated 1-Key IR Capture Box -->
+        <div class="single-capture-box" :class="{ listening: btnCapturing, captured: !!btnCapturedSummary }">
+          <div class="single-capture-top">
+            <div class="single-capture-info">
+              <div class="single-capture-title">
+                <span v-if="btnCapturing">📡 正在等待按键信号…</span>
+                <span v-else-if="btnCapturedSummary">✅ 已采集：{{ btnCapturedSummary }}</span>
+                <span v-else>📡 从原装遥控器采集信号</span>
+              </div>
+              <div class="single-capture-sub">
+                <span v-if="btnCapturing">请对着 ESP32 按一下原装遥控器对应的按键，收到后自动填入</span>
+                <span v-else-if="btnCapturedSummary">可直接填写下方名称保存，或点右侧重新采集</span>
+                <span v-else>点击开始后按 1 下原装遥控器即可自动录入协议与波形</span>
+              </div>
+            </div>
+            <n-button
+              size="small"
+              :type="btnCapturing ? 'warning' : 'primary'"
+              :secondary="!btnCapturing"
+              :disabled="onlineDevices.length === 0"
+              @click="toggleSingleKeyCapture"
+            >
+              {{ btnCapturing ? "停止" : btnCapturedSummary ? "重新采集" : "开始采集" }}
+            </n-button>
+          </div>
+          <div v-if="btnCapturedRawDump" class="single-capture-extra">
+            <button type="button" class="text-link-btn" @click="btnShowRaw = !btnShowRaw">
+              {{ btnShowRaw ? "收起完整波形与时间戳" : "查看完整波形与时间戳" }}
+            </button>
+            <pre v-if="btnShowRaw" class="capture-raw">{{ btnCapturedRawDump }}</pre>
+          </div>
         </div>
 
         <div class="field">
           <label class="field-label">按键名称</label>
-          <n-input v-model:value="btnForm.label" placeholder="例如：电源、返回、静音、辅热" />
+          <n-input v-model:value="btnForm.label" placeholder="例如：电源、返回、静音、信号源、自清洁" />
         </div>
 
         <div class="field">
@@ -138,41 +371,50 @@
           </div>
         </div>
 
-        <div class="field">
-          <label class="field-label">发送类型</label>
-          <div class="seg-2">
-            <button type="button" class="seg-btn" :class="{ active: btnForm.type === 'raw' }" @click="btnForm.type = 'raw'">
-              Raw 原始波形
-            </button>
-            <button type="button" class="seg-btn" :class="{ active: btnForm.type === 'key' }" @click="btnForm.type = 'key'">
-              标准协议码
-            </button>
-          </div>
+        <!-- Collapsible Manual / Advanced Protocol Details -->
+        <div class="advanced-toggle-row">
+          <button type="button" class="text-link-btn" @click="btnShowManual = !btnShowManual">
+            {{ btnShowManual ? "收起协议 / 手动码值设置 ▲" : "展开协议 / 手动码值设置 ▼" }}
+          </button>
         </div>
 
-        <template v-if="btnForm.type === 'key'">
+        <template v-if="btnShowManual">
           <div class="field">
-            <label class="field-label">协议</label>
-            <n-select v-model:value="btnForm.protocol" filterable :options="keyProtocolOptions" />
+            <label class="field-label">发送类型</label>
+            <div class="seg-2">
+              <button type="button" class="seg-btn" :class="{ active: btnForm.type === 'key' }" @click="btnForm.type = 'key'">
+                标准协议码
+              </button>
+              <button type="button" class="seg-btn" :class="{ active: btnForm.type === 'raw' }" @click="btnForm.type = 'raw'">
+                Raw 原始波形
+              </button>
+            </div>
           </div>
-          <div class="field">
-            <label class="field-label">十六进制码</label>
-            <n-input v-model:value="btnForm.code" placeholder="0x20DF10EF" />
-          </div>
-          <div class="field">
-            <label class="field-label">位数 (bits)</label>
-            <n-input-number v-model:value="btnForm.bits" :min="8" :max="128" style="width: 100%" />
-          </div>
-        </template>
-        <template v-else>
-          <div class="field">
-            <label class="field-label">载波频率 (kHz)</label>
-            <n-input-number v-model:value="btnForm.freqKhz" :min="20" :max="60" style="width: 100%" />
-          </div>
-          <div class="field">
-            <label class="field-label">微秒脉冲数组（逗号分隔）</label>
-            <n-input v-model:value="btnForm.timingsText" type="textarea" :rows="4" placeholder="9000, 4500, 560, ..." />
-          </div>
+
+          <template v-if="btnForm.type === 'key'">
+            <div class="field">
+              <label class="field-label">协议</label>
+              <n-select v-model:value="btnForm.protocol" filterable :options="keyProtocolOptions" />
+            </div>
+            <div class="field">
+              <label class="field-label">十六进制码</label>
+              <n-input v-model:value="btnForm.code" placeholder="例如：0x0262 或 0x20DF10EF" />
+            </div>
+            <div class="field">
+              <label class="field-label">位数 (bits)</label>
+              <n-input-number v-model:value="btnForm.bits" :min="8" :max="128" style="width: 100%" />
+            </div>
+          </template>
+          <template v-else>
+            <div class="field">
+              <label class="field-label">载波频率 (kHz)</label>
+              <n-input-number v-model:value="btnForm.freqKhz" :min="20" :max="60" style="width: 100%" />
+            </div>
+            <div class="field">
+              <label class="field-label">微秒脉冲数组（逗号分隔）</label>
+              <n-input v-model:value="btnForm.timingsText" type="textarea" :rows="4" placeholder="9000, 4500, 560, ..." />
+            </div>
+          </template>
         </template>
 
         <div class="subview-footer">
@@ -184,7 +426,7 @@
     <!-- Sub-view: Rename Device -->
     <div v-else-if="subView === 'renameDev'" class="ir-card subview-card">
       <div class="subview-header">
-        <button class="back-btn" @click="subView = null">← 返回</button>
+        <button class="back-btn" @click="closeSubView">← 返回</button>
         <div class="subview-title">修改设备别名</div>
       </div>
       <div class="form-stack">
@@ -271,7 +513,10 @@
 
         <div v-if="activeDevice && !activeBinding" class="ir-card ir-empty-card">
           <div class="ir-empty">「{{ activeDevice.name }}」还没有绑定遥控器。</div>
-          <n-button type="primary" size="small" @click="openBindView">从公用遥控器库添加</n-button>
+          <div class="empty-cta-row">
+            <n-button type="primary" size="small" @click="openWizardView()">🎯 智能录入遥控器</n-button>
+            <n-button secondary size="small" @click="openBindView">从库中选择</n-button>
+          </div>
         </div>
 
         <!-- AC Remote Panel -->
@@ -471,58 +716,22 @@
         </div>
       </template>
 
-      <!-- ==================== TAB 2: REMOTE LIBRARY & LEARNING ==================== -->
+      <!-- ==================== TAB 2: REMOTE LIBRARY & SMART ENROLLMENT ==================== -->
       <template v-else-if="activeTab === 'library'">
-        <div class="ir-card">
-          <div class="section-header">
-            <div class="section-title">
-              云端红外学习 / 协议识别
-              <span v-if="learnDevice?.learnMode" class="learn-live">● 正在监听 {{ learnDevice.name }}</span>
-            </div>
-            <div class="inline-actions">
-              <n-select
-                v-if="onlineDevices.length > 0"
-                v-model:value="learnDeviceId"
-                size="tiny"
-                style="width: 120px"
-                :options="onlineDevices.map((d) => ({ label: d.name, value: d.deviceId }))"
-              />
-              <n-button
-                size="small"
-                :type="learnDevice?.learnMode ? 'warning' : 'primary'"
-                secondary
-                :disabled="!learnDevice"
-                @click="handleToggleLearn"
-              >
-                {{ learnDevice?.learnMode ? "关闭学习" : "开启学习" }}
-              </n-button>
-            </div>
-          </div>
-
-          <div v-if="captures.length === 0" class="ir-empty">
-            开启学习后，对着 ESP32 的红外接收头（GPIO 5）按任意遥控器；原始脉冲会上传至 dd 云端（内置 110+ 协议 + 康佳 + 自动分析）解码，并打印完整数据与时间戳。
-          </div>
-          <div v-else class="capture-list">
-            <div v-for="(cap, idx) in captures" :key="idx" class="capture-item capture-item-full">
-              <div class="capture-top">
-                <div class="capture-info">
-                  <div class="capture-proto">
-                    <span class="capture-time">{{ formatTime(cap.capturedAt || "") }}</span>
-                    <strong>{{ cap.protocol || "UNKNOWN" }}</strong>
-                    <span v-if="cap.code"> · {{ cap.code }} ({{ cap.bits || 0 }}b)</span>
-                    <span v-if="cap.timings?.length"> · {{ cap.timings.length }}段</span>
-                  </div>
-                  <div v-if="cap.description" class="capture-desc">{{ cap.description }}</div>
-                </div>
-                <div class="capture-actions">
-                  <n-button size="tiny" quaternary @click="copyCaptureData(cap)">复制</n-button>
-                  <n-button size="tiny" secondary @click="handleReplayCapture(cap)">试发</n-button>
-                  <n-button size="tiny" type="primary" secondary @click="openSaveCapture(cap)">存为按键</n-button>
-                </div>
+        <!-- Smart Enrollment Hero Banner -->
+        <div class="ir-card wizard-banner-card">
+          <div class="wizard-banner-body">
+            <div class="wizard-banner-icon">🎯</div>
+            <div class="wizard-banner-text">
+              <div class="wizard-banner-title">智能录入新遥控器</div>
+              <div class="wizard-banner-desc">
+                对着 ESP32 按原装遥控器 1~3 个键，自动识别品牌并一键生成整套遥控器
               </div>
-              <pre class="capture-raw">{{ formatCaptureDump(cap) }}</pre>
             </div>
           </div>
+          <n-button block type="primary" :disabled="onlineDevices.length === 0" @click="openWizardView()">
+            {{ onlineDevices.length > 0 ? "开始录入遥控器" : "请先上线一台带接收头的 ESP32" }}
+          </n-button>
         </div>
 
         <div class="ir-card">
@@ -532,12 +741,25 @@
               <n-button size="tiny" secondary :type="tplSortAlpha ? 'primary' : 'default'" @click="tplSortAlpha = !tplSortAlpha">
                 {{ tplSortAlpha ? "A-Z" : "默认" }}
               </n-button>
-              <n-button size="small" type="primary" secondary @click="openCreateTplView">+ 新建</n-button>
+              <n-button size="tiny" quaternary @click="openCreateTplView">+ 手动新建</n-button>
             </div>
           </div>
 
+          <div class="category-filter-bar h-scroll">
+            <button
+              v-for="cat in categoryFilterOptions"
+              :key="cat.value"
+              type="button"
+              class="cat-pill"
+              :class="{ active: tplCategoryFilter === cat.value }"
+              @click="tplCategoryFilter = cat.value"
+            >
+              {{ cat.label }}
+            </button>
+          </div>
+
           <div class="tpl-search-bar">
-            <n-input v-model:value="tplSearch" size="small" clearable placeholder="搜索遥控器名称或协议（如：格力 / 康佳 / 三菱 / NEC）" />
+            <n-input v-model:value="tplSearch" size="small" clearable placeholder="搜索品牌、遥控器名称或协议（如：格力 / 康佳 / 索尼 / NEC）" />
           </div>
 
           <div v-if="filteredTemplates.length === 0" class="ir-empty">没有匹配的遥控器模板</div>
@@ -546,11 +768,12 @@
               <div class="tpl-main">
                 <div class="tpl-name">
                   <span>{{ tpl.name }}</span>
-                  <span class="tpl-badge">{{ tpl.kind === "ac" ? "空调" : "自定义" }}</span>
+                  <span class="tpl-badge">{{ categoryLabelMap[tpl.category || (tpl.kind === "ac" ? "ac" : "custom")] || "自定义" }}</span>
                   <span class="tpl-badge proto">{{ tpl.protocol.toUpperCase() }}</span>
                 </div>
                 <div class="tpl-sub">
-                  {{ tpl.buttons.length }} 个按键 · 已绑定 {{ countTemplateBindings(tpl.id) }} 台设备
+                  {{ tpl.kind === "ac" ? `完整空调面板${tpl.buttons.length ? ` + ${tpl.buttons.length} 扩展键` : ""}` : `${tpl.buttons.length} 个按键` }}
+                  · 已绑定 {{ countTemplateBindings(tpl.id) }} 台设备
                 </div>
                 <div v-if="tpl.buttons.length > 0" class="tpl-btn-tags">
                   <span v-for="btn in tpl.buttons" :key="btn.id" class="tpl-btn-chip">
@@ -682,6 +905,8 @@ import {
   deleteIrTemplate,
   deleteIrTemplateButton,
   fetchIrState,
+  matchIrPresets,
+  quickBuildIrRemote,
   renameIrDevice,
   reorderIrDevices,
   sendIrCommand,
@@ -694,12 +919,14 @@ import {
   type IrDeviceBinding,
   type IrDeviceInfo,
   type IrLogEntry,
+  type IrPresetMatch,
+  type IrPresetTestButton,
   type IrRemoteTemplate,
 } from "@/api";
 
 const message = useMessage();
 
-type SubView = null | "bind" | "copy" | "createTpl" | "addBtn" | "renameDev";
+type SubView = null | "wizard" | "bind" | "copy" | "createTpl" | "addBtn" | "renameDev";
 const subView = ref<SubView>(null);
 
 const activeTab = ref<"control" | "library" | "devices">("control");
@@ -713,9 +940,46 @@ const selectedDeviceId = ref<string>("");
 const activeBindingId = ref<string>("");
 const learnDeviceId = ref<string>("");
 const tplSearch = ref<string>("");
+const tplCategoryFilter = ref<string>("all");
 const tplSortAlpha = ref<boolean>(false);
 const sending = ref(false);
 const savingOrder = ref(false);
+
+// --- Smart Enrollment Wizard State ---
+const wizardDeviceId = ref<string>("");
+const wizardListening = ref<boolean>(false);
+const wizardAutoBind = ref<boolean>(true);
+const wizardCaptures = ref<IrCapturePayload[]>([]);
+const wizardMatches = ref<IrPresetMatch[]>([]);
+const wizardMatching = ref<boolean>(false);
+const wizardShowRaw = ref<boolean>(false);
+const wizardBuildingId = ref<string>("");
+const wizardConverting = ref<boolean>(false);
+
+// --- Single-Key Capture State inside addBtn ---
+const btnCapturing = ref<boolean>(false);
+const btnCaptureDeviceId = ref<string>("");
+const btnCapturedSummary = ref<string>("");
+const btnCapturedRawDump = ref<string>("");
+const btnShowRaw = ref<boolean>(false);
+const btnShowManual = ref<boolean>(false);
+
+const categoryLabelMap: Record<string, string> = {
+  ac: "空调",
+  tv: "电视",
+  fan: "风扇",
+  stb: "机顶盒",
+  custom: "自定义",
+};
+
+const categoryFilterOptions = [
+  { label: "全部", value: "all" },
+  { label: "❄️ 空调", value: "ac" },
+  { label: "📺 电视", value: "tv" },
+  { label: "🌀 风扇", value: "fan" },
+  { label: "📡 机顶盒", value: "stb" },
+  { label: "✨ 自定义", value: "custom" },
+];
 
 const bindingSaving = ref(false);
 const bindForm = reactive({ templateId: "", customName: "" });
@@ -839,6 +1103,7 @@ const acProtocolOptions = [
 
 const keyProtocolOptions = [
   { label: "NEC", value: "nec" },
+  { label: "Konka (康佳 16位)", value: "konka" },
   { label: "Sony", value: "sony" },
   { label: "Samsung", value: "samsung" },
   { label: "LG", value: "lg" },
@@ -850,13 +1115,22 @@ const keyProtocolOptions = [
 const onlineDevices = computed(() => devices.value.filter((d) => d.online));
 const onlineDevicesCount = computed(() => onlineDevices.value.length);
 
+const targetTemplateName = computed(() => {
+  const tpl = templates.value.find((t) => t.id === btnForm.templateId);
+  return tpl ? tpl.name : "未选择模板";
+});
+
 const filteredTemplates = computed(() => {
   const q = tplSearch.value.trim().toLowerCase();
   let list = templates.value;
+  if (tplCategoryFilter.value !== "all") {
+    list = list.filter((t) => (t.category || (t.kind === "ac" ? "ac" : "custom")) === tplCategoryFilter.value);
+  }
   if (q) {
     list = list.filter(
       (t) =>
         t.name.toLowerCase().includes(q) ||
+        (t.brand || "").toLowerCase().includes(q) ||
         t.protocol.toLowerCase().includes(q) ||
         (t.model || "").toLowerCase().includes(q),
     );
@@ -994,8 +1268,15 @@ function connectWs() {
       } else if (msg.type === "logs_cleared") {
         logs.value = [];
       } else if (msg.type === "rx_capture" && msg.capture) {
-        captures.value = [msg.capture, ...captures.value].slice(0, 20);
-        message.info(`云端识别：${msg.capture.protocol || "UNKNOWN"}`);
+        const cap = msg.capture as IrCapturePayload;
+        captures.value = [cap, ...captures.value].slice(0, 20);
+        if (subView.value === "wizard") {
+          void handleWizardCaptureReceived(cap);
+        } else if (subView.value === "addBtn" && btnCapturing.value) {
+          void handleSingleKeyCaptureReceived(cap);
+        } else {
+          message.info(`云端识别：${cap.protocol || "UNKNOWN"}${cap.code ? ` ${cap.code}` : ""}`);
+        }
       } else if (msg.type === "tx_ack" && msg.payload && msg.payload.ok === false) {
         message.error(msg.payload.message || "设备发射失败");
       }
@@ -1151,6 +1432,236 @@ async function handleDeleteTemplate(id: string) {
   }
 }
 
+async function closeSubView() {
+  if (subView.value === "wizard" && wizardListening.value && wizardDeviceId.value) {
+    wizardListening.value = false;
+    try {
+      await setIrLearnMode(wizardDeviceId.value, false);
+    } catch {
+      // ignore on exit
+    }
+  }
+  if (subView.value === "addBtn" && btnCapturing.value && btnCaptureDeviceId.value) {
+    btnCapturing.value = false;
+    try {
+      await setIrLearnMode(btnCaptureDeviceId.value, false);
+    } catch {
+      // ignore on exit
+    }
+  }
+  subView.value = null;
+}
+
+async function openWizardView() {
+  const targetDev =
+    (activeDevice.value?.online ? activeDevice.value.deviceId : "") ||
+    onlineDevices.value[0]?.deviceId ||
+    "";
+  wizardDeviceId.value = targetDev;
+  wizardCaptures.value = [];
+  wizardMatches.value = [];
+  wizardShowRaw.value = false;
+  wizardAutoBind.value = !!activeDevice.value;
+  subView.value = "wizard";
+
+  if (targetDev) {
+    try {
+      await setIrLearnMode(targetDev, true);
+      wizardListening.value = true;
+    } catch (err) {
+      wizardListening.value = false;
+      message.error(err instanceof Error ? err.message : "开启接收失败");
+    }
+  } else {
+    wizardListening.value = false;
+  }
+}
+
+async function handleWizardDeviceChange(nextDevId: string) {
+  const prevDev = wizardDeviceId.value;
+  if (prevDev && prevDev !== nextDevId && wizardListening.value) {
+    try {
+      await setIrLearnMode(prevDev, false);
+    } catch {
+      // ignore
+    }
+  }
+  wizardDeviceId.value = nextDevId;
+  if (nextDevId) {
+    try {
+      await setIrLearnMode(nextDevId, true);
+      wizardListening.value = true;
+    } catch (err) {
+      wizardListening.value = false;
+      message.error(err instanceof Error ? err.message : "切换接收设备失败");
+    }
+  }
+}
+
+function resetWizardSession() {
+  wizardCaptures.value = [];
+  wizardMatches.value = [];
+  wizardShowRaw.value = false;
+}
+
+async function handleWizardCaptureReceived(cap: IrCapturePayload) {
+  // Deduplicate identical consecutive signal so accidental double-presses don't clutter
+  const dup = wizardCaptures.value.some(
+    (c) => c.protocol === cap.protocol && cap.code && c.code === cap.code,
+  );
+  if (!dup) {
+    wizardCaptures.value = [...wizardCaptures.value, cap];
+  }
+  wizardMatching.value = true;
+  try {
+    const res = await matchIrPresets(wizardCaptures.value);
+    wizardMatches.value = res.matches || [];
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "匹配码库失败");
+  } finally {
+    wizardMatching.value = false;
+  }
+}
+
+async function handleWizardTestKey(tb: IrPresetTestButton) {
+  const targetDev = wizardDeviceId.value || activeDevice.value?.deviceId || "";
+  if (!targetDev) {
+    message.warning("请先选择在线设备");
+    return;
+  }
+  sending.value = true;
+  try {
+    await sendIrCommand({
+      deviceId: targetDev,
+      type: "key",
+      protocol: tb.protocol,
+      code: tb.code,
+      bits: tb.bits,
+    });
+    message.success(`已试发「${tb.label}」，请观察电器是否有反应`);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "试发失败");
+  } finally {
+    sending.value = false;
+  }
+}
+
+async function handleWizardTestAc(m: IrPresetMatch) {
+  const targetDev = wizardDeviceId.value || activeDevice.value?.deviceId || "";
+  if (!targetDev) {
+    message.warning("请先选择在线设备");
+    return;
+  }
+  sending.value = true;
+  try {
+    await sendIrCommand({
+      deviceId: targetDev,
+      type: "ac",
+      protocol: m.protocol,
+      state: m.detectedAcState || {
+        power: true,
+        mode: "cool",
+        temp: 26,
+        fan: "auto",
+        swingV: true,
+        swingH: false,
+        turbo: false,
+        light: true,
+        sleep: false,
+        quiet: false,
+        model: m.model || "yap0f",
+      },
+    });
+    message.success(`已向「${m.name}」试发空调指令，请听空调是否嘀一声`);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "试发失败");
+  } finally {
+    sending.value = false;
+  }
+}
+
+async function handleWizardQuickBuild(m: IrPresetMatch) {
+  wizardBuildingId.value = m.presetId;
+  try {
+    const bindDeviceId = wizardAutoBind.value ? (activeDevice.value?.deviceId || wizardDeviceId.value) : "";
+    const res = await quickBuildIrRemote({
+      presetId: m.presetId,
+      deviceId: bindDeviceId,
+      initialAcState: m.detectedAcState,
+    });
+    await closeSubView();
+    if (res.binding) {
+      activeBindingId.value = res.binding.id;
+      activeTab.value = "control";
+      message.success(`已生成并绑定「${m.name}」`);
+    } else {
+      activeTab.value = "library";
+      message.success(`已生成遥控器「${m.name}」`);
+    }
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "一键生成失败");
+  } finally {
+    wizardBuildingId.value = "";
+  }
+}
+
+async function handleWizardConvertCustom() {
+  wizardConverting.value = true;
+  try {
+    const firstProto = wizardCaptures.value[0]?.protocol || "RAW";
+    const buttons: Array<Omit<IrCustomButton, "id">> = wizardCaptures.value.map((cap, idx) => {
+      const isKey = cap.kind === "key" && !!cap.code && !!cap.protocol && cap.protocol !== "UNKNOWN";
+      if (isKey) {
+        return {
+          label: `按键 ${idx + 1}`,
+          type: "key",
+          protocol: cap.protocol.toLowerCase(),
+          code: cap.code,
+          bits: cap.bits || 32,
+          span: 1,
+          icon: "",
+          color: "default",
+        };
+      }
+      return {
+        label: `按键 ${idx + 1}`,
+        type: "raw",
+        protocol: "raw",
+        freqKhz: cap.freqKhz || 38,
+        timings: cap.timings || [],
+        span: 1,
+        icon: "",
+        color: "default",
+      };
+    });
+    const res = await createIrTemplate({
+      name: `自定义遥控 (${firstProto})`,
+      category: "custom",
+      kind: "custom",
+      protocol: firstProto.toLowerCase(),
+      buttons,
+    });
+    const bindDeviceId = wizardAutoBind.value ? (activeDevice.value?.deviceId || wizardDeviceId.value) : "";
+    let newBindingId = "";
+    if (bindDeviceId && res.template) {
+      const b = await bindIrTemplate(bindDeviceId, res.template.id, "");
+      newBindingId = b.binding.id;
+    }
+    await closeSubView();
+    if (newBindingId) {
+      activeBindingId.value = newBindingId;
+      activeTab.value = "control";
+    } else {
+      activeTab.value = "library";
+    }
+    message.success(`已创建自定义遥控器并导入 ${buttons.length} 个按键，可随时点击「+ 按键」继续补录`);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "转换失败");
+  } finally {
+    wizardConverting.value = false;
+  }
+}
+
 function openManualAddButton(templateId: string) {
   btnForm.templateId = templateId || templates.value[0]?.id || "";
   btnForm.label = "";
@@ -1163,27 +1674,54 @@ function openManualAddButton(templateId: string) {
   btnForm.span = 1;
   btnForm.icon = "";
   btnForm.color = "default";
+  btnCapturing.value = false;
+  btnCaptureDeviceId.value = (activeDevice.value?.online ? activeDevice.value.deviceId : "") || onlineDevices.value[0]?.deviceId || "";
+  btnCapturedSummary.value = "";
+  btnCapturedRawDump.value = "";
+  btnShowRaw.value = false;
+  btnShowManual.value = false;
   subView.value = "addBtn";
 }
 
-function openSaveCapture(cap: IrCapturePayload) {
-  const defaultCustom = templates.value.find((t) => t.kind === "custom")?.id || templates.value[0]?.id || "";
-  btnForm.templateId = defaultCustom;
-  btnForm.label = "";
-  btnForm.span = 1;
-  btnForm.icon = "";
-  btnForm.color = "default";
+async function toggleSingleKeyCapture() {
+  const devId = btnCaptureDeviceId.value || onlineDevices.value[0]?.deviceId || "";
+  if (!devId) {
+    message.warning("当前没有在线的 ESP32 接收设备");
+    return;
+  }
+  btnCaptureDeviceId.value = devId;
+  const next = !btnCapturing.value;
+  try {
+    await setIrLearnMode(devId, next);
+    btnCapturing.value = next;
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "切换采集状态失败");
+  }
+}
+
+async function handleSingleKeyCaptureReceived(cap: IrCapturePayload) {
   if (cap.kind === "key" && cap.code && cap.protocol && cap.protocol !== "UNKNOWN") {
     btnForm.type = "key";
     btnForm.protocol = cap.protocol.toLowerCase();
     btnForm.code = cap.code;
     btnForm.bits = cap.bits || 32;
+    btnCapturedSummary.value = `${cap.protocol} ${cap.code} (${cap.bits || 32}b)`;
   } else {
     btnForm.type = "raw";
     btnForm.freqKhz = cap.freqKhz || 38;
     btnForm.timingsText = (cap.timings || []).join(", ");
+    btnCapturedSummary.value = `${cap.protocol || "RAW"} · ${cap.timings?.length || 0} 段脉冲`;
   }
-  subView.value = "addBtn";
+  btnCapturedRawDump.value = `${cap.capturedAt ? `时间: ${formatTime(cap.capturedAt)}\n` : ""}${formatCaptureDump(cap)}`;
+  btnCapturing.value = false;
+  if (btnCaptureDeviceId.value) {
+    try {
+      await setIrLearnMode(btnCaptureDeviceId.value, false);
+    } catch {
+      // ignore
+    }
+  }
+  message.success(`采集成功：${btnCapturedSummary.value}`);
 }
 
 async function handleSaveButton() {
@@ -1220,7 +1758,7 @@ async function handleSaveButton() {
         timings,
       });
     }
-    subView.value = null;
+    await closeSubView();
     message.success("按键已保存到公用模板");
   } catch (err) {
     message.error(err instanceof Error ? err.message : "保存失败");
@@ -1375,6 +1913,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unmounted = true;
+  if (wizardListening.value && wizardDeviceId.value) {
+    void setIrLearnMode(wizardDeviceId.value, false).catch(() => {});
+  }
+  if (btnCapturing.value && btnCaptureDeviceId.value) {
+    void setIrLearnMode(btnCaptureDeviceId.value, false).catch(() => {});
+  }
   if (wsReconnectTimer) window.clearTimeout(wsReconnectTimer);
   if (wsPingTimer) window.clearInterval(wsPingTimer);
   if (ws) ws.close();
@@ -2269,5 +2813,521 @@ onBeforeUnmount(() => {
 .log-time {
   opacity: 0.55;
   flex-shrink: 0;
+}
+
+/* ==================== Smart Wizard & Single-Key Capture UI ==================== */
+.wizard-banner-card {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(14, 165, 233, 0.08));
+  border-color: rgba(37, 99, 235, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wizard-banner-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.wizard-banner-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: rgba(37, 99, 235, 0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  flex-shrink: 0;
+}
+
+.wizard-banner-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.wizard-banner-desc {
+  font-size: 12px;
+  opacity: 0.78;
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+.empty-cta-row {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bind-wizard-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(14, 165, 233, 0.08));
+  border: 1px solid rgba(37, 99, 235, 0.26);
+  cursor: pointer;
+}
+
+.bind-wizard-cta-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bind-wizard-ico {
+  font-size: 20px;
+}
+
+.bind-wizard-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.bind-wizard-sub {
+  font-size: 11px;
+  opacity: 0.75;
+  margin-top: 2px;
+}
+
+.bind-wizard-arrow {
+  font-size: 16px;
+  font-weight: 700;
+  color: #2563eb;
+}
+
+.wizard-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  margin-bottom: 12px;
+}
+
+.wizard-hero.active {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(16, 185, 129, 0.1));
+  border-color: rgba(37, 99, 235, 0.3);
+}
+
+.wizard-pulse-wrap {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wizard-pulse-core {
+  position: relative;
+  z-index: 2;
+  font-size: 22px;
+}
+
+.wizard-hero.active .wizard-pulse-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: rgba(37, 99, 235, 0.22);
+  animation: wizard-sonar 1.8s ease-out infinite;
+}
+
+@keyframes wizard-sonar {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.wizard-hero-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.wizard-hero-sub {
+  font-size: 12px;
+  opacity: 0.8;
+  margin-top: 3px;
+  line-height: 1.45;
+}
+
+.wizard-config-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.08);
+  margin-bottom: 14px;
+}
+
+.wizard-cfg-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wizard-cfg-label {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.wizard-offline-hint {
+  font-size: 12px;
+  color: #ef4444;
+}
+
+.wizard-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.wizard-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wizard-section-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.wizard-matching-tag {
+  font-size: 12px;
+  font-weight: 500;
+  color: #2563eb;
+  margin-left: 4px;
+}
+
+.wizard-count-tag {
+  opacity: 0.65;
+  margin-left: 4px;
+}
+
+.wizard-narrow-tip {
+  font-size: 11px;
+  color: #2563eb;
+}
+
+.text-link-btn {
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.text-link-btn.danger {
+  color: #ef4444;
+}
+
+.wizard-empty-hint {
+  font-size: 12px;
+  opacity: 0.7;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.wizard-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wizard-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.1);
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  font-size: 12px;
+}
+
+.wizard-chip-idx {
+  font-weight: 700;
+  color: #2563eb;
+}
+
+.wizard-chip-proto {
+  font-weight: 600;
+}
+
+.wizard-chip-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.wizard-raw-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.candidate-card {
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.candidate-card.top {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.07), rgba(37, 99, 235, 0.02));
+}
+
+.candidate-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+}
+
+.candidate-best {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+}
+
+.candidate-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.candidate-hit-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.15);
+  color: #d97706;
+}
+
+.candidate-hit-pill.exact {
+  background: rgba(16, 185, 129, 0.15);
+  color: #059669;
+}
+
+.candidate-meta-pill {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.candidate-matched-keys {
+  font-size: 12px;
+  opacity: 0.78;
+  margin-top: 4px;
+}
+
+.candidate-test-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.candidate-test-label {
+  font-size: 12px;
+  opacity: 0.72;
+}
+
+.test-send-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: var(--ss-surface, #ffffff);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.test-send-pill:active {
+  transform: scale(0.96);
+}
+
+.wizard-nomatch-card {
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px dashed rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wizard-nomatch-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.wizard-nomatch-sub {
+  font-size: 12px;
+  opacity: 0.8;
+  line-height: 1.5;
+}
+
+.wizard-nomatch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Locked Template + Integrated Single-Key Capture Box */
+.locked-tpl-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.1);
+  font-size: 13px;
+}
+
+.locked-tpl-label {
+  opacity: 0.7;
+  font-size: 12px;
+}
+
+.single-capture-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  background: rgba(37, 99, 235, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.single-capture-box.listening {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.single-capture-box.captured {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.single-capture-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.single-capture-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.single-capture-sub {
+  font-size: 11px;
+  opacity: 0.78;
+  margin-top: 2px;
+}
+
+.single-capture-extra {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.advanced-toggle-row {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+/* Category Filter Pills */
+.category-filter-bar {
+  margin-bottom: 10px;
+}
+
+.cat-pill {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.08);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cat-pill.active {
+  background: #2563eb;
+  color: #fff;
+  border-color: #2563eb;
+}
+
+/* Semantic color aliases for preset buttons */
+.custom-btn-trigger.color-primary {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.32);
+  color: #2563eb;
+}
+.custom-btn-trigger.color-danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.32);
+  color: #dc2626;
+}
+.custom-btn-trigger.color-warning {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #d97706;
+}
+.custom-btn-trigger.color-success {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.32);
+  color: #059669;
 }
 </style>

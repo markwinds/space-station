@@ -2837,6 +2837,8 @@ export interface IrCustomButton {
 export interface IrRemoteTemplate {
   id: string;
   name: string;
+  brand?: string;
+  category?: "ac" | "tv" | "fan" | "stb" | "custom";
   kind: "ac" | "custom";
   protocol: string;
   model: string;
@@ -2845,6 +2847,34 @@ export interface IrRemoteTemplate {
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface IrPresetTestButton {
+  id: string;
+  label: string;
+  icon: string;
+  type: "key";
+  protocol: string;
+  code: string;
+  bits: number;
+}
+
+export interface IrPresetMatch {
+  presetId: string;
+  name: string;
+  brand: string;
+  category: "ac" | "tv" | "fan" | "stb" | "custom";
+  kind: "ac" | "custom";
+  protocol: string;
+  model: string;
+  buttonCount: number;
+  testButtons: IrPresetTestButton[];
+  score: number;
+  exactHits: number;
+  addressHits: number;
+  totalSignals: number;
+  matchedKeys: string[];
+  detectedAcState?: IrAcState;
 }
 
 export interface IrDeviceBinding {
@@ -2921,9 +2951,12 @@ export async function fetchIrState(limit = 80): Promise<{
 
 export async function createIrTemplate(payload: {
   name: string;
+  brand?: string;
+  category?: string;
   kind: "ac" | "custom";
   protocol: string;
   model?: string;
+  buttons?: Array<Omit<IrCustomButton, "id">>;
 }): Promise<{ ok: boolean; template: IrRemoteTemplate }> {
   try {
     const { data } = await axios.post("/api/tools/ir/templates", payload);
@@ -3029,6 +3062,36 @@ export async function sendIrCommand(payload: Record<string, unknown>): Promise<{
     return data;
   } catch (error) {
     throw new Error(extractAxiosErrorMessage(error, "发送红外指令失败"));
+  }
+}
+
+export async function matchIrPresets(signals: IrCapturePayload[]): Promise<{
+  ok: boolean;
+  matches: IrPresetMatch[];
+}> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/match", { signals });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "匹配红外码库失败"));
+  }
+}
+
+export async function quickBuildIrRemote(payload: {
+  presetId: string;
+  deviceId?: string;
+  customName?: string;
+  initialAcState?: IrAcState;
+}): Promise<{
+  ok: boolean;
+  template: IrRemoteTemplate;
+  binding?: IrDeviceBinding | null;
+}> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/quick-build", payload);
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "一键生成遥控器失败"));
   }
 }
 
