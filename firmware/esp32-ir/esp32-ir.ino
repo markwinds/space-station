@@ -46,7 +46,7 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.7.0";
+static const char* kFirmwareVersion = "1.7.1";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
 
@@ -891,9 +891,15 @@ void performSignedOta(
     return;
   }
 
-  // Temporarily disable IR RX during OTA
+  // Temporarily disable IR RX & Wi-Fi sleep during OTA for maximum download speed
   bool wasLearn = learnMode;
   if (wasLearn) applyLearnMode(false);
+  WiFi.setSleep(WIFI_PS_NONE);
+
+  auto restoreAfterOtaError = [&]() {
+    WiFi.setSleep(WIFI_PS_MIN_MODEM);
+    if (wasLearn) applyLearnMode(true);
+  };
 
   WiFiClientSecure otaClient;
   otaClient.setCACert(kIsrgRootX1Pem);
@@ -903,7 +909,7 @@ void performSignedOta(
 
   if (!otaClient.connect(cfg.serverHost.c_str(), cfg.serverPort)) {
     sendOtaStatus("error", 0, targetVersion, "连接固件服务器失败");
-    if (wasLearn) applyLearnMode(true);
+    restoreAfterOtaError();
     return;
   }
 
@@ -1233,6 +1239,7 @@ void ensureWifi(bool force = false) {
   Serial.printf("[WiFi] Connecting to %s ...\n", cfg.wifiSsid.c_str());
   WiFi.disconnect(false);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(WIFI_PS_MIN_MODEM);     // Modem-sleep between DTIM beacons to cut idle power & heat
   WiFi.setTxPower(WIFI_POWER_8_5dBm);  // Improves stability on ESP32-C3 SuperMini ceramic antenna
   WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPassword.c_str());
 }
@@ -1263,8 +1270,9 @@ void printConfig() {
   const esp_partition_t* running = esp_ota_get_running_partition();
   cliPrintln("--- Active Configuration ---");
   cliPrintf("  Firmware:   v%s (slot: %s)\n", kFirmwareVersion, running ? running->label : "?");
-  cliPrintf("  Uptime:     %lus | Free Heap: %u bytes\n",
+  cliPrintf("  Uptime:     %lus | CPU: %luMHz | Free Heap: %u bytes\n",
             static_cast<unsigned long>(millis() / 1000UL),
+            static_cast<unsigned long>(getCpuFrequencyMhz()),
             static_cast<unsigned int>(ESP.getFreeHeap()));
   cliPrintf("  Wi-Fi SSID: %s (%s, RSSI=%d dBm, IP=%s)\n",
             cfg.wifiSsid.c_str(),
@@ -1619,6 +1627,7 @@ void pollIrReceiver() {
 // ================= Arduino Entry =================
 
 void setup() {
+  setCpuFrequencyMhz(80);  // 80MHz lowers heat & power while keeping Wi-Fi + hardware RMT rock-solid
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, HIGH);  // OFF
 
