@@ -516,7 +516,6 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
         const auto ip = payload.value("ip", std::string{});
         const auto firmware = payload.value("firmware", std::string{"1.0.0"});
         ir_service_.UpsertDeviceMetadata(device_id, reported_name, ip, firmware);
-        ir_service_.EnsureDeviceHasDefaultBinding(device_id);
         const auto saved_alias = ir_service_.GetDeviceAlias(device_id);
         const auto display_name = !saved_alias.empty() ? saved_alias : reported_name;
 
