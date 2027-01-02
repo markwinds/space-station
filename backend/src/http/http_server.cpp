@@ -4046,6 +4046,7 @@ void HttpServer::RegisterRoutes()
                     {"templates", ir_service_.ListTemplates()},
                     {"bindings", ir_service_.ListBindings()},
                     {"logs", ir_service_.ListLogs(limit)},
+                    {"firmware", ir_service_.GetFirmwareInfo()},
                 }));
             }
             catch (const std::exception& error)
@@ -4377,6 +4378,134 @@ void HttpServer::RegisterRoutes()
             }
         },
         {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/cli",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const std::string device_id = body.value("deviceId", std::string{});
+                const std::string command = body.value("command", std::string{});
+                auto res = ir_device_websocket_controller_
+                               ? ir_device_websocket_controller_->SendCliCommand(device_id, command)
+                               : nlohmann::json{{"ok", false}, {"message", "IR WebSocket 未初始化"}};
+                const auto status = res.value("ok", false) ? drogon::k200OK : drogon::k503ServiceUnavailable;
+                callback(JsonResponse(res, status));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/firmware",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                callback(JsonResponse({{"ok", true}, {"firmware", ir_service_.GetFirmwareInfo()}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Get});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/firmware/upload",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            try
+            {
+                const std::string raw(req->body());
+                auto meta = ir_service_.SaveSignedFirmwarePackage(raw);
+                nlohmann::json auto_triggered = nlohmann::json::array();
+                if (meta.value("autoUpgrade", false) && ir_device_websocket_controller_)
+                {
+                    auto ota_res = ir_device_websocket_controller_->TriggerOta("all", true);
+                    if (ota_res.contains("triggered")) auto_triggered = ota_res["triggered"];
+                }
+                callback(JsonResponse({{"ok", true}, {"firmware", std::move(meta)}, {"autoTriggered", std::move(auto_triggered)}}));
+            }
+            catch (const std::invalid_argument& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k400BadRequest));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/firmware/settings",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const bool auto_upgrade = body.value("autoUpgrade", false);
+                auto meta = ir_service_.SetFirmwareAutoUpgrade(auto_upgrade);
+                if (auto_upgrade && meta.value("hasFirmware", false) && ir_device_websocket_controller_)
+                {
+                    ir_device_websocket_controller_->TriggerOta("all", true);
+                }
+                callback(JsonResponse({{"ok", true}, {"firmware", std::move(meta)}}));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Put});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/firmware/ota",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            nlohmann::json body;
+            if (!ParseJsonBody(req, body, callback)) return;
+            try
+            {
+                const std::string device_id = body.value("deviceId", std::string{});
+                const bool only_if_newer = body.value("onlyIfNewer", device_id == "all");
+                auto res = ir_device_websocket_controller_
+                               ? ir_device_websocket_controller_->TriggerOta(device_id, only_if_newer)
+                               : nlohmann::json{{"ok", false}, {"message", "IR WebSocket 未初始化"}};
+                const auto status = res.value("ok", false) ? drogon::k200OK : drogon::k400BadRequest;
+                callback(JsonResponse(res, status));
+            }
+            catch (const std::exception& error)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", error.what()}}, drogon::k500InternalServerError));
+            }
+        },
+        {drogon::Post});
+
+    drogon::app().registerHandler(
+        "/api/tools/ir/firmware/download",
+        [this](const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
+            if (!RequireSecureRequest(req, callback)) return;
+            const auto bin_path = ir_service_.GetFirmwareBinaryPath();
+            std::error_code ec;
+            if (!std::filesystem::exists(bin_path, ec) || ec)
+            {
+                callback(JsonResponse({{"ok", false}, {"message", "未找到已上传的固件文件"}}, drogon::k404NotFound));
+                return;
+            }
+            auto resp = drogon::HttpResponse::newFileResponse(
+                bin_path.string(), "", drogon::CT_APPLICATION_OCTET_STREAM);
+            callback(resp);
+        },
+        {drogon::Get});
 
     drogon::app().registerHandler(
         "/api/tools/ir/devices/order",

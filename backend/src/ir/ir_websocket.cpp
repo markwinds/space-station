@@ -270,6 +270,102 @@ nlohmann::json IrDeviceWebSocketController::SendCommand(const std::string& reque
     return {{"ok", true}, {"deviceId", resolved_device_id}, {"requestId", request_id}, {"message", "指令已发送至设备"}};
 }
 
+nlohmann::json IrDeviceWebSocketController::SendCliCommand(
+    const std::string& requested_device_id, const std::string& command)
+{
+    EvictStaleDevices();
+    if (command.empty()) return {{"ok", false}, {"message", "命令不能为空"}};
+
+    drogon::WebSocketConnectionPtr target_conn;
+    std::string resolved_device_id;
+    {
+        std::lock_guard lock(mutex_);
+        auto it = requested_device_id.empty() ? devices_by_id_.begin() : devices_by_id_.find(requested_device_id);
+        if (it != devices_by_id_.end() && it->second.connection && it->second.connection->connected())
+        {
+            target_conn = it->second.connection;
+            resolved_device_id = it->first;
+        }
+    }
+    if (!target_conn) return {{"ok", false}, {"message", "设备不在线，无法执行远程命令"}};
+
+    const auto request_id = NextRequestId();
+    const nlohmann::json wire = {
+        {"cmd", "cli_exec"},
+        {"requestId", request_id},
+        {"command", command},
+    };
+    target_conn->send(DumpJsonSafe(wire));
+    ir_service_.RecordLog(resolved_device_id, "tx", "远程命令: " + command, wire);
+    return {{"ok", true}, {"deviceId", resolved_device_id}, {"requestId", request_id}};
+}
+
+nlohmann::json IrDeviceWebSocketController::TriggerOta(
+    const std::string& requested_device_id, bool only_if_newer)
+{
+    EvictStaleDevices();
+    const auto fw = ir_service_.GetFirmwareInfo();
+    if (!fw.value("hasFirmware", false))
+    {
+        return {{"ok", false}, {"message", "尚未上传已签名的 ESP32 固件包 (.ssfw)"}};
+    }
+
+    const auto target_ver = fw.value("version", std::string{});
+    const nlohmann::json wire = {
+        {"cmd", "ota_start"},
+        {"requestId", NextRequestId()},
+        {"url", "/api/tools/ir/firmware/download"},
+        {"version", target_ver},
+        {"size", fw.value("size", static_cast<size_t>(0))},
+        {"sha256", fw.value("sha256", std::string{})},
+        {"sig", fw.value("sig", std::string{})},
+    };
+    const auto wire_str = DumpJsonSafe(wire);
+
+    std::vector<std::pair<std::string, drogon::WebSocketConnectionPtr>> targets;
+    {
+        std::lock_guard lock(mutex_);
+        if (requested_device_id == "all")
+        {
+            for (const auto& [id, s] : devices_by_id_)
+            {
+                if (!s.connection || !s.connection->connected()) continue;
+                if (only_if_newer && IrService::CompareVersions(s.firmware, target_ver) >= 0) continue;
+                targets.emplace_back(id, s.connection);
+            }
+        }
+        else
+        {
+            auto it = devices_by_id_.find(requested_device_id);
+            if (it != devices_by_id_.end() && it->second.connection && it->second.connection->connected())
+            {
+                if (!only_if_newer || IrService::CompareVersions(it->second.firmware, target_ver) < 0)
+                {
+                    targets.emplace_back(it->first, it->second.connection);
+                }
+            }
+        }
+    }
+
+    if (targets.empty())
+    {
+        return {
+            {"ok", false},
+            {"message", requested_device_id == "all" ? "没有需要升级的在线设备" : "目标设备不在线"},
+            {"triggered", nlohmann::json::array()},
+        };
+    }
+
+    nlohmann::json triggered = nlohmann::json::array();
+    for (const auto& [id, conn] : targets)
+    {
+        conn->send(wire_str);
+        ir_service_.RecordLog(id, "sys", "触发签名 OTA 升级 -> v" + target_ver, {{"version", target_ver}});
+        triggered.push_back(id);
+    }
+    return {{"ok", true}, {"version", target_ver}, {"triggered", std::move(triggered)}};
+}
+
 nlohmann::json IrDeviceWebSocketController::SetLearnMode(const std::string& requested_device_id, bool enabled)
 {
     EvictStaleDevices();
@@ -467,6 +563,29 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
         connection->send(DumpJsonSafe(welcome));
         ir_service_.RecordLog(device_id, "sys", "设备已上线 (" + display_name + ")", payload);
         if (client_ws_) client_ws_->BroadcastEvent({{"type", "devices"}, {"devices", devices_snapshot}});
+
+        // Optional auto-upgrade when server has a newer signed firmware package
+        const auto fw = ir_service_.GetFirmwareInfo();
+        if (fw.value("hasFirmware", false) && fw.value("autoUpgrade", false))
+        {
+            const auto target_ver = fw.value("version", std::string{});
+            if (!target_ver.empty() && IrService::CompareVersions(firmware, target_ver) < 0)
+            {
+                const nlohmann::json ota_wire = {
+                    {"cmd", "ota_start"},
+                    {"requestId", NextRequestId()},
+                    {"url", "/api/tools/ir/firmware/download"},
+                    {"version", target_ver},
+                    {"size", fw.value("size", static_cast<size_t>(0))},
+                    {"sha256", fw.value("sha256", std::string{})},
+                    {"sig", fw.value("sig", std::string{})},
+                };
+                connection->send(DumpJsonSafe(ota_wire));
+                ir_service_.RecordLog(device_id, "sys",
+                                      "自动升级已触发: v" + firmware + " -> v" + target_ver,
+                                      {{"from", firmware}, {"to", target_ver}});
+            }
+        }
         return;
     }
 
@@ -520,6 +639,49 @@ void IrDeviceWebSocketController::handleNewMessage(const drogon::WebSocketConnec
         const auto msg = payload.value("message", ok ? std::string{"红外发射成功"} : std::string{"红外发射失败"});
         ir_service_.RecordLog(device_id, "sys", msg, payload);
         if (client_ws_) client_ws_->BroadcastEvent({{"type", "tx_ack"}, {"deviceId", device_id}, {"payload", payload}});
+        return;
+    }
+
+    if (msg_type == "cli_result")
+    {
+        const auto cmd_str = payload.value("command", std::string{});
+        const auto output = payload.value("output", std::string{});
+        ir_service_.RecordLog(device_id, "rx", "命令回显: " + cmd_str, payload);
+        if (client_ws_)
+        {
+            client_ws_->BroadcastEvent({
+                {"type", "cli_result"},
+                {"deviceId", device_id},
+                {"requestId", payload.value("requestId", std::string{})},
+                {"command", cmd_str},
+                {"output", output},
+                {"ok", payload.value("ok", true)},
+            });
+        }
+        return;
+    }
+
+    if (msg_type == "ota_status")
+    {
+        const auto state = payload.value("state", std::string{});
+        const int progress = payload.value("progress", 0);
+        const auto ver = payload.value("version", std::string{});
+        const auto msg = payload.value("message", std::string{});
+        if (state == "error" || state == "rebooting" || progress == 0)
+        {
+            ir_service_.RecordLog(device_id, "sys", "OTA [" + state + "] " + msg, payload);
+        }
+        if (client_ws_)
+        {
+            client_ws_->BroadcastEvent({
+                {"type", "ota_status"},
+                {"deviceId", device_id},
+                {"state", state},
+                {"progress", progress},
+                {"version", ver},
+                {"message", msg},
+            });
+        }
         return;
     }
 

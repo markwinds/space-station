@@ -1,9 +1,12 @@
 #include "ir/ir_service.hpp"
 #include "ir/ir_presets.hpp"
 
+#include <openssl/evp.h>
+
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <fstream>
 #include <iomanip>
 #include <random>
 #include <sstream>
@@ -1098,5 +1101,206 @@ void IrService::ClearLogs()
         ExecSql(db_, "DELETE FROM ir_logs;");
     }
     EmitEvent({{"type", "logs_cleared"}});
+}
+
+// --- Signed OTA Firmware Hosting ---
+
+int IrService::CompareVersions(const std::string& a, const std::string& b)
+{
+    auto parse = [](const std::string& s) {
+        std::vector<int> parts;
+        size_t i = 0;
+        if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) i = 1;
+        while (i < s.size())
+        {
+            int val = 0;
+            bool has_digit = false;
+            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
+            {
+                val = val * 10 + (s[i] - '0');
+                has_digit = true;
+                ++i;
+            }
+            if (has_digit) parts.push_back(val);
+            while (i < s.size() && s[i] != '.') ++i;
+            if (i < s.size() && s[i] == '.') ++i;
+        }
+        while (parts.size() < 3) parts.push_back(0);
+        return parts;
+    };
+    const auto pa = parse(a);
+    const auto pb = parse(b);
+    const size_t n = std::max(pa.size(), pb.size());
+    for (size_t i = 0; i < n; ++i)
+    {
+        const int va = i < pa.size() ? pa[i] : 0;
+        const int vb = i < pb.size() ? pb[i] : 0;
+        if (va < vb) return -1;
+        if (va > vb) return 1;
+    }
+    return 0;
+}
+
+std::filesystem::path IrService::GetFirmwareBinaryPath() const
+{
+    return db_path_.parent_path() / "ir-firmware" / "latest.bin";
+}
+
+nlohmann::json IrService::GetFirmwareInfo() const
+{
+    std::lock_guard lock(mutex_);
+    const auto dir = db_path_.parent_path() / "ir-firmware";
+    const auto meta_path = dir / "meta.json";
+    const auto bin_path = dir / "latest.bin";
+
+    nlohmann::json meta = {
+        {"hasFirmware", false},
+        {"version", ""},
+        {"size", 0},
+        {"sha256", ""},
+        {"sig", ""},
+        {"uploadedAt", ""},
+        {"autoUpgrade", false},
+    };
+
+    std::ifstream ifs(meta_path);
+    if (ifs)
+    {
+        try
+        {
+            auto parsed = nlohmann::json::parse(ifs);
+            if (parsed.is_object())
+            {
+                for (auto& [k, v] : parsed.items()) meta[k] = v;
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    std::error_code ec;
+    const bool bin_exists = std::filesystem::exists(bin_path, ec) && !ec;
+    meta["hasFirmware"] = bin_exists && !meta.value("version", std::string{}).empty() && !meta.value("sig", std::string{}).empty();
+    return meta;
+}
+
+nlohmann::json IrService::SaveSignedFirmwarePackage(const std::string& raw_ssfw)
+{
+    if (raw_ssfw.size() < 16 || raw_ssfw.compare(0, 4, "SSFW") != 0)
+    {
+        throw std::invalid_argument("无效的固件包格式（需使用 esp-pkg 生成的 .ssfw 签名包）");
+    }
+
+    const uint32_t header_len =
+        static_cast<uint32_t>(static_cast<uint8_t>(raw_ssfw[4])) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(raw_ssfw[5])) << 8) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(raw_ssfw[6])) << 16) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(raw_ssfw[7])) << 24);
+
+    if (header_len == 0 || header_len > 16384 || 8ULL + header_len >= raw_ssfw.size())
+    {
+        throw std::invalid_argument("固件包头长度无效");
+    }
+
+    nlohmann::json hdr;
+    try
+    {
+        hdr = nlohmann::json::parse(raw_ssfw.substr(8, header_len));
+    }
+    catch (...)
+    {
+        throw std::invalid_argument("固件包头 JSON 解析失败");
+    }
+
+    const auto version = Trim(hdr.value("version", std::string{}));
+    const auto expected_sha = Trim(hdr.value("sha256", std::string{}));
+    const auto sig = Trim(hdr.value("sig", std::string{}));
+    const size_t expected_size = hdr.value("size", static_cast<size_t>(0));
+    const size_t bin_offset = 8 + header_len;
+    const size_t bin_size = raw_ssfw.size() - bin_offset;
+
+    if (version.empty() || expected_sha.size() != 64 || sig.size() < 16)
+    {
+        throw std::invalid_argument("固件包缺少版本号、SHA-256 或 ECDSA 签名");
+    }
+    if (expected_size != bin_size || bin_size < 65536 || bin_size > 2000000)
+    {
+        throw std::invalid_argument("固件大小校验失败（双 OTA 分区要求 64KB ~ 1.9MB）");
+    }
+
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_len = 0;
+    if (EVP_Digest(raw_ssfw.data() + bin_offset, bin_size, digest, &digest_len, EVP_sha256(), nullptr) != 1 || digest_len != 32)
+    {
+        throw std::runtime_error("计算固件 SHA-256 失败");
+    }
+    std::ostringstream sha_oss;
+    sha_oss << std::hex << std::setfill('0');
+    for (unsigned int i = 0; i < digest_len; ++i)
+    {
+        sha_oss << std::setw(2) << static_cast<int>(digest[i]);
+    }
+    const auto actual_sha = sha_oss.str();
+    std::string expected_lower = expected_sha;
+    std::transform(expected_lower.begin(), expected_lower.end(), expected_lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (actual_sha != expected_lower)
+    {
+        throw std::invalid_argument("固件 SHA-256 校验不匹配，文件可能已损坏");
+    }
+
+    auto existing = GetFirmwareInfo();
+    const bool keep_auto = existing.value("autoUpgrade", false);
+
+    nlohmann::json meta = {
+        {"hasFirmware", true},
+        {"version", version},
+        {"size", bin_size},
+        {"sha256", actual_sha},
+        {"sig", sig},
+        {"uploadedAt", FormatUtcNow()},
+        {"autoUpgrade", keep_auto},
+    };
+
+    {
+        std::lock_guard lock(mutex_);
+        const auto dir = db_path_.parent_path() / "ir-firmware";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+
+        const auto bin_path = dir / "latest.bin";
+        const auto bin_tmp = dir / "latest.bin.tmp";
+        {
+            std::ofstream ofs(bin_tmp, std::ios::binary | std::ios::trunc);
+            if (!ofs) throw std::runtime_error("无法写入固件文件");
+            ofs.write(raw_ssfw.data() + bin_offset, static_cast<std::streamsize>(bin_size));
+            if (!ofs) throw std::runtime_error("写入固件文件失败");
+        }
+        std::filesystem::rename(bin_tmp, bin_path);
+
+        const auto meta_path = dir / "meta.json";
+        std::ofstream mfs(meta_path, std::ios::trunc);
+        mfs << meta.dump(2);
+    }
+
+    EmitEvent({{"type", "firmware_changed"}, {"firmware", meta}});
+    return meta;
+}
+
+nlohmann::json IrService::SetFirmwareAutoUpgrade(bool enabled)
+{
+    auto meta = GetFirmwareInfo();
+    meta["autoUpgrade"] = enabled;
+    {
+        std::lock_guard lock(mutex_);
+        const auto dir = db_path_.parent_path() / "ir-firmware";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        std::ofstream mfs(dir / "meta.json", std::ios::trunc);
+        mfs << meta.dump(2);
+    }
+    EmitEvent({{"type", "firmware_changed"}, {"firmware", meta}});
+    return meta;
 }
 } // namespace spacestation::ir

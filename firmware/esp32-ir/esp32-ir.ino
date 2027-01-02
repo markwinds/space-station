@@ -11,9 +11,15 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <driver/rmt_tx.h>
+#include <esp_ota_ops.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/md.h>
+#include <mbedtls/pk.h>
+#include <stdarg.h>
 #include <vector>
 
 #include <IRremoteESP8266.h>
@@ -40,9 +46,39 @@ decode_results rxResults;
 #endif
 
 // ================= Constants & Runtime Config =================
-static const char* kFirmwareVersion = "1.6.0";
+static const char* kFirmwareVersion = "1.7.0";
 static const char* kNvsNamespace    = "ir_cfg";
 static const uint32_t kWifiRetryMs  = 5000;
+
+// ECDSA P-256 public key (ai.com CA) for verifying signed OTA firmware packages
+static const char kOtaVerifyPubKeyPem[] =
+"-----BEGIN PUBLIC KEY-----\n"
+"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEah5VHtkKDMLLRsbWhO4Zjn8JHM3l\n"
+"uEbbCURu/Cn7Y3x3SfNSFMM0Qd71G5/lNRtZ6N2xNdQS3mhWC0JtQHuXZg==\n"
+"-----END PUBLIC KEY-----\n";
+
+static String* gCliCapture = nullptr;
+static bool gPendingReboot = false;
+
+void cliPrintln(const String& line) {
+  Serial.println(line);
+  if (gCliCapture) {
+    *gCliCapture += line;
+    *gCliCapture += "\n";
+  }
+}
+
+void cliPrintf(const char* fmt, ...) {
+  char buf[384];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  Serial.print(buf);
+  if (gCliCapture) {
+    *gCliCapture += buf;
+  }
+}
 
 // Let's Encrypt ISRG Root X1 (valid until 2035-06-04)
 static const char kIsrgRootX1Pem[] =
@@ -790,6 +826,224 @@ void applyLearnMode(bool enabled) {
 #endif
 }
 
+void sendOtaStatus(const String& state, int progress, const String& version, const String& msg) {
+  if (!wsConnected) return;
+  JsonDocument doc;
+  doc["type"] = "ota_status";
+  doc["deviceId"] = getHardwareMac();
+  doc["state"] = state;
+  doc["progress"] = progress;
+  doc["version"] = version;
+  doc["message"] = msg;
+  String out;
+  serializeJson(doc, out);
+  wsSendText(out);
+}
+
+bool verifyOtaEcdsaSignature(const uint8_t hash[32], const String& sigBase64, String& errOut) {
+  if (sigBase64.length() == 0) {
+    errOut = "Missing ECDSA signature";
+    return false;
+  }
+  uint8_t sigDer[128];
+  size_t sigLen = 0;
+  int rc = mbedtls_base64_decode(
+      sigDer, sizeof(sigDer), &sigLen,
+      reinterpret_cast<const unsigned char*>(sigBase64.c_str()), sigBase64.length());
+  if (rc != 0 || sigLen < 8) {
+    errOut = "Base64 decode signature failed (" + String(rc) + ")";
+    return false;
+  }
+
+  mbedtls_pk_context pk;
+  mbedtls_pk_init(&pk);
+  rc = mbedtls_pk_parse_public_key(
+      &pk,
+      reinterpret_cast<const unsigned char*>(kOtaVerifyPubKeyPem),
+      strlen(kOtaVerifyPubKeyPem) + 1);
+  if (rc != 0) {
+    mbedtls_pk_free(&pk);
+    errOut = "Parse OTA public key failed (" + String(rc) + ")";
+    return false;
+  }
+
+  rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, 32, sigDer, sigLen);
+  mbedtls_pk_free(&pk);
+  if (rc != 0) {
+    errOut = "ECDSA signature verification FAILED (" + String(rc) + ")";
+    return false;
+  }
+  return true;
+}
+
+void performSignedOta(
+    const String& urlPath,
+    const String& targetVersion,
+    size_t expectedSize,
+    const String& expectedSha256,
+    const String& sigBase64) {
+  Serial.printf("[OTA] Starting signed OTA v%s (%u bytes) from %s\n",
+                targetVersion.c_str(), static_cast<unsigned int>(expectedSize), urlPath.c_str());
+  sendOtaStatus("downloading", 0, targetVersion, "正在连接固件下载服务...");
+
+  if (expectedSize < 65536 || expectedSha256.length() != 64 || sigBase64.length() < 16) {
+    sendOtaStatus("error", 0, targetVersion, "OTA 参数不完整（缺少大小/SHA256/签名）");
+    return;
+  }
+
+  // Temporarily disable IR RX during OTA
+  bool wasLearn = learnMode;
+  if (wasLearn) applyLearnMode(false);
+
+  WiFiClientSecure otaClient;
+  otaClient.setCACert(kIsrgRootX1Pem);
+  otaClient.setCertificate(cfg.clientCertPem.c_str());
+  otaClient.setPrivateKey(cfg.clientKeyPem.c_str());
+  otaClient.setTimeout(15000);
+
+  if (!otaClient.connect(cfg.serverHost.c_str(), cfg.serverPort)) {
+    sendOtaStatus("error", 0, targetVersion, "连接固件服务器失败");
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  String req = "GET " + urlPath + " HTTP/1.1\r\n"
+               "Host: " + cfg.serverHost + "\r\n"
+               "Connection: close\r\n\r\n";
+  otaClient.print(req);
+
+  String statusLine = otaClient.readStringUntil('\n');
+  statusLine.trim();
+  if (statusLine.indexOf(" 200 ") < 0) {
+    otaClient.stop();
+    sendOtaStatus("error", 0, targetVersion, "下载失败: " + statusLine);
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  size_t contentLen = expectedSize;
+  while (otaClient.connected()) {
+    String h = otaClient.readStringUntil('\n');
+    h.trim();
+    if (h.length() == 0) break;
+    if (h.startsWith("Content-Length:") || h.startsWith("content-length:")) {
+      contentLen = static_cast<size_t>(h.substring(15).toInt());
+    }
+  }
+  if (contentLen != expectedSize) {
+    otaClient.stop();
+    sendOtaStatus("error", 0, targetVersion, "固件大小不匹配");
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  if (!Update.begin(expectedSize, U_FLASH)) {
+    String err = Update.errorString();
+    otaClient.stop();
+    sendOtaStatus("error", 0, targetVersion, "无法初始化 OTA 分区(请确认已刷入 min_spiffs 双分区): " + err);
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  mbedtls_md_context_t mdCtx;
+  mbedtls_md_init(&mdCtx);
+  const mbedtls_md_info_t* mdInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (!mdInfo || mbedtls_md_setup(&mdCtx, mdInfo, 0) != 0 || mbedtls_md_starts(&mdCtx) != 0) {
+    mbedtls_md_free(&mdCtx);
+    Update.abort();
+    otaClient.stop();
+    sendOtaStatus("error", 0, targetVersion, "初始化 SHA-256 失败");
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  uint8_t buf[2048];
+  size_t written = 0;
+  int lastReportedPct = 0;
+  uint32_t lastReadMs = millis();
+
+  while (written < expectedSize) {
+    int avail = otaClient.available();
+    if (avail > 0) {
+      size_t toRead = static_cast<size_t>(avail);
+      if (toRead > sizeof(buf)) toRead = sizeof(buf);
+      if (toRead > expectedSize - written) toRead = expectedSize - written;
+      int n = otaClient.read(buf, toRead);
+      if (n > 0) {
+        lastReadMs = millis();
+        mbedtls_md_update(&mdCtx, buf, static_cast<size_t>(n));
+        if (Update.write(buf, static_cast<size_t>(n)) != static_cast<size_t>(n)) {
+          mbedtls_md_free(&mdCtx);
+          Update.abort();
+          otaClient.stop();
+          sendOtaStatus("error", lastReportedPct, targetVersion, String("写入 Flash 失败: ") + Update.errorString());
+          if (wasLearn) applyLearnMode(true);
+          return;
+        }
+        written += static_cast<size_t>(n);
+        int pct = static_cast<int>((written * 90ULL) / expectedSize);
+        if (pct - lastReportedPct >= 15 || written == expectedSize) {
+          lastReportedPct = pct;
+          sendOtaStatus("downloading", pct, targetVersion, "正在下载并写入固件...");
+        }
+      }
+    } else {
+      if (!otaClient.connected() || millis() - lastReadMs > 15000) break;
+      delay(2);
+    }
+  }
+  otaClient.stop();
+
+  if (written != expectedSize) {
+    mbedtls_md_free(&mdCtx);
+    Update.abort();
+    sendOtaStatus("error", lastReportedPct, targetVersion, "下载中断（已收 " + String(written) + "/" + String(expectedSize) + "）");
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  sendOtaStatus("verifying", 94, targetVersion, "正在校验 SHA-256 与 ECDSA 签名...");
+  uint8_t hash[32];
+  mbedtls_md_finish(&mdCtx, hash);
+  mbedtls_md_free(&mdCtx);
+
+  char hexHash[65];
+  for (int i = 0; i < 32; ++i) {
+    snprintf(hexHash + i * 2, 3, "%02x", hash[i]);
+  }
+  hexHash[64] = '\0';
+
+  if (!expectedSha256.equalsIgnoreCase(String(hexHash))) {
+    Update.abort();
+    sendOtaStatus("error", 95, targetVersion, "SHA-256 校验失败，已拒绝刷入");
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  String sigErr;
+  if (!verifyOtaEcdsaSignature(hash, sigBase64, sigErr)) {
+    Update.abort();
+    Serial.println("[OTA] " + sigErr);
+    sendOtaStatus("error", 96, targetVersion, "签名验证失败，已拒绝刷入: " + sigErr);
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  if (!Update.end(true)) {
+    String err = Update.errorString();
+    sendOtaStatus("error", 98, targetVersion, "切换启动分区失败: " + err);
+    if (wasLearn) applyLearnMode(true);
+    return;
+  }
+
+  Serial.printf("[OTA] Verified & flashed v%s successfully! Rebooting...\n", targetVersion.c_str());
+  sendOtaStatus("rebooting", 100, targetVersion, "验签通过，正在重启切换至 v" + targetVersion + "...");
+  delay(450);
+  ESP.restart();
+}
+
+void handleCliCommand(String line);
+
 void handleServerMessage(const String& payload) {
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, payload);
@@ -805,6 +1059,8 @@ void handleServerMessage(const String& payload) {
   }
   if (msgType == "welcome") {
     lastPongRecvMs = millis();
+    // Confirm current OTA slot is healthy (cancels automatic rollback)
+    esp_ota_mark_app_valid_cancel_rollback();
     applyLearnMode(doc["learnMode"] | false);
     Serial.printf("[WS] Welcome received, learnMode=%d\n", learnMode ? 1 : 0);
     return;
@@ -816,6 +1072,42 @@ void handleServerMessage(const String& payload) {
   if (cmd == "set_learn_mode") {
     applyLearnMode(doc["enabled"] | false);
     blinkLed(1, 120, 0);
+    return;
+  }
+
+  if (cmd == "cli_exec") {
+    String cliLine = doc["command"] | "";
+    String captured;
+    gCliCapture = &captured;
+    gPendingReboot = false;
+    handleCliCommand(cliLine);
+    gCliCapture = nullptr;
+
+    JsonDocument ack;
+    ack["type"] = "cli_result";
+    ack["requestId"] = reqId;
+    ack["deviceId"] = getHardwareMac();
+    ack["command"] = cliLine;
+    ack["output"] = captured;
+    ack["ok"] = true;
+    String out;
+    serializeJson(ack, out);
+    wsSendText(out);
+
+    if (gPendingReboot) {
+      delay(300);
+      ESP.restart();
+    }
+    return;
+  }
+
+  if (cmd == "ota_start") {
+    String urlPath = doc["url"] | "/api/tools/ir/firmware/download";
+    String targetVer = doc["version"] | "";
+    size_t expectedSize = doc["size"] | 0;
+    String expectedSha = doc["sha256"] | "";
+    String sigB64 = doc["sig"] | "";
+    performSignedOta(urlPath, targetVer, expectedSize, expectedSha, sigB64);
     return;
   }
 
@@ -968,29 +1260,33 @@ void printHelp() {
 }
 
 void printConfig() {
-  Serial.println("\n--- Active Configuration ---");
-  Serial.printf("  Firmware:   %s\n", kFirmwareVersion);
-  Serial.printf("  Wi-Fi SSID: %s (%s, RSSI=%d dBm, IP=%s)\n",
-                cfg.wifiSsid.c_str(),
-                WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED",
-                WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
-                WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "-");
-  Serial.printf("  Wi-Fi Pass: %s (len=%u)\n", cfg.wifiPassword.length() > 0 ? "******" : "(empty)",
-                static_cast<unsigned int>(cfg.wifiPassword.length()));
-  Serial.printf("  Server:     wss://%s:%u%s (%s)\n",
-                cfg.serverHost.c_str(), cfg.serverPort, cfg.serverPath.c_str(),
-                wsConnected ? "ONLINE" : "OFFLINE");
-  Serial.printf("  Device:     mac=%s, name=%s\n", getHardwareMac().c_str(), cfg.deviceName.c_str());
-  Serial.printf("  Heartbeat:  interval=%lus, timeout=%lus\n",
-                static_cast<unsigned long>(cfg.heartbeatIntervalSec),
-                static_cast<unsigned long>(cfg.heartbeatTimeoutSec));
-  Serial.printf("  ClientCert: %s (len=%u)\n",
-                cfg.clientCertPem.indexOf("BEGIN CERTIFICATE") >= 0 ? "LOADED" : "MISSING",
-                static_cast<unsigned int>(cfg.clientCertPem.length()));
-  Serial.printf("  ClientKey:  %s (len=%u)\n",
-                cfg.clientKeyPem.indexOf("PRIVATE KEY") >= 0 ? "LOADED" : "MISSING",
-                static_cast<unsigned int>(cfg.clientKeyPem.length()));
-  Serial.println("----------------------------\n");
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  cliPrintln("--- Active Configuration ---");
+  cliPrintf("  Firmware:   v%s (slot: %s)\n", kFirmwareVersion, running ? running->label : "?");
+  cliPrintf("  Uptime:     %lus | Free Heap: %u bytes\n",
+            static_cast<unsigned long>(millis() / 1000UL),
+            static_cast<unsigned int>(ESP.getFreeHeap()));
+  cliPrintf("  Wi-Fi SSID: %s (%s, RSSI=%d dBm, IP=%s)\n",
+            cfg.wifiSsid.c_str(),
+            WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED",
+            WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+            WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "-");
+  cliPrintf("  Wi-Fi Pass: %s (len=%u)\n", cfg.wifiPassword.length() > 0 ? "******" : "(empty)",
+            static_cast<unsigned int>(cfg.wifiPassword.length()));
+  cliPrintf("  Server:     wss://%s:%u%s (%s)\n",
+            cfg.serverHost.c_str(), cfg.serverPort, cfg.serverPath.c_str(),
+            wsConnected ? "ONLINE" : "OFFLINE");
+  cliPrintf("  Device:     mac=%s, name=%s\n", getHardwareMac().c_str(), cfg.deviceName.c_str());
+  cliPrintf("  Heartbeat:  interval=%lus, timeout=%lus\n",
+            static_cast<unsigned long>(cfg.heartbeatIntervalSec),
+            static_cast<unsigned long>(cfg.heartbeatTimeoutSec));
+  cliPrintf("  ClientCert: %s (len=%u)\n",
+            cfg.clientCertPem.indexOf("BEGIN CERTIFICATE") >= 0 ? "LOADED" : "MISSING",
+            static_cast<unsigned int>(cfg.clientCertPem.length()));
+  cliPrintf("  ClientKey:  %s (len=%u)\n",
+            cfg.clientKeyPem.indexOf("PRIVATE KEY") >= 0 ? "LOADED" : "MISSING",
+            static_cast<unsigned int>(cfg.clientKeyPem.length()));
+  cliPrintln("----------------------------");
 }
 
 void handleCliCommand(String line) {
@@ -998,7 +1294,8 @@ void handleCliCommand(String line) {
   if (line.length() == 0) return;
 
   if (line.equalsIgnoreCase("help") || line == "?") {
-    printHelp();
+    cliPrintln("Commands: show | test gree [heat|cool|off] [temp] | learn on|off | set wifi <ssid> <pass> | set heartbeat <sec> | reconnect | reboot");
+    if (!gCliCapture) printHelp();
     return;
   }
   if (line.equalsIgnoreCase("show") || line.equalsIgnoreCase("status")) {
@@ -1006,21 +1303,27 @@ void handleCliCommand(String line) {
     return;
   }
   if (line.equalsIgnoreCase("reboot") || line.equalsIgnoreCase("restart")) {
-    Serial.println("[CLI] Rebooting...");
+    cliPrintln("[CLI] Rebooting...");
+    if (gCliCapture) {
+      gPendingReboot = true;
+      return;
+    }
     delay(150);
     ESP.restart();
     return;
   }
   if (line.equalsIgnoreCase("reset")) {
     resetConfigToDefaults();
-    Serial.println("[CLI] NVS cleared; reverted to secrets.h defaults. Run 'reconnect' or 'reboot'.");
+    cliPrintln("[CLI] NVS cleared; reverted to secrets.h defaults. Run 'reconnect' or 'reboot'.");
     printConfig();
     return;
   }
   if (line.startsWith("learn ")) {
     String arg = line.substring(6);
     arg.trim();
-    applyLearnMode(arg.equalsIgnoreCase("on") || arg == "1");
+    bool on = (arg.equalsIgnoreCase("on") || arg == "1");
+    applyLearnMode(on);
+    cliPrintf("[CLI] Learn mode %s\n", on ? "ON" : "OFF");
     return;
   }
 
@@ -1072,7 +1375,7 @@ void handleCliCommand(String line) {
     String outMsg;
     executeGreeAc(st, outMsg);
     blinkLed(2, 80, 60);
-    Serial.println("[CLI] Local IR sent: " + outMsg);
+    cliPrintln("[CLI] Local IR sent: " + outMsg);
     return;
   }
 
@@ -1081,7 +1384,7 @@ void handleCliCommand(String line) {
     reconnectBackoffMs = 1000;
     nextReconnectMs = millis() + 500;
     ensureWifi(true);
-    Serial.println("[CLI] Reconnecting Wi-Fi & WSS...");
+    cliPrintln("[CLI] Reconnecting Wi-Fi & WSS...");
     return;
   }
 
@@ -1190,11 +1493,11 @@ void handleCliCommand(String line) {
       saveUIntPref("hb_sec", cfg.heartbeatIntervalSec);
       saveUIntPref("hb_to_sec", cfg.heartbeatTimeoutSec);
       lastPongRecvMs = millis();
-      Serial.printf("[CLI] Saved heartbeat: interval=%lus, timeout=%lus (applied immediately).\n",
-                    static_cast<unsigned long>(cfg.heartbeatIntervalSec),
-                    static_cast<unsigned long>(cfg.heartbeatTimeoutSec));
+      cliPrintf("[CLI] Saved heartbeat: interval=%lus, timeout=%lus (applied immediately).\n",
+                static_cast<unsigned long>(cfg.heartbeatIntervalSec),
+                static_cast<unsigned long>(cfg.heartbeatTimeoutSec));
       if (cfg.heartbeatIntervalSec > 20) {
-        Serial.println("[CLI] Note: server evicts idle devices after 45s; <=20s is recommended.");
+        cliPrintln("[CLI] Note: server evicts idle devices after 45s; <=20s is recommended.");
       }
       return;
     }
@@ -1202,19 +1505,19 @@ void handleCliCommand(String line) {
     if (rest.equalsIgnoreCase("cert")) {
       pemPasteBuf = "";
       serialMode = SerialInputMode::PasteCert;
-      Serial.println("[CLI] Paste PEM certificate now (ends automatically at -----END CERTIFICATE-----). Type 'cancel' to abort:");
+      cliPrintln("[CLI] Paste PEM certificate now (ends automatically at -----END CERTIFICATE-----). Type 'cancel' to abort:");
       return;
     }
 
     if (rest.equalsIgnoreCase("key")) {
       pemPasteBuf = "";
       serialMode = SerialInputMode::PasteKey;
-      Serial.println("[CLI] Paste PEM private key now (ends automatically at -----END ... PRIVATE KEY-----). Type 'cancel' to abort:");
+      cliPrintln("[CLI] Paste PEM private key now (ends automatically at -----END ... PRIVATE KEY-----). Type 'cancel' to abort:");
       return;
     }
   }
 
-  Serial.printf("[CLI] Unknown command: '%s'. Type 'help' for usage.\n", line.c_str());
+  cliPrintf("[CLI] Unknown command: '%s'. Type 'help' for usage.\n", line.c_str());
 }
 
 void pollSerialCli() {

@@ -444,6 +444,51 @@
       </div>
     </div>
 
+    <!-- Sub-view: Wireless Remote CLI Terminal -->
+    <div v-else-if="subView === 'cli'" class="ir-card subview-card">
+      <div class="subview-header">
+        <button class="back-btn" @click="closeSubView">← 返回</button>
+        <div class="subview-title">>_ 远程命令 · {{ cliDeviceName }}</div>
+      </div>
+      <div class="form-stack">
+        <div class="cli-quick-row">
+          <button
+            v-for="q in cliQuickCommands"
+            :key="q.cmd"
+            type="button"
+            class="test-send-pill"
+            :disabled="cliSending"
+            @click="runQuickCli(q.cmd)"
+          >
+            {{ q.label }}
+          </button>
+        </div>
+
+        <div class="cli-terminal">
+          <div v-if="cliHistory.length === 0" class="cli-empty">
+            点击上方快捷命令，或在下方输入任意 ESP32 串口命令（如 show、set heartbeat 5、reboot）通过 Wi-Fi 无线执行。
+          </div>
+          <div v-for="(item, idx) in cliHistory" :key="idx" class="cli-entry">
+            <div class="cli-cmd-line">
+              <span class="cli-prompt">$</span>
+              <span>{{ item.command }}</span>
+              <span class="cli-ts">{{ item.time }}</span>
+            </div>
+            <pre class="cli-out-line">{{ item.pending ? "等待设备回显..." : item.output || "(无输出)" }}</pre>
+          </div>
+        </div>
+
+        <div class="cli-input-row">
+          <n-input
+            v-model:value="cliInput"
+            placeholder="输入命令，例如：show / set heartbeat 5 / reboot"
+            @keyup.enter="handleSendCli"
+          />
+          <n-button type="primary" :loading="cliSending" @click="handleSendCli">发送</n-button>
+        </div>
+      </div>
+    </div>
+
     <!-- ==================== MAIN 3-TAB INTERFACE ==================== -->
     <template v-else>
       <div class="ir-main-tabs">
@@ -802,8 +847,62 @@
         </div>
       </template>
 
-      <!-- ==================== TAB 3: DEVICES & LOGS ==================== -->
+      <!-- ==================== TAB 3: DEVICES, OTA & LOGS ==================== -->
       <template v-else>
+        <!-- Signed Wi-Fi OTA Firmware Management Card -->
+        <div class="ir-card ota-card">
+          <div class="section-header">
+            <div class="section-title">🛡️ 无线固件升级 (ECDSA 签名 OTA)</div>
+            <div class="inline-actions">
+              <input
+                ref="fwFileInputRef"
+                type="file"
+                accept=".ssfw"
+                style="display: none"
+                @change="handleFirmwareFileSelected"
+              />
+              <n-button size="tiny" type="primary" secondary :loading="fwUploading" @click="triggerFwFileSelect">
+                上传 .ssfw 签名包
+              </n-button>
+            </div>
+          </div>
+
+          <div v-if="firmwareInfo.hasFirmware" class="ota-meta-box">
+            <div class="ota-meta-top">
+              <div class="ota-ver-row">
+                <span class="ota-ver-badge">v{{ firmwareInfo.version }}</span>
+                <span class="ota-sig-badge">✓ ECDSA 签名</span>
+                <span class="ota-size-text">{{ (firmwareInfo.size / 1024).toFixed(0) }} KB</span>
+              </div>
+              <div class="ota-auto-row">
+                <span class="ota-auto-label">自动升级</span>
+                <n-switch
+                  :value="firmwareInfo.autoUpgrade"
+                  size="small"
+                  :loading="fwSettingSaving"
+                  @update:value="handleToggleAutoUpgrade"
+                />
+              </div>
+            </div>
+            <div class="ota-meta-sub">
+              SHA-256: {{ firmwareInfo.sha256.slice(0, 16) }}… · 上传于 {{ formatTime(firmwareInfo.uploadedAt) }}
+            </div>
+            <div v-if="outdatedOnlineCount > 0" class="ota-batch-row">
+              <n-popconfirm @positive-click="handleTriggerOta('all', true)">
+                <template #trigger>
+                  <n-button size="small" type="primary" block :loading="otaTriggering === 'all'">
+                    ⬆️ 一键升级 {{ outdatedOnlineCount }} 台旧版在线设备至 v{{ firmwareInfo.version }}
+                  </n-button>
+                </template>
+                向所有低于 v{{ firmwareInfo.version }} 的在线 ESP32 推送无线升级？
+              </n-popconfirm>
+            </div>
+          </div>
+          <div v-else class="ota-empty-box">
+            尚未上传固件包。在电脑终端运行 <code>esp-pkg</code> 生成带 ECDSA 签名的 <code>.ssfw</code> 文件，点击右上角上传即可无线升级家里所有 ESP32。
+          </div>
+        </div>
+
         <div class="ir-card">
           <div class="section-header">
             <div class="section-title">ESP32 红外设备（按 MAC 唯一标识）</div>
@@ -832,22 +931,49 @@
                     <span>{{ getSignalInfo(dev.rssi).label }} · {{ dev.rssi }} dBm</span>
                   </span>
                   <span v-if="dev.firmware" class="meta-pill">v{{ dev.firmware }}</span>
+                  <span v-if="dev.online && hasNewerFirmware(dev)" class="ota-update-pill">
+                    可升 v{{ firmwareInfo.version }}
+                  </span>
                 </div>
                 <div class="device-mgr-sub">
                   MAC: {{ dev.mac || dev.deviceId }}
                   <span v-if="dev.ip"> · IP: {{ dev.ip }}</span>
+                </div>
+                <div v-if="otaStatusByDevice[dev.deviceId]" class="ota-progress-box" :class="otaStatusByDevice[dev.deviceId].state">
+                  <div class="ota-progress-head">
+                    <span>{{ otaStatusByDevice[dev.deviceId].message }}</span>
+                    <span>{{ otaStatusByDevice[dev.deviceId].progress }}%</span>
+                  </div>
+                  <div class="ota-progress-track">
+                    <div class="ota-progress-fill" :style="{ width: `${otaStatusByDevice[dev.deviceId].progress}%` }" />
+                  </div>
                 </div>
               </div>
               <div class="device-mgr-actions">
                 <n-button
                   v-if="dev.online"
                   size="tiny"
-                  :type="dev.learnMode ? 'warning' : 'default'"
                   secondary
-                  @click="handleToggleDeviceLearn(dev)"
+                  @click="openCliView(dev)"
                 >
-                  {{ dev.learnMode ? "停学习" : "学习" }}
+                  &gt;_ 命令
                 </n-button>
+                <n-popconfirm
+                  v-if="dev.online && firmwareInfo.hasFirmware"
+                  @positive-click="handleTriggerOta(dev.deviceId, false)"
+                >
+                  <template #trigger>
+                    <n-button
+                      size="tiny"
+                      :type="hasNewerFirmware(dev) ? 'primary' : 'default'"
+                      :secondary="!hasNewerFirmware(dev)"
+                      :loading="otaTriggering === dev.deviceId"
+                    >
+                      ⬆️ {{ hasNewerFirmware(dev) ? "升级" : "重刷" }}
+                    </n-button>
+                  </template>
+                  将「{{ dev.name }}」(v{{ dev.firmware }}) 无线刷入签名固件 v{{ firmwareInfo.version }}？
+                </n-popconfirm>
                 <n-button size="tiny" secondary :disabled="!dev.online || sending" @click="handleTestLed(dev.deviceId)">闪灯</n-button>
                 <n-button size="tiny" secondary @click="openRenameDeviceView(dev)">改名</n-button>
                 <n-button size="tiny" secondary :disabled="idx === 0 || savingOrder" @click="moveDevice(idx, 0)">置顶</n-button>
@@ -892,6 +1018,7 @@ import {
   NInputNumber,
   NPopconfirm,
   NSelect,
+  NSwitch,
   useMessage,
 } from "naive-ui";
 import {
@@ -909,8 +1036,12 @@ import {
   quickBuildIrRemote,
   renameIrDevice,
   reorderIrDevices,
+  sendIrCliCommand,
   sendIrCommand,
+  setIrFirmwareAutoUpgrade,
   setIrLearnMode,
+  triggerIrOta,
+  uploadIrFirmwarePackage,
   type IrAcFan,
   type IrAcMode,
   type IrAcState,
@@ -918,7 +1049,9 @@ import {
   type IrCustomButton,
   type IrDeviceBinding,
   type IrDeviceInfo,
+  type IrFirmwareInfo,
   type IrLogEntry,
+  type IrOtaStatusEvent,
   type IrPresetMatch,
   type IrPresetTestButton,
   type IrRemoteTemplate,
@@ -926,7 +1059,7 @@ import {
 
 const message = useMessage();
 
-type SubView = null | "wizard" | "bind" | "copy" | "createTpl" | "addBtn" | "renameDev";
+type SubView = null | "wizard" | "bind" | "copy" | "createTpl" | "addBtn" | "renameDev" | "cli";
 const subView = ref<SubView>(null);
 
 const activeTab = ref<"control" | "library" | "devices">("control");
@@ -1007,6 +1140,41 @@ const btnForm = reactive({
 
 const renamingDevice = ref(false);
 const renameForm = reactive({ deviceId: "", alias: "" });
+
+// --- Signed OTA & Wireless CLI State ---
+const firmwareInfo = ref<IrFirmwareInfo>({
+  hasFirmware: false,
+  version: "",
+  size: 0,
+  sha256: "",
+  uploadedAt: "",
+  autoUpgrade: false,
+});
+const fwFileInputRef = ref<HTMLInputElement | null>(null);
+const fwUploading = ref(false);
+const fwSettingSaving = ref(false);
+const otaTriggering = ref<string>("");
+const otaStatusByDevice = reactive<Record<string, IrOtaStatusEvent>>({});
+
+interface CliHistoryEntry {
+  requestId: string;
+  command: string;
+  output: string;
+  pending: boolean;
+  time: string;
+}
+const cliDeviceId = ref<string>("");
+const cliDeviceName = ref<string>("");
+const cliInput = ref<string>("");
+const cliSending = ref(false);
+const cliHistory = ref<CliHistoryEntry[]>([]);
+const cliQuickCommands = [
+  { label: "状态 show", cmd: "show" },
+  { label: "测试格力 23°C", cmd: "test gree heat 23" },
+  { label: "心跳 5s", cmd: "set heartbeat 5" },
+  { label: "重连", cmd: "reconnect" },
+  { label: "重启", cmd: "reboot" },
+];
 
 const btnColorOptions = [
   { label: "默认", value: "default" },
@@ -1230,6 +1398,7 @@ async function loadState() {
     templates.value = data.templates || [];
     bindings.value = data.bindings || [];
     logs.value = data.logs || [];
+    if (data.firmware) firmwareInfo.value = data.firmware;
     if (!selectedDeviceId.value && devices.value.length > 0) selectedDeviceId.value = devices.value[0].deviceId;
     if (!learnDeviceId.value && onlineDevices.value.length > 0) learnDeviceId.value = onlineDevices.value[0].deviceId;
     if (!activeBindingId.value && deviceBindings.value.length > 0) activeBindingId.value = deviceBindings.value[0].id;
@@ -1279,6 +1448,37 @@ function connectWs() {
         }
       } else if (msg.type === "tx_ack" && msg.payload && msg.payload.ok === false) {
         message.error(msg.payload.message || "设备发射失败");
+      } else if (msg.type === "firmware_changed" && msg.firmware) {
+        firmwareInfo.value = msg.firmware;
+      } else if (msg.type === "ota_status" && msg.deviceId) {
+        const st: IrOtaStatusEvent = {
+          deviceId: msg.deviceId,
+          state: msg.state || "",
+          progress: typeof msg.progress === "number" ? msg.progress : 0,
+          version: msg.version || "",
+          message: msg.message || "",
+        };
+        otaStatusByDevice[st.deviceId] = st;
+        if (st.state === "rebooting") {
+          message.success(`设备已验签通过，正在重启至 v${st.version}`);
+        } else if (st.state === "error") {
+          message.error(`OTA 失败：${st.message}`);
+        }
+      } else if (msg.type === "cli_result" && msg.deviceId) {
+        const reqId = msg.requestId || "";
+        const entry = cliHistory.value.find((e) => e.requestId && e.requestId === reqId);
+        if (entry) {
+          entry.output = msg.output || "";
+          entry.pending = false;
+        } else if (msg.deviceId === cliDeviceId.value) {
+          cliHistory.value.push({
+            requestId: reqId,
+            command: msg.command || "",
+            output: msg.output || "",
+            pending: false,
+            time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+          });
+        }
       }
     } catch {
       // ignore
@@ -1896,6 +2096,125 @@ function getSignalInfo(rssi?: number): { bars: number; label: string; levelClass
     return { bars: 2, label: "中", levelClass: "sig-fair" };
   }
   return { bars: 1, label: "弱", levelClass: "sig-weak" };
+}
+
+function compareVersions(a: string, b: string): number {
+  const parse = (s: string) =>
+    s
+      .replace(/^v/i, "")
+      .split(".")
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va < vb) return -1;
+    if (va > vb) return 1;
+  }
+  return 0;
+}
+
+function hasNewerFirmware(dev: IrDeviceInfo): boolean {
+  if (!firmwareInfo.value.hasFirmware || !firmwareInfo.value.version || !dev.firmware) return false;
+  return compareVersions(dev.firmware, firmwareInfo.value.version) < 0;
+}
+
+const outdatedOnlineCount = computed(
+  () => devices.value.filter((d) => d.online && hasNewerFirmware(d)).length,
+);
+
+function triggerFwFileSelect() {
+  fwFileInputRef.value?.click();
+}
+
+async function handleFirmwareFileSelected(ev: Event) {
+  const input = ev.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  fwUploading.value = true;
+  try {
+    const res = await uploadIrFirmwarePackage(file);
+    firmwareInfo.value = res.firmware;
+    const autoCount = res.autoTriggered?.length || 0;
+    message.success(
+      autoCount > 0
+        ? `已上传签名固件 v${res.firmware.version}，并自动向 ${autoCount} 台设备推送升级`
+        : `已上传签名固件 v${res.firmware.version}（SHA-256 校验通过）`,
+    );
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "上传失败");
+  } finally {
+    fwUploading.value = false;
+  }
+}
+
+async function handleToggleAutoUpgrade(val: boolean) {
+  fwSettingSaving.value = true;
+  try {
+    const res = await setIrFirmwareAutoUpgrade(val);
+    firmwareInfo.value = res.firmware;
+    message.success(val ? "已开启自动升级（发现更高版本自动推送）" : "已切换为手动升级模式");
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "设置失败");
+  } finally {
+    fwSettingSaving.value = false;
+  }
+}
+
+async function handleTriggerOta(deviceId: string, onlyIfNewer: boolean) {
+  otaTriggering.value = deviceId;
+  try {
+    const res = await triggerIrOta(deviceId, onlyIfNewer);
+    const n = res.triggered?.length || 0;
+    message.success(`已向 ${n} 台设备下发签名 OTA 升级 (v${res.version})`);
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : "触发升级失败");
+  } finally {
+    otaTriggering.value = "";
+  }
+}
+
+function openCliView(dev: IrDeviceInfo) {
+  cliDeviceId.value = dev.deviceId;
+  cliDeviceName.value = dev.name || dev.mac || dev.deviceId;
+  cliInput.value = "";
+  cliHistory.value = [];
+  subView.value = "cli";
+}
+
+async function runQuickCli(cmd: string) {
+  cliInput.value = cmd;
+  await handleSendCli();
+}
+
+async function handleSendCli() {
+  const cmd = cliInput.value.trim();
+  if (!cmd || !cliDeviceId.value) return;
+  cliSending.value = true;
+  cliInput.value = "";
+  const time = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  try {
+    const res = await sendIrCliCommand(cliDeviceId.value, cmd);
+    cliHistory.value.push({
+      requestId: res.requestId || "",
+      command: cmd,
+      output: "",
+      pending: true,
+      time,
+    });
+  } catch (err) {
+    cliHistory.value.push({
+      requestId: "",
+      command: cmd,
+      output: `错误: ${err instanceof Error ? err.message : "发送失败"}`,
+      pending: false,
+      time,
+    });
+  } finally {
+    cliSending.value = false;
+  }
 }
 
 async function handleClearLogs() {
@@ -3329,5 +3648,216 @@ onBeforeUnmount(() => {
   background: rgba(16, 185, 129, 0.12);
   border-color: rgba(16, 185, 129, 0.32);
   color: #059669;
+}
+
+/* ==================== Signed OTA & Wireless CLI Terminal ==================== */
+.ota-meta-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.ota-meta-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ota-ver-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ota-ver-badge {
+  font-size: 13px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.14);
+  color: #2563eb;
+}
+
+.ota-sig-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+}
+
+.ota-size-text {
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.ota-auto-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ota-auto-label {
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.ota-meta-sub {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  opacity: 0.68;
+  word-break: break-all;
+}
+
+.ota-batch-row {
+  margin-top: 2px;
+}
+
+.ota-empty-box {
+  font-size: 12px;
+  opacity: 0.78;
+  line-height: 1.55;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+}
+
+.ota-empty-box code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.18);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.ota-update-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+}
+
+.ota-progress-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(37, 99, 235, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ota-progress-box.error {
+  background: rgba(239, 68, 68, 0.1);
+  color: #dc2626;
+}
+
+.ota-progress-box.rebooting {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+
+.ota-progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ota-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+
+.ota-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #2563eb;
+  transition: width 0.25s ease;
+}
+
+.ota-progress-box.error .ota-progress-fill {
+  background: #ef4444;
+}
+
+.ota-progress-box.rebooting .ota-progress-fill {
+  background: #10b981;
+}
+
+.cli-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cli-terminal {
+  min-height: 200px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 12px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cli-empty {
+  color: #94a3b8;
+  line-height: 1.5;
+}
+
+.cli-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cli-cmd-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #38bdf8;
+  font-weight: 700;
+}
+
+.cli-prompt {
+  color: #10b981;
+}
+
+.cli-ts {
+  margin-left: auto;
+  font-size: 10px;
+  color: #64748b;
+  font-weight: 400;
+}
+
+.cli-out-line {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #cbd5e1;
+  line-height: 1.45;
+  font-family: inherit;
+}
+
+.cli-input-row {
+  display: flex;
+  gap: 8px;
 }
 </style>

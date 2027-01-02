@@ -2934,12 +2934,31 @@ export interface IrCapturePayload {
   deviceId?: string;
 }
 
+export interface IrFirmwareInfo {
+  hasFirmware: boolean;
+  version: string;
+  size: number;
+  sha256: string;
+  sig?: string;
+  uploadedAt: string;
+  autoUpgrade: boolean;
+}
+
+export interface IrOtaStatusEvent {
+  deviceId: string;
+  state: "downloading" | "verifying" | "rebooting" | "error" | string;
+  progress: number;
+  version: string;
+  message: string;
+}
+
 export async function fetchIrState(limit = 80): Promise<{
   ok: boolean;
   devices: IrDeviceInfo[];
   templates: IrRemoteTemplate[];
   bindings: IrDeviceBinding[];
   logs: IrLogEntry[];
+  firmware?: IrFirmwareInfo;
 }> {
   try {
     const { data } = await axios.get("/api/tools/ir/state", { params: { limit } });
@@ -3092,6 +3111,62 @@ export async function quickBuildIrRemote(payload: {
     return data;
   } catch (error) {
     throw new Error(extractAxiosErrorMessage(error, "一键生成遥控器失败"));
+  }
+}
+
+export async function sendIrCliCommand(deviceId: string, command: string): Promise<{
+  ok: boolean;
+  deviceId?: string;
+  requestId?: string;
+  message?: string;
+}> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/cli", { deviceId, command });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "发送远程命令失败"));
+  }
+}
+
+export async function uploadIrFirmwarePackage(file: File): Promise<{
+  ok: boolean;
+  firmware: IrFirmwareInfo;
+  autoTriggered?: string[];
+}> {
+  try {
+    const buf = await file.arrayBuffer();
+    const { data } = await axios.post("/api/tools/ir/firmware/upload", buf, {
+      headers: { "Content-Type": "application/octet-stream" },
+    });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "上传签名固件包失败"));
+  }
+}
+
+export async function setIrFirmwareAutoUpgrade(autoUpgrade: boolean): Promise<{
+  ok: boolean;
+  firmware: IrFirmwareInfo;
+}> {
+  try {
+    const { data } = await axios.put("/api/tools/ir/firmware/settings", { autoUpgrade });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "更新自动升级设置失败"));
+  }
+}
+
+export async function triggerIrOta(deviceId: string, onlyIfNewer = false): Promise<{
+  ok: boolean;
+  version?: string;
+  triggered?: string[];
+  message?: string;
+}> {
+  try {
+    const { data } = await axios.post("/api/tools/ir/firmware/ota", { deviceId, onlyIfNewer });
+    return data;
+  } catch (error) {
+    throw new Error(extractAxiosErrorMessage(error, "触发 OTA 升级失败"));
   }
 }
 

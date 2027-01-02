@@ -73,6 +73,13 @@ class IrService
                              const nlohmann::json& payload);
     void ClearLogs();
 
+    // --- Signed OTA Firmware Hosting ---
+    nlohmann::json GetFirmwareInfo() const;
+    nlohmann::json SaveSignedFirmwarePackage(const std::string& raw_ssfw);
+    nlohmann::json SetFirmwareAutoUpgrade(bool enabled);
+    std::filesystem::path GetFirmwareBinaryPath() const;
+    static int CompareVersions(const std::string& a, const std::string& b);
+
   private:
     void OpenAndMigrateLocked();
     void SeedBuiltinTemplatesLocked();

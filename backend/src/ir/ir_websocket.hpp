@@ -50,6 +50,8 @@ class IrDeviceWebSocketController
 
     nlohmann::json ListDevices();
     nlohmann::json SendCommand(const std::string& requested_device_id, const nlohmann::json& command);
+    nlohmann::json SendCliCommand(const std::string& requested_device_id, const std::string& command);
+    nlohmann::json TriggerOta(const std::string& requested_device_id, bool only_if_newer = false);
     nlohmann::json SetLearnMode(const std::string& requested_device_id, bool enabled);
     nlohmann::json RenameDevice(const std::string& device_id, const std::string& alias);
     nlohmann::json ReorderDevices(const std::vector<std::string>& ordered_macs);
